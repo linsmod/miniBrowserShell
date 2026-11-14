@@ -33,3 +33,6 @@ cookies.dat
 
 # ---- screenshots referenced from screenshots/README.md ----
 !screenshots/*.png
+
+# ---- local issue register (issues/ is not versioned) ----
+issues/
