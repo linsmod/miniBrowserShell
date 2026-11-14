@@ -11173,9 +11173,32 @@ static int uiShotMain(void)
             uiCheck("close-slide-anim-mid",
                     anim_before > anim_target &&
                     anim_mid < anim_before && anim_mid > anim_target);
+
+            /* Input follows the painted rect: until the chip arrives, a click
+             * where it will land must not close the tab. */
+            {
+                int idx = -1;
+                UiPart part = uiTabStripHit(&chrome.tabstrip,
+                                            chrome.tabstrip.close[2].x + 2,
+                                            chrome.tabstrip.close[2].y + 2, &idx);
+
+                uiCheck("close-slide-hit-not-arrived",
+                        !(part == UI_PART_TAB_CLOSE && idx == 2));
+            }
+
             uiCheck("close-slide-anim-settles",
                     uiChromeTick(&chrome, 6200) == 0 &&
                     chrome.tabstrip.anim[2].x == anim_target);
+
+            {
+                int idx = -1;
+                UiPart part = uiTabStripHit(&chrome.tabstrip,
+                                            chrome.tabstrip.close[2].x + 2,
+                                            chrome.tabstrip.close[2].y + 2, &idx);
+
+                uiCheck("close-slide-hit-arrived",
+                        part == UI_PART_TAB_CLOSE && idx == 2);
+            }
         }
 
         uiCheck("close-slide-armed", uiChromeCloseSliding(&chrome) == 1);

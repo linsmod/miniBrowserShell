@@ -353,12 +353,19 @@ headless 测试只覆盖菜单的几何与模型（`--ui-shot --ui-menu`），**
 - 分隔线、active tab 的 base flare 也跟着动画矩形走，滑动时不会“钉”在原地。
 - **窗口缩放直接吸附**：`strip->rect.w` 一变就 snap，所以拖边框时标签跟手，不会慢 150ms。
 - `closeTab` 之后 arm 一次动画时钟（键盘关闭也能看到滑动）。
+- **命中/悬停跟着绘制矩形走**（用户要求）：`uiTabStripHit` 用 `tabPaintedRect` 和随 tab
+  平移的 close chip，所以滑动还没到位时，目标位置的点击不会落到那个 tab 上；
+  到位之后才响应。
 - 冻结语义不变：关掉一个 tab 后目标仍是“下一个 X 落到指针下”，只是现在滑过去。
 
-验证：`--ui-shot --ui-close-slide` `checks=163 fails=0`，新增
+验证：`--ui-shot --ui-close-slide` `checks=165 fails=0`，新增
 `close-slide-anim-mid`（旧位置 → 中间 → 目标，单调）、`close-slide-anim-settles`、
+`close-slide-hit-not-arrived` / `close-slide-hit-arrived`（未到位不响应、到位才响应）、
 `tab-anim-resize-snaps`；普通 `--ui-shot` 141 项、PNG 与基线逐字节相同；
 `tab-close-slide-check.ps1` PASS（冻结/解冻语义没变）。
+
+残留：指针不动时，滑动结束后的 hover 不会自动重算（要等下一次鼠标移动）。
+如果需要“落位后立刻高亮”，可以在动画 settle 时补一次 `refreshTabHoverFromCursor`。
 
 ## 已完成：B6 第二步 — hover 淡入（2026-11-14）
 

@@ -472,6 +472,23 @@ int uiTabStripSliding(const UiTabStrip* strip)
     return strip ? strip->slide : 0;
 }
 
+/* The rect a tab is painted at: the layout target, or the animated position
+ * while a close/resize is sliding it there. Input follows this one: a chip that
+ * has not arrived yet does not take a click. */
+static UiRect tabPaintedRect(const UiTabStrip* strip, int index)
+{
+    UiRect rect = strip->tab[index];
+
+    if (strip->anim_ready[index]) {
+        int x, y, w, h;
+
+        uiAnimRectInts(&strip->anim[index], &x, &y, &w, &h);
+        rect = uiRectMake(x, y, w, h);
+    }
+
+    return rect;
+}
+
 UiPart uiTabStripHit(UiTabStrip* strip, int x, int y, int* model_index)
 {
     int i;
@@ -492,14 +509,22 @@ UiPart uiTabStripHit(UiTabStrip* strip, int x, int y, int* model_index)
 
     for (i = 0; i < strip->count; ++i) {
         int index = strip->slot_of[i];
+        UiRect tab = tabPaintedRect(strip, index);
+        UiRect chip = strip->close[index];
+        int dx = tab.x - strip->tab[index].x;
+        int dy = tab.y - strip->tab[index].y;
 
-        if (uiRectContains(strip->close[index], x, y)) {
+        /* The chip rides along with the tab it belongs to. */
+        chip.x += dx;
+        chip.y += dy;
+
+        if (uiRectContains(chip, x, y)) {
             if (model_index)
                 *model_index = index;
             return UI_PART_TAB_CLOSE;
         }
 
-        if (uiRectContains(strip->tab[index], x, y)) {
+        if (uiRectContains(tab, x, y)) {
             if (model_index)
                 *model_index = index;
             return UI_PART_TAB;
@@ -510,22 +535,6 @@ UiPart uiTabStripHit(UiTabStrip* strip, int x, int y, int* model_index)
         return UI_PART_TAB_NEW;
 
     return UI_PART_NONE;
-}
-
-/* The rect a tab is painted at: the layout target, or the animated position
- * while a close/resize is sliding it there. Hit testing keeps using the target. */
-static UiRect tabPaintedRect(const UiTabStrip* strip, int index)
-{
-    UiRect rect = strip->tab[index];
-
-    if (strip->anim_ready[index]) {
-        int x, y, w, h;
-
-        uiAnimRectInts(&strip->anim[index], &x, &y, &w, &h);
-        rect = uiRectMake(x, y, w, h);
-    }
-
-    return rect;
 }
 
 static void paintTab(UiPainter* painter, const UiTheme* theme,
