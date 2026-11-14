@@ -160,7 +160,7 @@ framebuffer 已有真实首帧（`fbPainted` + 尺寸），可以按“当前尺
 |---|---|
 | T1 复测 B2 | 未通过（2026-11-15）：framebuffer 下仍 4–6/8 复现；已确认不是 UI 侧死锁，失败时引擎自己的 `_TimerWindowClass_` 消息占满队列、我们 PostMessage 的按键未被取出。缓解已提交（posted focus、engineFocused、WM_SETFOCUS 不弹回原生 EDIT）。详见 `issues/ui-edit-focus-deadlock.md` |
 | T2 输入/IME 人工验证 | 未开始 |
-| T3 has_frame | 未开始 |
+| T3 has_frame | 完成（2026-11-15）：framebuffer 下 `has_frame` = 当前尺寸的首帧是否到达；resize 会清掉该标记，`request_frame` 用一次 `mbResize` 催促；offline 视图恒为 1（没有帧可等）。回归：`--ui-shot` 194/194、`tabsearch-live-check`、`newtab-open-check`、`offline-mode-check` |
 | T4 删 windowed | 未开始 |
 | T5 删原生 EDIT | 未开始 |
 | T6 vtable | 未开始 |

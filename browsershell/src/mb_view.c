@@ -118,7 +118,8 @@ struct MbView {
     HGDIOBJ              fbOldBitmap;
     void*                fbBits;
     int                  fbW, fbH;
-    int                  fbPainted;
+    int                  fbPainted;      /* a frame for the current size arrived */
+    int                  fbLogged;       /* first-frame log/dump already done */
     int                  engineFocused;   /* mbSetFocus was applied, not killed */
 
     char                 url[4096];
@@ -472,10 +473,13 @@ static void MB_CALL_TYPE mbvOnPaintUpdated(mbWebView wv, void* param,
 
     BitBlt(v->fbDc, x, y, cx, cy, hdc, x, y, SRCCOPY);
 
-    if (!v->fbPainted && cx > 1 && cy > 1) {
+    if (!v->fbPainted && cx > 1 && cy > 1)
+        v->fbPainted = 1;
+
+    if (!v->fbLogged && cx > 1 && cy > 1) {
         const char* dump = getenv("AGB_TEST_FB_DUMP");
 
-        v->fbPainted = 1;
+        v->fbLogged = 1;
         agbLog(AGB_LOG_SHELL, "framebuffer: first frame %dx%d (pid=%lu)", cx, cy,
                (unsigned long)GetCurrentProcessId());
 
@@ -569,6 +573,9 @@ static void viewFramebufferResize(MbView* v, int width, int height)
 
     v->fbW = width;
     v->fbH = height;
+    /* A frame for the old size says nothing about the new one: switchTabWarm
+     * waits on has_frame() and must see the repaint that follows this. */
+    v->fbPainted = 0;
 }
 
 static void viewFramebufferFree(MbView* v)
@@ -3544,18 +3551,34 @@ void agave_webview_set_visible(AgaveWebView* view, int visible)
 
 void agave_webview_request_frame(AgaveWebView* view)
 {
-    if (!view || !((MbView*)view)->wv)
+    MbView* v = (MbView*)view;
+
+    if (!v || !v->wv || v->destroying)
         return;
 
-    (void)view;
+    /* Framebuffer views only paint when the engine relayouts; nudge it with a
+     * real resize so a warm tab switch does not sit until the timeout. */
+    if (v->framebuffer && !v->fbPainted && v->fbW > 0 && v->fbH > 0)
+        mbResize(v->wv, v->fbW, v->fbH);
 }
 
 int agave_webview_has_frame(AgaveWebView* view)
 {
-    if (!view || !((MbView*)view)->wv)
+    MbView* v = (MbView*)view;
+
+    if (!v)
         return 0;
 
-    return view ? 1 : 0;
+    /* Offline view: there is no engine and no frame to wait for. */
+    if (!v->wv)
+        return 1;
+
+    /* Framebuffer: the first paint after the last resize is the real signal;
+     * windowed views keep the old "always ready" behaviour. */
+    if (v->framebuffer)
+        return v->fbPainted;
+
+    return 1;
 }
 
 const char* agave_webview_url(AgaveWebView* view)
