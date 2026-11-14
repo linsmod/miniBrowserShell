@@ -55,6 +55,17 @@ typedef struct {
     const wchar_t* text;     /* owned by the painter's text arena          */
 } UiPaintCmd;
 
+/* Text lives in fixed blocks that are never moved or reallocated: every command
+ * already recorded keeps a pointer into one of them, so growing the arena in
+ * place (realloc) would leave the earlier commands pointing at freed memory
+ * and the frame painted garbage glyphs. */
+typedef struct UiTextBlock {
+    struct UiTextBlock* next;
+    int used;               /* wchar_t used in data (NULs included) */
+    int cap;                /* wchar_t allocated */
+    wchar_t* data;
+} UiTextBlock;
+
 struct UiPainter {
     const UiTheme* theme;
     int width;
@@ -64,9 +75,7 @@ struct UiPainter {
     int count;
     int capacity;
 
-    wchar_t* text_arena;
-    int text_len;
-    int text_cap;
+    UiTextBlock* text_blocks;
 
     int failed;
 

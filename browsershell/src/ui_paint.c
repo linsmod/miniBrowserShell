@@ -75,11 +75,17 @@ UiPainter* uiPaintBegin(const UiTheme* theme, int width, int height)
 
 void uiPaintFree(UiPainter* p)
 {
+    UiTextBlock* block;
+
     if (!p)
         return;
 
+    for (block = p->text_blocks; block; block = block->next) {
+        free(block->data);
+        free(block);
+    }
+
     free(p->cmds);
-    free(p->text_arena);
     free(p);
 }
 
@@ -134,10 +140,8 @@ UiPaintCmd* uiPaintPush(UiPainter* p, int op)
 
 const wchar_t* uiPaintCopyText(UiPainter* p, const wchar_t* text)
 {
-    wchar_t* grown;
-    const wchar_t* copy;
+    UiTextBlock* block;
     int len;
-    int capacity;
     int start;
 
     if (!p || p->failed || !text)
@@ -148,35 +152,37 @@ const wchar_t* uiPaintCopyText(UiPainter* p, const wchar_t* text)
     if (len <= 0)
         return NULL;
 
-    if (p->text_len + len + 1 > p->text_cap) {
-        capacity = p->text_cap ? p->text_cap : 256;
+    block = p->text_blocks;
 
-        while (capacity < p->text_len + len + 1) {
-            if (capacity > 1 << 20) {
-                p->failed = 1;
-                return NULL;
-            }
+    if (!block || block->cap - block->used < len + 1) {
+        int cap = 1024;
 
-            capacity *= 2;
-        }
+        while (cap < len + 1)
+            cap *= 2;
 
-        grown = (wchar_t*)realloc(p->text_arena, (size_t)capacity * sizeof(*grown));
-
-        if (!grown) {
+        block = (UiTextBlock*)calloc(1, sizeof(*block));
+        if (!block) {
             p->failed = 1;
             return NULL;
         }
 
-        p->text_arena = grown;
-        p->text_cap = capacity;
+        block->data = (wchar_t*)malloc((size_t)cap * sizeof(wchar_t));
+        if (!block->data) {
+            free(block);
+            p->failed = 1;
+            return NULL;
+        }
+
+        block->cap = cap;
+        block->next = p->text_blocks;
+        p->text_blocks = block;
     }
 
-    start = p->text_len;
-    memcpy(p->text_arena + start, text, (size_t)(len + 1) * sizeof(wchar_t));
-    p->text_len += len + 1;
-    copy = p->text_arena + start;
+    start = block->used;
+    memcpy(block->data + start, text, (size_t)(len + 1) * sizeof(wchar_t));
+    block->used += len + 1;
 
-    return copy;
+    return block->data + start;
 }
 
 /* ------------------------------------------------------------------------- */
