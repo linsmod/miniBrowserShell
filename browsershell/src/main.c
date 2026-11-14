@@ -10988,16 +10988,15 @@ static int uiShotMain(void)
                         chrome.tabstrip.anim_ready[added] &&
                         chrome.tabstrip.anim[added].w == 0.0f &&
                         chrome.tabstrip.anim[added].x ==
-                            (float)(chrome.tabstrip.tab[added].x + target_w));
+                            (float)chrome.tabstrip.tab[added].x);
 
                 uiChromeTick(&chrome, 12060);
                 uiCheck("tab-open-anim-mid",
                         chrome.tabstrip.anim[added].w > 0.0f &&
                         chrome.tabstrip.anim[added].w < (float)target_w &&
-                        /* Grows from the left: the right edge never moves. */
-                        chrome.tabstrip.anim[added].x +
-                            chrome.tabstrip.anim[added].w ==
-                            (float)(chrome.tabstrip.tab[added].x + target_w));
+                        /* The slot's position is fixed; only the width opens. */
+                        chrome.tabstrip.anim[added].x ==
+                            (float)chrome.tabstrip.tab[added].x);
                 uiCheck("tab-open-anim-settles",
                         uiChromeTick(&chrome, 12250) == 0 &&
                         chrome.tabstrip.anim[added].w == (float)target_w);

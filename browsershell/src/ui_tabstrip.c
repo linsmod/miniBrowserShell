@@ -477,10 +477,9 @@ void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
             }
 
             if (!strip->anim_ready[i] && animate && !resize) {
-                /* A tab appearing grows from its right edge: the left side is
-                 * the one that expands, so the slot fills up leftwards. */
-                uiAnimRectInit(&strip->anim[i],
-                               (float)(strip->tab[i].x + strip->tab[i].w),
+                /* A tab appearing grows in place: the slot's position is fixed
+                 * and only the width opens (the content is clipped by it). */
+                uiAnimRectInit(&strip->anim[i], (float)strip->tab[i].x,
                                (float)strip->tab[i].y, 0.0f,
                                (float)strip->tab[i].h);
                 uiAnimRectTarget(&strip->anim[i], (float)strip->tab[i].x,
