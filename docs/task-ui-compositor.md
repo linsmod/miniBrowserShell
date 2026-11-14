@@ -87,6 +87,11 @@
   `Get-Process minishell -ErrorAction SilentlyContinue | Stop-Process -Force; cmake --build build-msvc --config Release`（工作目录 `browsershell/`）。
 - 只允许 `browsershell/build-msvc`，不要新建构建目录。
 - 测试纪律见 `browsershell/AGENTS.md`：只跑 headless probe，不碰桌面。
+- **`minishell.exe` 是 GUI 子系统程序**：直接 `.\minishell.exe --ui-shot ...` 时 PowerShell 不会等它，
+  `$LASTEXITCODE` 是空的、输出可能只看到一部分。要判退出码必须用
+  `Start-Process -Wait -PassThru -RedirectStandardOutput ...`。
+- 退出时 stderr 上的 `#00 exe+0x...` 是 `shellExitTrace()`（atexit 诊断），**不是崩溃**；
+  崩溃会先打 `[crash]` / `[crash-firstchance]`，且退出码非 0。
 - 下一步从“分阶段计划”里状态为“进行中/未开始”的第一项继续。
 
 ## 已知限制（本阶段）
