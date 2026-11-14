@@ -146,6 +146,13 @@ void uiChromeSetFocusField(UiChrome* chrome, int field)
         return;
 
     chrome->focus_field = field;
+
+    /* The native EDIT owning the keyboard decides which surface is active: with
+     * the find field focused the chrome ring stops painting (the pill carries
+     * its own ring) and the find ring resumes where it was when the user Tabs
+     * back into it. The address field belongs to the chrome's own ring. */
+    uiFocusActivate(&chrome->focus, field == 2 ? UI_FOCUS_SURFACE_FIND
+                                              : UI_FOCUS_SURFACE_CHROME);
 }
 
 void uiChromeBeginCloseSlide(UiChrome* chrome, int closed, int fill)

@@ -32,7 +32,7 @@
 | B1 | 组件拆分（tabstrip / toolbar / findbar / statusbar / windowctrl） | 进行中（四个组件的布局+绘制都已归位；剩 window ctrl / dirty / hit / 焦点环，2026-11-14） |
 | B2 | `UiTextEdit`：offscreen 可编辑模式，替换原生 EDIT | 未开始 |
 | B3 | 输入路由收归 UI 层（surface hit-test），Win32 后端压平事件 | 未开始 |
-| B4 | surface + FocusManager + ring（纯逻辑，headless 可测） | 进行中（ring 数据化、每 surface 焦点记忆、激活栈 S1，2026-11-14） |
+| B4 | surface + FocusManager + ring（纯逻辑，headless 可测） | 进行中（S1 激活栈、S2 find=PANEL surface，2026-11-14） |
 | B5 | 加速器表 + 键事件管线 | 未开始 |
 | B6 | 动效：`UiAnim` + 单时钟，接到 ring/surface | 未开始 |
 | B7 | 合成器最小闭环（页面纹理 + chrome 列表 + 一个 overlay 层） | 未开始 |
@@ -270,6 +270,20 @@ typedef struct { UiFocusSurfaceState surface[UI_FOCUS_SURFACE_COUNT]; int active
 MODAL 阻断），不是实现语义。
 
 验证：`--ui-shot` `checks=128 fails=0`（118 + 10 条新断言）；PNG SHA-256 与基线相同。
+
+## 已完成：B4 第四步 — find 变成 PANEL surface（S2，2026-11-14）
+
+- `ui_focus` 增加 `uiFocusActivate`。
+- `uiChromeSetFocusField`：原生 EDIT 抢到键盘时同时切换 active surface ——
+  查找框（field 2）→ `UI_FOCUS_SURFACE_FIND`，地址栏/失焦 → `UI_FOCUS_SURFACE_CHROME`。
+- 效果：查找框聚焦期间 chrome ring 不再画（pill 自带焦点环），Tabb 回查找条时
+  从它上次的 stop 继续。`UiSurfaceManager` 里 FIND 声明为 PANEL（不抢激活）。
+
+行为差异（有意，很小）：以前查找框有焦点、chrome ring 还停在某个按钮上时，两者会同时画环；
+现在 chrome 环让位。现有像素断言与基线一致（没有场景同时命中这两者）。
+
+验证：`--ui-shot` `checks=130 fails=0`（新增 `find-field-activates-surface` /
+`field-close-restores-surface`）；PNG SHA-256 与基线相同。
 
 ## 恢复指引
 

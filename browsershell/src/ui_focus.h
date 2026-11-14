@@ -44,6 +44,10 @@ void uiFocusSetRing(UiFocus* focus, int surface, const UiRing* ring);
 int  uiFocusCurrent(const UiFocus* focus);
 int  uiFocusActive(const UiFocus* focus);
 
+/* Make `surface` the one that owns the keyboard (the native EDIT taking focus,
+ * a popup opening). The old surface keeps its memory. */
+void uiFocusActivate(UiFocus* focus, int surface);
+
 /* Step `surface`'s ring and make it the active surface. Returns the new stop
  * (UI_PART_NONE when the walk left the ring). */
 int  uiFocusStepFrom(UiFocus* focus, int surface, int anchor, int forward,

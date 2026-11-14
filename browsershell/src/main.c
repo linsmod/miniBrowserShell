@@ -10553,6 +10553,16 @@ static int uiShotMain(void)
                 uiCheck("focus-token-roundtrip", uiFocusCurrent(&probe) == UI_PART_MENU);
             }
 
+            /* The native EDIT owning the keyboard switches the active surface:
+             * the chrome ring stops painting, the find surface becomes current. */
+            uiChromeSetFocusField(&chrome, 2);
+            uiCheck("find-field-activates-surface",
+                    uiFocusActive(&chrome.focus) == UI_FOCUS_SURFACE_FIND &&
+                    uiChromeFocusPart(&chrome) == UI_PART_NONE);
+            uiChromeSetFocusField(&chrome, 0);
+            uiCheck("field-close-restores-surface",
+                    uiFocusActive(&chrome.focus) == UI_FOCUS_SURFACE_CHROME);
+
             /* The card is painted into its own window, not into the chrome. */
             {
                 BITMAPINFO cardInfo;

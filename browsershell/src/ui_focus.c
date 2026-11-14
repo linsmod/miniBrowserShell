@@ -44,6 +44,14 @@ int uiFocusActive(const UiFocus* focus)
     return focus ? focus->active : UI_FOCUS_SURFACE_CHROME;
 }
 
+void uiFocusActivate(UiFocus* focus, int surface)
+{
+    if (!focus || surface < 0 || surface >= UI_FOCUS_SURFACE_COUNT)
+        return;
+
+    focus->active = surface;
+}
+
 int uiFocusStepFrom(UiFocus* focus, int surface, int anchor, int forward,
                     UiRingVisibleFn visible, void* user)
 {
