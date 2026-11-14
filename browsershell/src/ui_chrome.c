@@ -112,13 +112,7 @@ void uiChromeInit(UiChrome* chrome, UiThemeKind kind, unsigned dpi,
     uiButtonInit(&chrome->findbar.next, UI_CMD_FIND_NEXT, UI_ICON_CHEVRON_DOWN);
     uiButtonInit(&chrome->findbar.close, UI_CMD_FIND_CLOSE, UI_ICON_CLOSE);
 
-    uiButtonInit(&chrome->win_min, UI_CMD_MINIMIZE, UI_ICON_MINUS);
-    uiButtonInit(&chrome->win_max, UI_CMD_MAXIMIZE, UI_ICON_MAXIMIZE);
-    uiButtonInit(&chrome->win_close, UI_CMD_CLOSE_WINDOW, UI_ICON_CLOSE);
-    chrome->win_min.window_control = 1;
-    chrome->win_max.window_control = 1;
-    chrome->win_close.window_control = 1;
-    chrome->win_close.danger = 1;
+    uiWindowCtrlInit(&chrome->windowctrl);
 }
 
 void uiChromeFree(UiChrome* chrome)
@@ -248,7 +242,6 @@ void uiChromeLayout(UiChrome* chrome, int width, int height)
     int toolbar_h;
     int strip_h;
     int content_top;
-    int control_w;
 
     if (!chrome)
         return;
@@ -270,11 +263,8 @@ void uiChromeLayout(UiChrome* chrome, int width, int height)
 
     /* Chrome's caption controls are self-drawn at the right edge of the
      * title bar; the tab strip gets everything to their left. */
-    control_w = theme->window_btn_w;
-    chrome->win_min.rect = uiRectMake(width - control_w * 3, 0, control_w, strip_h);
-    chrome->win_max.rect = uiRectMake(width - control_w * 2, 0, control_w, strip_h);
-    chrome->win_close.rect = uiRectMake(width - control_w, 0, control_w, strip_h);
-    chrome->tabstrip.right_reserved = control_w * 3;
+    uiWindowCtrlLayout(&chrome->windowctrl, theme, width, strip_h);
+    chrome->tabstrip.right_reserved = uiWindowCtrlWidth(theme) * 3;
 
     uiTabStripLayout(&chrome->tabstrip, theme, model,
                      uiRectMake(0, 0, width, strip_h), chrome->anim_now);
@@ -419,9 +409,7 @@ void uiChromePaint(UiChrome* chrome, UiPainter* painter)
 
     uiTabStripPaint(&chrome->tabstrip, theme, &chrome->model, painter);
 
-    uiButtonPaint(&chrome->win_min, theme, painter);
-    uiButtonPaint(&chrome->win_max, theme, painter);
-    uiButtonPaint(&chrome->win_close, theme, painter);
+    uiWindowCtrlPaint(&chrome->windowctrl, theme, painter);
 
     paintToolbar(chrome, painter);
 
@@ -537,9 +525,9 @@ static UiRect partRect(UiChrome* chrome, UiPart part, int index)
         return find->close.rect;
 
     case UI_PART_STATUS:       return chrome->statusbar.rect;
-    case UI_PART_WINDOW_MIN:   return chrome->win_min.rect;
-    case UI_PART_WINDOW_MAX:   return chrome->win_max.rect;
-    case UI_PART_WINDOW_CLOSE: return chrome->win_close.rect;
+    case UI_PART_WINDOW_MIN:   return chrome->windowctrl.min.rect;
+    case UI_PART_WINDOW_MAX:   return chrome->windowctrl.max.rect;
+    case UI_PART_WINDOW_CLOSE: return chrome->windowctrl.close.rect;
 
     default:
         return emptyRect();
@@ -725,9 +713,9 @@ int uiChromeTick(UiChrome* chrome, unsigned now_ms)
     active |= tickButton(chrome, &chrome->toolbar.reload, now_ms);
     active |= tickButton(chrome, &chrome->toolbar.go, now_ms);
     active |= tickButton(chrome, &chrome->toolbar.menu, now_ms);
-    active |= tickButton(chrome, &chrome->win_min, now_ms);
-    active |= tickButton(chrome, &chrome->win_max, now_ms);
-    active |= tickButton(chrome, &chrome->win_close, now_ms);
+    active |= tickButton(chrome, &chrome->windowctrl.min, now_ms);
+    active |= tickButton(chrome, &chrome->windowctrl.max, now_ms);
+    active |= tickButton(chrome, &chrome->windowctrl.close, now_ms);
     active |= tickButton(chrome, &chrome->findbar.prev, now_ms);
     active |= tickButton(chrome, &chrome->findbar.next, now_ms);
     active |= tickButton(chrome, &chrome->findbar.close, now_ms);
@@ -752,9 +740,9 @@ void uiChromeSettle(UiChrome* chrome)
     uiButtonSnapHover(&chrome->toolbar.reload);
     uiButtonSnapHover(&chrome->toolbar.go);
     uiButtonSnapHover(&chrome->toolbar.menu);
-    uiButtonSnapHover(&chrome->win_min);
-    uiButtonSnapHover(&chrome->win_max);
-    uiButtonSnapHover(&chrome->win_close);
+    uiButtonSnapHover(&chrome->windowctrl.min);
+    uiButtonSnapHover(&chrome->windowctrl.max);
+    uiButtonSnapHover(&chrome->windowctrl.close);
     uiButtonSnapHover(&chrome->findbar.prev);
     uiButtonSnapHover(&chrome->findbar.next);
     uiButtonSnapHover(&chrome->findbar.close);
@@ -789,9 +777,9 @@ UiPart uiChromeHitTest(UiChrome* chrome, int x, int y)
     if (!chrome)
         return UI_PART_NONE;
 
-    if (buttonAt(&chrome->win_min, x, y)) return UI_PART_WINDOW_MIN;
-    if (buttonAt(&chrome->win_max, x, y)) return UI_PART_WINDOW_MAX;
-    if (buttonAt(&chrome->win_close, x, y)) return UI_PART_WINDOW_CLOSE;
+    if (buttonAt(&chrome->windowctrl.min, x, y)) return UI_PART_WINDOW_MIN;
+    if (buttonAt(&chrome->windowctrl.max, x, y)) return UI_PART_WINDOW_MAX;
+    if (buttonAt(&chrome->windowctrl.close, x, y)) return UI_PART_WINDOW_CLOSE;
 
     part = uiTabStripHit(&chrome->tabstrip, x, y, &index);
 
@@ -889,15 +877,15 @@ static int feedButtons(UiChrome* chrome, const UiMouseEvent* event, unsigned now
         handled = 1;
     }
 
-    if (uiButtonMouse(&chrome->win_min, event, now, &fire)) {
+    if (uiButtonMouse(&chrome->windowctrl.min, event, now, &fire)) {
         if (fire) emitCommand(chrome, UI_CMD_MINIMIZE);
         handled = 1;
     }
-    if (uiButtonMouse(&chrome->win_max, event, now, &fire)) {
+    if (uiButtonMouse(&chrome->windowctrl.max, event, now, &fire)) {
         if (fire) emitCommand(chrome, UI_CMD_MAXIMIZE);
         handled = 1;
     }
-    if (uiButtonMouse(&chrome->win_close, event, now, &fire)) {
+    if (uiButtonMouse(&chrome->windowctrl.close, event, now, &fire)) {
         if (fire) emitCommand(chrome, UI_CMD_CLOSE_WINDOW);
         handled = 1;
     }
@@ -938,10 +926,10 @@ static void updateToolbarModel(UiChrome* chrome)
     chrome->toolbar.go.enabled = 1;
     chrome->toolbar.reload.enabled = 1;
 
-    chrome->win_min.enabled = 1;
-    chrome->win_max.enabled = 1;
-    chrome->win_max.icon = chrome->model.maximized ? UI_ICON_RESTORE : UI_ICON_MAXIMIZE;
-    chrome->win_close.enabled = 1;
+    chrome->windowctrl.min.enabled = 1;
+    chrome->windowctrl.max.enabled = 1;
+    chrome->windowctrl.max.icon = chrome->model.maximized ? UI_ICON_RESTORE : UI_ICON_MAXIMIZE;
+    chrome->windowctrl.close.enabled = 1;
 
     /* A model change can disable a button under the pointer: that is a state
      * change, so retarget the fades at the chrome's clock. */
@@ -950,9 +938,9 @@ static void updateToolbarModel(UiChrome* chrome)
     uiButtonSyncHover(&chrome->toolbar.reload, chrome->anim_now);
     uiButtonSyncHover(&chrome->toolbar.go, chrome->anim_now);
     uiButtonSyncHover(&chrome->toolbar.menu, chrome->anim_now);
-    uiButtonSyncHover(&chrome->win_min, chrome->anim_now);
-    uiButtonSyncHover(&chrome->win_max, chrome->anim_now);
-    uiButtonSyncHover(&chrome->win_close, chrome->anim_now);
+    uiButtonSyncHover(&chrome->windowctrl.min, chrome->anim_now);
+    uiButtonSyncHover(&chrome->windowctrl.max, chrome->anim_now);
+    uiButtonSyncHover(&chrome->windowctrl.close, chrome->anim_now);
     uiButtonSyncHover(&chrome->findbar.prev, chrome->anim_now);
     uiButtonSyncHover(&chrome->findbar.next, chrome->anim_now);
     uiButtonSyncHover(&chrome->findbar.close, chrome->anim_now);
@@ -1011,9 +999,9 @@ int uiChromeMouse(UiChrome* chrome, const UiMouseEvent* event)
         uiButtonLeave(&chrome->findbar.close, now);
         /* The window buttons never fire a LEAVE of their own; without this a
          * red close button stayed red after the pointer went into the page. */
-        uiButtonLeave(&chrome->win_min, now);
-        uiButtonLeave(&chrome->win_max, now);
-        uiButtonLeave(&chrome->win_close, now);
+        uiButtonLeave(&chrome->windowctrl.min, now);
+        uiButtonLeave(&chrome->windowctrl.max, now);
+        uiButtonLeave(&chrome->windowctrl.close, now);
         chromeMarkDirty(chrome, uiRectMake(0, 0, chrome->width, chrome->height));
         return 0;
 

@@ -29,7 +29,7 @@
 | B0.1 | 绘制接口去 GDI+：`UiPainter` 不透明、`UiFont` 不透明、三处 overlay 绘制入口收 `UiPainter*`、clip API | 完成（2026-11-14） |
 | B0.2 | 显示列表：`UiPainter` 变成命令缓冲，GDI+ 执行器独立成 `ui_paint_gdiplus.c` | 完成（2026-11-14） |
 | B0.3 | record 后端：命令序列可断言，几何测试迁过去 | 完成（2026-11-14，文本 dump + `--ui-cmdlist`） |
-| B1 | 组件拆分（tabstrip / toolbar / findbar / statusbar / windowctrl） | 进行中（四个组件的布局+绘制都已归位；剩 window ctrl / dirty / hit / 焦点环，2026-11-14） |
+| B1 | 组件拆分（tabstrip / toolbar / findbar / statusbar / windowctrl） | 进行中（五个组件的布局+绘制都已归位；剩 window ctrl 的输入/dirty、hit、焦点环，2026-11-14） |
 | B2 | `UiTextEdit`：offscreen 可编辑模式，替换原生 EDIT | 未开始 |
 | B3 | 输入路由收归 UI 层（surface hit-test），Win32 后端压平事件 | 未开始 |
 | B4 | surface + FocusManager + ring（纯逻辑，headless 可测） | 进行中（S1–S3 完成，S4a 菜单登记；S4b 去模态待专项，2026-11-14） |
@@ -634,6 +634,23 @@ slot 索引可能指向已经不存在的标签。现在由 `syncChrome()`（本
 
 验证：`tools/tabsearch-live-check.ps1`（弹出时 3 个标签，1.2s 后再开一个 → `open (tabs=3)` 跟到
 `refresh items=4`）；`tabsearch-check.ps1` PASS。
+
+## 已完成：B1 切片 6 — window controls（2026-11-14）
+
+新增 `src/ui_windowctrl.h/.c`：三个标题栏按钮（min / max / close）连同几何和绘制一起搬过去。
+
+- `UiWindowCtrl { UiButton min, max, close; }`，`UI_CMD_*` 从 `ui_chrome.h` 挪到新的
+  `src/ui_command.h`（组件不能 include chrome，又要拿到按钮 id）。
+- `uiWindowCtrlInit` 负责 init + `window_control`/`danger` 标记；
+  `uiWindowCtrlLayout(ctrl, theme, width, strip_h)` 摆到右缘；
+  `uiWindowCtrlPaint` 一次画三个；`uiWindowCtrlWidth()` 给 tab strip 的
+  `right_reserved` 用，不再在 `uiChromeLayout` 里内联算 `control_w`。
+- 输入（`uiButtonMouse` 派发命令）、`tickButton` 的 dirty、命中仍留在 `ui_chrome.c`：
+  这一片只搬几何/存储/绘制，下一片连同 dirty 一起收口。
+
+验证：`--ui-shot` `checks=166 fails=0`，chrome 帧 PNG 与拆分前 **SHA-256 相同**
+（`95B8E12B…E70657C`），`--ui-cmdlist` 逐字节相同；
+`tab-close-slide-check.ps1`、`window-frame-check.ps1` 均 PASS。
 
 ## 恢复指引
 - surface 模型（菜单/标签搜索/对话框）的设计和待确认的行为变化见

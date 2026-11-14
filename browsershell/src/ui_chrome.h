@@ -15,24 +15,8 @@
 #include "ui_findbar.h"
 #include "ui_statusbar.h"
 #include "ui_tabstrip.h"
-
-/* Command IDs. main.c aliases ID_* to these; the numbers are the historical
- * WM_COMMAND IDs and must not change (menu handlers/probes grep them). */
-#define UI_CMD_BACK       1001
-#define UI_CMD_FORWARD    1002
-#define UI_CMD_RELOAD     1003
-#define UI_CMD_STOP       1004
-#define UI_CMD_ADDRESS    1005
-#define UI_CMD_GO         1006
-#define UI_CMD_NEWTAB     1007
-#define UI_CMD_MENU       1009
-#define UI_CMD_FIND_EDIT  1010
-#define UI_CMD_FIND_NEXT  1011
-#define UI_CMD_FIND_PREV  1012
-#define UI_CMD_FIND_CLOSE 1013
-#define UI_CMD_MINIMIZE   1014
-#define UI_CMD_MAXIMIZE   1015
-#define UI_CMD_CLOSE_WINDOW 1016
+#include "ui_windowctrl.h"
+#include "ui_command.h"
 
 typedef struct {
     void* user;
@@ -90,9 +74,7 @@ typedef struct UiChrome {
 
     /* Title-bar controls, drawn at the top-right of the tab strip. The tab
      * layout reserves their width so a shrinking tab never runs under them. */
-    UiButton win_min;
-    UiButton win_max;
-    UiButton win_close;
+    UiWindowCtrl windowctrl;
 
     UiRect content;
     UiRect address_edit;    /* where the native EDIT goes */

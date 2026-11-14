@@ -1,0 +1,57 @@
+/*
+ * ui_windowctrl.c - caption buttons: geometry, images, paint.
+ *
+ * Chrome's caption controls are self-drawn at the right edge of the title bar;
+ * they are just three UiButtons, so hover/press/disabled come from the shared
+ * button widget and only the placement is this component's job.
+ */
+
+#include "ui_windowctrl.h"
+
+int uiWindowCtrlWidth(const UiTheme* theme)
+{
+    return theme ? theme->window_btn_w : 0;
+}
+
+void uiWindowCtrlInit(UiWindowCtrl* ctrl)
+{
+    if (!ctrl)
+        return;
+
+    uiButtonInit(&ctrl->min, UI_CMD_MINIMIZE, UI_ICON_MINUS);
+    uiButtonInit(&ctrl->max, UI_CMD_MAXIMIZE, UI_ICON_MAXIMIZE);
+    uiButtonInit(&ctrl->close, UI_CMD_CLOSE_WINDOW, UI_ICON_CLOSE);
+
+    /* Caption buttons use the flush, square hover look, and close is the one
+     * that turns red. */
+    ctrl->min.window_control = 1;
+    ctrl->max.window_control = 1;
+    ctrl->close.window_control = 1;
+    ctrl->close.danger = 1;
+}
+
+void uiWindowCtrlLayout(UiWindowCtrl* ctrl, const UiTheme* theme, int width,
+                        int strip_h)
+{
+    int w;
+
+    if (!ctrl || !theme)
+        return;
+
+    w = theme->window_btn_w;
+
+    ctrl->min.rect = uiRectMake(width - w * 3, 0, w, strip_h);
+    ctrl->max.rect = uiRectMake(width - w * 2, 0, w, strip_h);
+    ctrl->close.rect = uiRectMake(width - w, 0, w, strip_h);
+}
+
+void uiWindowCtrlPaint(UiWindowCtrl* ctrl, const UiTheme* theme,
+                       UiPainter* painter)
+{
+    if (!ctrl || !theme || !painter)
+        return;
+
+    uiButtonPaint(&ctrl->min, theme, painter);
+    uiButtonPaint(&ctrl->max, theme, painter);
+    uiButtonPaint(&ctrl->close, theme, painter);
+}

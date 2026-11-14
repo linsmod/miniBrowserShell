@@ -6581,11 +6581,11 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
              * HTMAXBUTTON its Win11 Snap Layouts), but WM_NCLBUTTONDOWN is
              * intercepted below so DefWindowProc never paints the classic
              * pressed button over our glyph. Tabs stay HTCLIENT. */
-            if (uiRectContains(CHROME->win_max.rect, client.x, client.y))
+            if (uiRectContains(CHROME->windowctrl.max.rect, client.x, client.y))
                 return HTMAXBUTTON;
-            if (uiRectContains(CHROME->win_min.rect, client.x, client.y))
+            if (uiRectContains(CHROME->windowctrl.min.rect, client.x, client.y))
                 return HTMINBUTTON;
-            if (uiRectContains(CHROME->win_close.rect, client.x, client.y))
+            if (uiRectContains(CHROME->windowctrl.close.rect, client.x, client.y))
                 return HTCLOSE;
 
             /* Empty tab-strip space drags the window (and double-click
@@ -10027,11 +10027,11 @@ static int uiShotMain(void)
     part = shotPartAt(&chrome, chrome.findbar.prev.rect);
     uiCheck("hit-find-prev", part == UI_PART_FIND_PREV);
 
-    part = shotPartAt(&chrome, chrome.win_min.rect);
+    part = shotPartAt(&chrome, chrome.windowctrl.min.rect);
     uiCheck("hit-win-min", part == UI_PART_WINDOW_MIN);
-    part = shotPartAt(&chrome, chrome.win_max.rect);
+    part = shotPartAt(&chrome, chrome.windowctrl.max.rect);
     uiCheck("hit-win-max", part == UI_PART_WINDOW_MAX);
-    part = shotPartAt(&chrome, chrome.win_close.rect);
+    part = shotPartAt(&chrome, chrome.windowctrl.close.rect);
     uiCheck("hit-win-close", part == UI_PART_WINDOW_CLOSE);
 
     /* --- events ----------------------------------------------------------- */
@@ -10073,13 +10073,13 @@ static int uiShotMain(void)
     uiCheck("click-tab-new", g_uiShotLog.new_tabs == 1);
 
     g_uiShotLog.last_command = -1;
-    shotClick(&chrome, chrome.win_max.rect.x + chrome.win_max.rect.w / 2,
-              chrome.win_max.rect.y + chrome.win_max.rect.h / 2);
+    shotClick(&chrome, chrome.windowctrl.max.rect.x + chrome.windowctrl.max.rect.w / 2,
+              chrome.windowctrl.max.rect.y + chrome.windowctrl.max.rect.h / 2);
     uiCheck("click-win-max", g_uiShotLog.last_command == UI_CMD_MAXIMIZE);
 
     g_uiShotLog.last_command = -1;
-    shotClick(&chrome, chrome.win_close.rect.x + chrome.win_close.rect.w / 2,
-              chrome.win_close.rect.y + chrome.win_close.rect.h / 2);
+    shotClick(&chrome, chrome.windowctrl.close.rect.x + chrome.windowctrl.close.rect.w / 2,
+              chrome.windowctrl.close.rect.y + chrome.windowctrl.close.rect.h / 2);
     uiCheck("click-win-close", g_uiShotLog.last_command == UI_CMD_CLOSE_WINDOW);
 
     {
