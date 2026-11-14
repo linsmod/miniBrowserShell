@@ -657,6 +657,7 @@ typedef struct {
     int startup;   /* 0 new tab page, 1 continue where you left off,
                     * 2 open the pages below (Chrome's "On startup") */
     int anim_speed; /* animation speed percent: 10..1000, 100 = normal */
+    int engine_fake; /* 1 = fake page engine (no miniblink): UI development */
     char pages[8][512];
     int pageCount;
 } ShellPreferences;
@@ -755,9 +756,10 @@ static void prefsSave(void)
         return;
     }
 
-    fprintf(file, "search=%s\nzoom=%d\nstartup=%d\nanim_speed=%d\nrestore=%d\n",
+    fprintf(file, "search=%s\nzoom=%d\nstartup=%d\nanim_speed=%d\nrestore=%d\nengine=%s\n",
             kEngineNames[g_prefs.search], g_prefs.zoom, g_prefs.startup,
-            g_prefs.anim_speed, g_prefs.startup == 1 ? 1 : 0);
+            g_prefs.anim_speed, g_prefs.startup == 1 ? 1 : 0,
+            g_prefs.engine_fake ? "fake" : "miniblink");
 
     for (i = 0; i < g_prefs.pageCount; ++i)
         fprintf(file, "page=%s\n", g_prefs.pages[i]);
@@ -825,6 +827,8 @@ static void prefsLoad(void)
              * speed: keep the current value. */
             if (v >= 10 && v <= 1000)
                 g_prefs.anim_speed = v;
+        } else if (!strcmp(line, "engine")) {
+            g_prefs.engine_fake = !_stricmp(value, "fake") ? 1 : 0;
         } else if (!strcmp(line, "restore")) {
             /* Previous release: a plain restore flag. Applied below only when
              * the file has no "startup" line. */
@@ -851,9 +855,9 @@ static void prefsLoad(void)
         }
     }
 
-    agbLog(AGB_LOG_SHELL, "prefs: search=%s zoom=%d startup=%d pages=%d",
+    agbLog(AGB_LOG_SHELL, "prefs: search=%s zoom=%d startup=%d pages=%d engine=%s",
            kEngineNames[g_prefs.search], g_prefs.zoom, g_prefs.startup,
-           g_prefs.pageCount);
+           g_prefs.pageCount, g_prefs.engine_fake ? "fake" : "miniblink");
 }
 
 /* Profile-backed shell state. Both the GUI and the probe need it: the probe
@@ -865,6 +869,12 @@ static void shellStateInit(void)
     themePrefLoad();
     prefsLoad();
     uiAnimSetSpeed((float)g_prefs.anim_speed / 100.0f);
+
+    /* The persisted engine choice has to reach the adapter before the first
+     * tab is created. A saved "fake" wins; otherwise the AGB_SHELL_NO_ENGINE
+     * developer switch keeps working (the settings page can also set fake). */
+    if (g_prefs.engine_fake)
+        agave_webview_set_engine_disabled(1);
     loadBookmarks();
     loadHistory();
 }
@@ -5354,6 +5364,8 @@ static void settingsSendAll(AgaveWebView* view)
     _snprintf(number, sizeof(number), "%d", g_prefs.anim_speed);
     settingsSend(view, "anim_speed", number);
 
+    settingsSend(view, "shellengine", g_prefs.engine_fake ? "fake" : "miniblink");
+
     _snprintf(number, sizeof(number), "%d", g_prefs.pageCount);
     settingsSend(view, "pages", number);
 
@@ -5448,6 +5460,18 @@ static void settingsApply(const char* key, const char* value)
             g_prefs.anim_speed = v;
             uiAnimSetSpeed((float)v / 100.0f);
             prefsSave();
+        }
+    } else if (!strcmp(key, "shellengine")) {
+        /* The page engine for the next start: miniblink or the fake one (no
+         * pages). Rebuilding the running tabs is a restart, so only the
+         * preference changes here. */
+        int fake = !_stricmp(value, "fake") ? 1 : 0;
+
+        if (g_prefs.engine_fake != fake) {
+            g_prefs.engine_fake = fake;
+            prefsSave();
+            agbLog(AGB_LOG_SHELL, "settings: engine -> %s (restart to apply)",
+                   fake ? "fake" : "miniblink");
         }
     } else if (!strcmp(key, "search")) {
         int i;
@@ -5564,6 +5588,7 @@ static void showMainMenu(void)
     UiMenu bookmarks;
     UiMenu history;
     UiMenu theme;
+    UiMenu engine;
     POINT anchor;
     int choice;
     int i;
@@ -5602,6 +5627,16 @@ static void showMainMenu(void)
     uiMenuAdd(&theme, "Dark", NULL, 22, 0,
               g_themePref == SHELL_THEME_DARK ? UI_MENU_ICON_CHECK : UI_MENU_ICON_NONE, NULL);
 
+    /* Page engine for the next start: the real one, or the fake one that makes
+     * every tab a plain window (UI development, nothing loads). The settings
+     * page writes the same preference; the menu is the only way back when the
+     * fake engine is running (there are no pages to show settings). */
+    uiMenuInit(&engine);
+    uiMenuAdd(&engine, "Miniblink", NULL, 23, 0,
+              !g_prefs.engine_fake ? UI_MENU_ICON_CHECK : UI_MENU_ICON_NONE, NULL);
+    uiMenuAdd(&engine, "Fake (no pages)", NULL, 24, 0,
+              g_prefs.engine_fake ? UI_MENU_ICON_CHECK : UI_MENU_ICON_NONE, NULL);
+
     uiMenuInit(&root);
     uiMenuAdd(&root, "Add bookmark", "Ctrl+D", 1, 0, UI_MENU_ICON_NONE, NULL);    uiMenuAdd(&root, "Bookmarks", NULL, 0, 0, UI_MENU_ICON_NONE, &bookmarks);
     uiMenuAdd(&root, "History", NULL, 0, 0, UI_MENU_ICON_NONE, &history);
@@ -5622,6 +5657,8 @@ static void showMainMenu(void)
      * submenu itself is one click away and the check mark is only visible after
      * opening it. */
     uiMenuAdd(&root, "Theme", themePrefLabel(g_themePref), 0, 0, UI_MENU_ICON_NONE, &theme);
+    uiMenuAdd(&root, "Engine", g_prefs.engine_fake ? "Fake" : "Miniblink", 0, 0,
+              UI_MENU_ICON_NONE, &engine);
     /* Settings is a real page now (minishell://settings). */
     uiMenuAdd(&root, "Settings", NULL, 11, 0, UI_MENU_ICON_NONE, NULL);
 
@@ -5695,6 +5732,14 @@ static void showMainMenu(void)
     case 20: applyThemePref(SHELL_THEME_SYSTEM); break;
     case 21: applyThemePref(SHELL_THEME_LIGHT); break;
     case 22: applyThemePref(SHELL_THEME_DARK); break;
+    case 23:
+    case 24:
+        /* Takes effect on the next start: the running tabs keep their views. */
+        g_prefs.engine_fake = (choice == 24) ? 1 : 0;
+        prefsSave();
+        agbLog(AGB_LOG_SHELL, "menu: engine -> %s (restart to apply)",
+               g_prefs.engine_fake ? "fake" : "miniblink");
+        break;
     default: break;
     }
 }

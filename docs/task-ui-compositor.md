@@ -788,6 +788,21 @@ pwsh -File tools\fake-engine-check.ps1        # 断言存活 + fake view + 无�
 （见 `issues/ui-edit-focus-deadlock.md`）。假控件把引擎从等式里拿掉，UI 侧可以先跑通。
 注意这个模式**不能浏览**：页面不会加载，`agave_webview_*` 的加载类调用都是空实现。
 
+## 设置：页面引擎（2026-11-14）
+
+`engine=miniblink|fake` 存进 profile 的 `prefs.txt`，启动时由
+`agave_webview_set_engine_disabled()` 送到适配层（保存的 `fake` 优先；没有保存值时
+`AGB_SHELL_NO_ENGINE` 这个开发者开关仍然生效）。
+
+- 设置页新加 **Page engine** 一节（下拉：Miniblink / Fake (no pages)），文案明确写着
+  “Applies after restart”；选完只写偏好，不改当前标签的控件。
+- 应用菜单里加了 **Engine** 子菜单（当前值显示在右侧），用来在 fake 模式下切回去——
+  fake 模式没有页面，设置页打不开。
+- 切换只影响下一次启动：正在运行的标签保留各自的控件。
+
+验证：`tools/settings-check.ps1` 断言页面显示 `miniblink`、点选 `fake` 后页面值与宿主日志
+都更新；`tools/fake-engine-check.ps1` 覆盖 env / 保存的 fake / 保存的 miniblink 三种启动。
+
 ## 阻塞：B2.4 地址栏接线（2026-11-14）
 
 把 `UiTextEdit` 接到地址栏（`AGB_SHELL_UI_EDIT=1`：隐藏原生 EDIT、shell 窗口持有焦点、

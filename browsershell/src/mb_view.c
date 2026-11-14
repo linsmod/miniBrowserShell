@@ -416,10 +416,18 @@ static void ensureSystemProxy(void)
  * control. The shell's tab / chrome / focus / address-field path runs exactly as
  * in a real build, which is how the offscreen address bar is developed: the real
  * control's focus handover deadlocks with a hidden shell
- * (issues/ui-edit-focus-deadlock.md). Nothing loads - this is not for browsing. */
+ * (issues/ui-edit-focus-deadlock.md). Nothing loads - this is not for browsing.
+ *
+ * The shell overrides the environment with the persisted "engine" setting
+ * (agave_webview_set_engine_disabled), so the choice survives a restart. */
+static int g_engineOverride = -1;
+
 static int engineDisabled(void)
 {
     static int off = -1;
+
+    if (g_engineOverride >= 0)
+        return g_engineOverride;
 
     if (off < 0) {
         const char* env = getenv("AGB_SHELL_NO_ENGINE");
@@ -431,6 +439,11 @@ static int engineDisabled(void)
     }
 
     return off;
+}
+
+void agave_webview_set_engine_disabled(int disabled)
+{
+    g_engineOverride = disabled ? 1 : 0;
 }
 
 static void registerFakeViewClass(void)
@@ -2491,6 +2504,15 @@ static const char kSettingsHtml[] =
 "<div class=\"dd-item\" data-value=\"200\">200</div>"
 "</div></div></div></section>"
 
+"<section><h2>Page engine</h2><div class=\"row\"><div>Engine used for pages<br>"
+"<code>Applies after restart</code></div>"
+"<div class=\"dd\" id=\"engineDD\" data-value=\"miniblink\">"
+"<button type=\"button\" class=\"dd-btn\">Miniblink</button>"
+"<div class=\"dd-menu\">"
+"<div class=\"dd-item\" data-value=\"miniblink\">Miniblink</div>"
+"<div class=\"dd-item\" data-value=\"fake\">Fake (no pages)</div>"
+"</div></div></div></section>"
+
 "<section><h2>Display</h2>"
 "<div class=\"row\"><div>Animation speed</div>"
 "<div style=\"display:flex;align-items:center;gap:8px;flex:none;white-space:nowrap\">"
@@ -2559,6 +2581,7 @@ static const char kSettingsHtml[] =
 "if(r)r.checked=true;document.documentElement.setAttribute('data-theme',v==='system'?'':v);}"
 "else if(k==='search'){ddSelect('searchDD',v);}"
 "else if(k==='zoom'){ddSelect('zoomDD',v);}"
+"else if(k==='shellengine'){ddSelect('engineDD',v);}"
 "else if(k==='anim_speed'){var p=+v;var ar=document.getElementById('animRange');"
 "if(ar){ar.value=animPos(p);document.getElementById('animLabel').textContent=animText(p);}}"
 "else if(k==='startup'){"
@@ -2597,6 +2620,7 @@ static const char kSettingsHtml[] =
 "function wire(){"
 "ddWire('searchDD','search');"
 "ddWire('zoomDD','zoom');"
+"ddWire('engineDD','shellengine');"
 "var ar=document.getElementById('animRange');"
 "if(ar)ar.addEventListener('input',function(){var p=animPercent(+this.value);"
 "document.getElementById('animLabel').textContent=animText(p);set('anim_speed',p);});"

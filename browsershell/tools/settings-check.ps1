@@ -60,6 +60,16 @@ var animStable = (Math.abs(arRect0.width - arRect1.width) < 0.5 &&
                   Math.abs(arRect0.left - arRect1.left) < 0.5 &&
                   Math.abs(arRect0.left - arRect2.left) < 0.5) ? 1 : 0;
 
+/* Page engine: the settings page chose it for the next start. Pick "fake" and
+ * report the value the page shows after the host answers. */
+var engineDD = document.getElementById('engineDD');
+var engineBefore = engineDD ? engineDD.getAttribute('data-value') : '';
+if (engineDD) {
+    engineDD.querySelector('.dd-btn').click();
+    engineDD.querySelector('.dd-item[data-value=fake]').click();
+}
+var enginePick = engineDD ? engineDD.getAttribute('data-value') : '';
+
 probeExit('theme=' + theme + '|search=' + search + '|zoom=' + zoom +
           '|startupBefore=' + startupBefore +
           '|rowHiddenBefore=' + rowHiddenBefore +
@@ -90,7 +100,8 @@ probeExit('theme=' + theme + '|search=' + search + '|zoom=' + zoom +
           '|env=' + document.getElementById('env').textContent +
           '|ddOpen=' + ddOpen + '|ddPick=' + ddPick + '|ddClosed=' + ddClosed +
           '|animBefore=' + animBefore + '|animSlow=' + animSlow +
-          '|animFast=' + animFast + '|animStable=' + animStable);
+          '|animFast=' + animFast + '|animStable=' + animStable +
+          '|engineBefore=' + engineBefore + '|enginePick=' + enginePick);
 '@
 
 $evalFile = Join-Path $env:TEMP 'mb-settings-check.js'
@@ -184,6 +195,12 @@ if ($fields['animBefore'] -ne '0') { $problems += "animation slider default='$($
 if ($fields['animSlow'] -ne '0.10x') { $problems += "slider left reads '$($fields['animSlow'])' instead of 0.10x" }
 if ($fields['animFast'] -ne '10.0x') { $problems += "slider right reads '$($fields['animFast'])' instead of 10.0x" }
 if ($fields['animStable'] -ne '1') { $problems += 'the slider track shifts or resizes while dragging' }
+# Page engine: the page must show the host's value and send a pick back.
+if ($fields['engineBefore'] -ne 'miniblink') { $problems += "engine shown as '$($fields['engineBefore'])' instead of miniblink" }
+if ($fields['enginePick'] -ne 'fake') { $problems += 'the engine dropdown did not stick on fake' }
+if (@($newLog | Where-Object { $_ -match 'settings: engine -> fake' }).Count -eq 0) {
+    $problems += 'the host never stored the fake engine setting'
+}
 if (@($newLog | Where-Object { $_ -match 'settings: anim_speed -> 10$' }).Count -eq 0) {
     $problems += 'the host never applied the slowest speed'
 }
