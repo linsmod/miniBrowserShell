@@ -14,6 +14,7 @@
  */
 
 #include "ui_tabsearch.h"
+#include "ui_paint_gdiplus.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -400,7 +401,7 @@ static void tsEnsureSurface(int width, int height)
 
 static void tsRender(void)
 {
-    UiPainter painter;
+    UiPainter* painter;
     GpGraphics* graphics = NULL;
     POINT destination;
     POINT source;
@@ -430,7 +431,9 @@ static void tsRender(void)
     if (GdipGetImageGraphicsContext(g_ts.bitmap, &graphics) != Ok || !graphics)
         return;
 
-    if (!uiPainterBeginGraphics(&painter, graphics, theme, width, height)) {
+    painter = uiPaintBeginGraphics(graphics, theme, width, height);
+
+    if (!painter) {
         GdipDeleteGraphics(graphics);
         return;
     }
@@ -438,8 +441,8 @@ static void tsRender(void)
     panel = uiRectMake(TS_MARGIN, TS_MARGIN, width - TS_MARGIN * 2,
                        height - TS_MARGIN * 2);
 
-    uiFillRoundRect(&painter, panel, tsScale(8), theme->menu_bg);
-    uiStrokeRoundRect(&painter, panel, tsScale(8), theme->menu_border, 1.0f);
+    uiFillRoundRect(painter, panel, tsScale(8), theme->menu_bg);
+    uiStrokeRoundRect(painter, panel, tsScale(8), theme->menu_border, 1.0f);
 
     /* The filter is a real input box, not a flat menu row: rounded fill,
      * border, magnifier and a caret after the query. The popup cannot host a
@@ -454,7 +457,7 @@ static void tsRender(void)
                                  tsScale(16), tsScale(16));
         UiRect text = uiRectMake(field.x + tsScale(34), field.y,
                                  field.w - tsScale(34) - tsScale(94), field.h);
-        GpFont* font = g_ts.query[0] ? theme->font_ui : theme->font_small;
+        const UiFont* font = g_ts.query[0] ? theme->font_ui : theme->font_small;
         const char* label = g_ts.query[0] ? g_ts.query : "Search tabs";
         int text_w = 0;
         int text_h = 0;
@@ -463,11 +466,11 @@ static void tsRender(void)
 
         int field_focused = (g_ts.focus_kind == TS_FOCUS_SEARCH);
 
-        uiFillRoundRect(&painter, field, tsScale(6), theme->field);
-        uiStrokeRoundRect(&painter, field, tsScale(6),
+        uiFillRoundRect(painter, field, tsScale(6), theme->field);
+        uiStrokeRoundRect(painter, field, tsScale(6),
                           field_focused ? theme->focus_ring : theme->border_strong,
                           field_focused ? 1.5f : 1.0f);
-        uiIcon(&painter, UI_ICON_SEARCH, icon, theme->icon, (1.5f * theme->scale));
+        uiIcon(painter, UI_ICON_SEARCH, icon, theme->icon, (1.5f * theme->scale));
 
         if (!g_ts.query[0]) {
             /* Keep the placeholder clear of the caret sitting at the start. */
@@ -475,7 +478,7 @@ static void tsRender(void)
             text.w -= tsScale(3);
         }
 
-        uiText(&painter, label, text, font,
+        uiText(painter, label, text, font,
                g_ts.query[0] ? theme->text : theme->text_faint, UI_ALIGN_LEFT);
 
         if (caret_w < 1)
@@ -490,19 +493,19 @@ static void tsRender(void)
             caret_x = text.x + text.w - tsScale(2);
 
         if (g_ts.caret_on && field_focused)
-            uiFillRect(&painter,
+            uiFillRect(painter,
                        uiRectMake(caret_x, field.y + tsScale(9), caret_w,
                                   field.h - tsScale(18)),
                        theme->text);
 
-        uiText(&painter, "Ctrl+Shift+A",
+        uiText(painter, "Ctrl+Shift+A",
                uiRectMake(field.x + field.w - tsScale(94), field.y,
                           tsScale(86), field.h),
                theme->font_small, theme->text_faint, UI_ALIGN_RIGHT);
     }
 
     y = TS_MARGIN + tsScale(TS_SEARCH_H);
-    uiFillRect(&painter, uiRectMake(TS_MARGIN + 1, y - 1, panel.w - 2, 1),
+    uiFillRect(painter, uiRectMake(TS_MARGIN + 1, y - 1, panel.w - 2, 1),
                theme->menu_sep);
 
     /* Rows, scrolled; anything outside the panel is skipped. The scrollbar
@@ -515,8 +518,8 @@ static void tsRender(void)
 
     /* A scrollbar drag can leave scroll_y between rows; clip the rows to the
      * list viewport so a half-visible row cannot paint over the search field. */
-    GdipSetClipRectI(painter.g, TS_MARGIN, list_top, g_ts.width,
-                     list_bottom - list_top, CombineModeReplace);
+    uiPainterClipRect(painter, uiRectMake(TS_MARGIN, list_top, g_ts.width,
+                                          list_bottom - list_top));
 
     for (i = 0; i < g_ts.row_count; ++i) {
         TsRow* row = &g_ts.rows[i];
@@ -533,7 +536,7 @@ static void tsRender(void)
         }
 
         if (row->kind == TS_ROW_HEADER) {
-            uiText(&painter, row->label,
+            uiText(painter, row->label,
                    uiRectMake(TS_MARGIN + tsScale(12), top,
                               panel.w - tsScale(24), row_h),
                    theme->font_small, theme->text_faint, UI_ALIGN_LEFT);
@@ -557,19 +560,19 @@ static void tsRender(void)
             /* Hover is visual only; the focus ring is the keyboard tab stop and
              * says nothing about which tab is active in the main window. */
             if (hovered || focused)
-                uiFillRoundRect(&painter, row_rect, tsScale(6), theme->menu_hover);
+                uiFillRoundRect(painter, row_rect, tsScale(6), theme->menu_hover);
             if (focused)
-                uiStrokeRoundRect(&painter, row_rect, tsScale(6), theme->focus_ring, 1.0f);
+                uiStrokeRoundRect(painter, row_rect, tsScale(6), theme->focus_ring, 1.0f);
 
-            uiFaviconChip(&painter, theme, favicon, item->url, item->title);
-            uiText(&painter, item->title, title_rect, theme->font_ui,
+            uiFaviconChip(painter, theme, favicon, item->url, item->title);
+            uiText(painter, item->title, title_rect, theme->font_ui,
                    theme->text, UI_ALIGN_LEFT);
 
             tsHostOf(item->url, host, sizeof(host));
             tsAgeLabel(age, sizeof(age), item->age_ms);
             _snprintf(sub, sizeof(sub), "%s \xC2\xB7 %s", host, age);
 
-            uiText(&painter, sub, sub_rect, theme->font_small,
+            uiText(painter, sub, sub_rect, theme->font_small,
                    theme->text_muted, UI_ALIGN_LEFT);
 
             if (item->kind == UI_TABSEARCH_OPEN && (hovered || focused)) {
@@ -579,17 +582,17 @@ static void tsRender(void)
                 int close_focused = focused && g_ts.focus_kind == TS_FOCUS_CLOSE;
 
                 if (close_hovered || close_focused)
-                    uiFillCircle(&painter, close.x + close.w / 2,
+                    uiFillCircle(painter, close.x + close.w / 2,
                                  close.y + close.h / 2, close.w / 2,
                                  theme->tab_close_hover);
 
-                uiIcon(&painter, UI_ICON_CLOSE,
+                uiIcon(painter, UI_ICON_CLOSE,
                        uiRectMake(close.x + tsScale(4), close.y + tsScale(4),
                                   close.w - tsScale(8), close.h - tsScale(8)),
                        theme->text, (1.5f * theme->scale));
 
                 if (close_focused)
-                    uiStrokeRoundRect(&painter, close, close.w / 2,
+                    uiStrokeRoundRect(painter, close, close.w / 2,
                                       theme->focus_ring, 1.0f);
             }
         }
@@ -597,17 +600,17 @@ static void tsRender(void)
         y += row_h;
     }
 
-    GdipResetClip(painter.g);
+    uiPainterClipReset(painter);
 
     if (tsScrollbarVisible()) {
         UiRect track = tsScrollTrack();
         UiRect thumb = tsScrollThumb();
 
-        uiFillRoundRect(&painter, track, track.w / 2, theme->menu_sep);
-        uiFillRoundRect(&painter, thumb, thumb.w / 2, theme->text_faint);
+        uiFillRoundRect(painter, track, track.w / 2, theme->menu_sep);
+        uiFillRoundRect(painter, thumb, thumb.w / 2, theme->text_faint);
     }
 
-    uiPainterEnd(&painter);
+    uiPaintEnd(painter);
 
     destination.x = g_ts.origin.x;
     destination.y = g_ts.origin.y;

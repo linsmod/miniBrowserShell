@@ -3,6 +3,7 @@
  */
 
 #include "ui_theme.h"
+#include "ui_paint_gdiplus.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -148,15 +149,29 @@ static void freeFonts(UiTheme* theme)
     if (theme->hfont_small) { DeleteObject(theme->hfont_small); theme->hfont_small = NULL; }
     if (theme->hfont_address) { DeleteObject(theme->hfont_address); theme->hfont_address = NULL; }
 
-    if (theme->font_ui) { GdipDeleteFont(theme->font_ui); theme->font_ui = NULL; }
-    if (theme->font_small) { GdipDeleteFont(theme->font_small); theme->font_small = NULL; }
-    if (theme->font_address) { GdipDeleteFont(theme->font_address); theme->font_address = NULL; }
+    if (theme->font_ui) { GdipDeleteFont((GpFont*)theme->font_ui); theme->font_ui = NULL; }
+    if (theme->font_small) { GdipDeleteFont((GpFont*)theme->font_small); theme->font_small = NULL; }
+    if (theme->font_address) { GdipDeleteFont((GpFont*)theme->font_address); theme->font_address = NULL; }
 
-    if (theme->fmt_left) { GdipDeleteStringFormat(theme->fmt_left); theme->fmt_left = NULL; }
-    if (theme->fmt_center) { GdipDeleteStringFormat(theme->fmt_center); theme->fmt_center = NULL; }
-    if (theme->fmt_right) { GdipDeleteStringFormat(theme->fmt_right); theme->fmt_right = NULL; }
+    if (theme->fmt_left) { GdipDeleteStringFormat((GpStringFormat*)theme->fmt_left); theme->fmt_left = NULL; }
+    if (theme->fmt_center) { GdipDeleteStringFormat((GpStringFormat*)theme->fmt_center); theme->fmt_center = NULL; }
+    if (theme->fmt_right) { GdipDeleteStringFormat((GpStringFormat*)theme->fmt_right); theme->fmt_right = NULL; }
 
-    if (theme->family) { GdipDeleteFontFamily(theme->family); theme->family = NULL; }
+    if (theme->family) { GdipDeleteFontFamily((GpFontFamily*)theme->family); theme->family = NULL; }
+}
+
+static UiFont* makeFont(GpFontFamily* family, int pixelHeight)
+{
+    GpFont* font = NULL;
+
+    if (!family)
+        return NULL;
+
+    if (GdipCreateFont(family, (REAL)pixelHeight, FontStyleRegular, UnitPixel,
+                       &font) != Ok)
+        return NULL;
+
+    return (UiFont*)font;
 }
 
 static GpStringFormat* makeFormat(UiAlign align)
@@ -206,7 +221,7 @@ static void createFonts(UiTheme* theme)
         GpFontFamily* family = NULL;
 
         if (GdipCreateFontFamilyFromName(kFaces[i], NULL, &family) == Ok && family) {
-            theme->family = family;
+            theme->family = (UiFontFamily*)family;
             face = kFaces[i];
             break;
         }
@@ -216,15 +231,17 @@ static void createFonts(UiTheme* theme)
     theme->hfont_small = makeGdiFont(scalePx(dpi, 11), FW_NORMAL, face);
     theme->hfont_address = makeGdiFont(scalePx(dpi, 14), FW_NORMAL, face);
 
-    if (theme->family) {
-        GdipCreateFont(theme->family, (REAL)scalePx(dpi, 13), FontStyleRegular, UnitPixel, &theme->font_ui);
-        GdipCreateFont(theme->family, (REAL)scalePx(dpi, 11), FontStyleRegular, UnitPixel, &theme->font_small);
-        GdipCreateFont(theme->family, (REAL)scalePx(dpi, 14), FontStyleRegular, UnitPixel, &theme->font_address);
+    {
+        GpFontFamily* family = (GpFontFamily*)theme->family;
+
+        theme->font_ui = makeFont(family, scalePx(dpi, 13));
+        theme->font_small = makeFont(family, scalePx(dpi, 11));
+        theme->font_address = makeFont(family, scalePx(dpi, 14));
     }
 
-    theme->fmt_left = makeFormat(UI_ALIGN_LEFT);
-    theme->fmt_center = makeFormat(UI_ALIGN_CENTER);
-    theme->fmt_right = makeFormat(UI_ALIGN_RIGHT);
+    theme->fmt_left = (UiStringFormat*)makeFormat(UI_ALIGN_LEFT);
+    theme->fmt_center = (UiStringFormat*)makeFormat(UI_ALIGN_CENTER);
+    theme->fmt_right = (UiStringFormat*)makeFormat(UI_ALIGN_RIGHT);
 }
 
 static void applyPalette(UiTheme* theme)
@@ -485,54 +502,81 @@ UiRect uiRectInset(UiRect r, int dx, int dy)
 /* painter                                                                   */
 /* ------------------------------------------------------------------------- */
 
-int uiPainterBegin(UiPainter* p, HDC hdc, const UiTheme* theme, int width, int height)
-{
-    if (!p || !hdc || !theme)
-        return 0;
+/* The GDI+ painter. Opaque outside this file: components only ever hold a
+ * UiPainter* and call ui_paint.h. Backends create one through
+ * ui_paint_gdiplus.h, which is why no component header mentions HDC or GDI+
+ * any more. */
+struct UiPainter {
+    HDC         hdc;
+    GpGraphics* g;
+    const UiTheme* theme;
+    int         width;
+    int         height;
+    GpSolidFill* fill;
+    GpPen*       pen;
+    GpPath*      path;
+};
 
-    memset(p, 0, sizeof(*p));
+static void configureGraphics(GpGraphics* g)
+{
+    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+    GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
+    GdipSetTextRenderingHint(g, TextRenderingHintAntiAliasGridFit);
+    GdipSetCompositingQuality(g, CompositingQualityHighQuality);
+}
+
+UiPainter* uiPaintBeginHdc(HDC hdc, const UiTheme* theme, int width, int height)
+{
+    UiPainter* p;
+
+    if (!hdc || !theme)
+        return NULL;
 
     if (!uiSpaceInit())
-        return 0;
+        return NULL;
 
-    if (GdipCreateFromHDC(hdc, &p->g) != Ok || !p->g)
-        return 0;
+    p = (UiPainter*)calloc(1, sizeof(*p));
+
+    if (!p)
+        return NULL;
+
+    if (GdipCreateFromHDC(hdc, &p->g) != Ok || !p->g) {
+        free(p);
+        return NULL;
+    }
 
     p->hdc = hdc;
     p->theme = theme;
     p->width = width;
     p->height = height;
+    configureGraphics(p->g);
 
-    GdipSetSmoothingMode(p->g, SmoothingModeAntiAlias);
-    GdipSetPixelOffsetMode(p->g, PixelOffsetModeHalf);
-    GdipSetTextRenderingHint(p->g, TextRenderingHintAntiAliasGridFit);
-    GdipSetCompositingQuality(p->g, CompositingQualityHighQuality);
-
-    return 1;
+    return p;
 }
 
-int uiPainterBeginGraphics(UiPainter* p, GpGraphics* graphics, const UiTheme* theme,
-                           int width, int height)
+UiPainter* uiPaintBeginGraphics(GpGraphics* graphics, const UiTheme* theme,
+                                int width, int height)
 {
-    if (!p || !graphics || !theme)
-        return 0;
+    UiPainter* p;
 
-    memset(p, 0, sizeof(*p));
+    if (!graphics || !theme)
+        return NULL;
+
+    p = (UiPainter*)calloc(1, sizeof(*p));
+
+    if (!p)
+        return NULL;
 
     p->g = graphics;
     p->theme = theme;
     p->width = width;
     p->height = height;
+    configureGraphics(p->g);
 
-    GdipSetSmoothingMode(p->g, SmoothingModeAntiAlias);
-    GdipSetPixelOffsetMode(p->g, PixelOffsetModeHalf);
-    GdipSetTextRenderingHint(p->g, TextRenderingHintAntiAliasGridFit);
-    GdipSetCompositingQuality(p->g, CompositingQualityHighQuality);
-
-    return 1;
+    return p;
 }
 
-void uiPainterEnd(UiPainter* p)
+void uiPaintEnd(UiPainter* p)
 {
     if (!p)
         return;
@@ -541,6 +585,39 @@ void uiPainterEnd(UiPainter* p)
     if (p->pen) { GdipDeletePen(p->pen); p->pen = NULL; }
     if (p->path) { GdipDeletePath(p->path); p->path = NULL; }
     if (p->g) { GdipDeleteGraphics(p->g); p->g = NULL; }
+
+    free(p);
+}
+
+void uiPainterClipRect(UiPainter* p, UiRect r)
+{
+    if (!p || !p->g)
+        return;
+
+    GdipSetClipRectI(p->g, r.x, r.y, r.w, r.h, CombineModeReplace);
+}
+
+void uiPainterClipReset(UiPainter* p)
+{
+    if (!p || !p->g)
+        return;
+
+    GdipResetClip(p->g);
+}
+
+void uiPaintImage(UiPainter* p, const UiImage* image, UiRect r)
+{
+    GpInterpolationMode saved;
+
+    if (!p || !p->g || !image || r.w <= 0 || r.h <= 0)
+        return;
+
+    if (GdipGetInterpolationMode(p->g, &saved) != Ok)
+        saved = InterpolationModeDefault;
+
+    GdipSetInterpolationMode(p->g, InterpolationModeHighQualityBicubic);
+    GdipDrawImageRectI(p->g, (GpImage*)image, r.x, r.y, r.w, r.h);
+    GdipSetInterpolationMode(p->g, saved);
 }
 
 static GpSolidFill* fillColor(UiPainter* p, unsigned argb)
@@ -800,7 +877,7 @@ void uiShadow(UiPainter* p, UiRect r, int radius, int spread, unsigned argb)
     }
 }
 
-void uiTextW(UiPainter* p, const wchar_t* text, UiRect r, GpFont* font,
+void uiTextW(UiPainter* p, const wchar_t* text, UiRect r, const UiFont* font,
              unsigned argb, UiAlign align)
 {
     GpSolidFill* brush;
@@ -815,9 +892,9 @@ void uiTextW(UiPainter* p, const wchar_t* text, UiRect r, GpFont* font,
     if (!brush)
         return;
 
-    format = align == UI_ALIGN_CENTER ? p->theme->fmt_center
-           : align == UI_ALIGN_RIGHT  ? p->theme->fmt_right
-                                      : p->theme->fmt_left;
+    format = align == UI_ALIGN_CENTER ? (GpStringFormat*)p->theme->fmt_center
+           : align == UI_ALIGN_RIGHT  ? (GpStringFormat*)p->theme->fmt_right
+                                      : (GpStringFormat*)p->theme->fmt_left;
     if (!format)
         return;
 
@@ -848,13 +925,13 @@ void uiTextW(UiPainter* p, const wchar_t* text, UiRect r, GpFont* font,
         GdipGetTextRenderingHint(p->g, &savedHint);
         GdipSetPixelOffsetMode(p->g, PixelOffsetModeNone);
         GdipSetTextRenderingHint(p->g, TextRenderingHintClearTypeGridFit);
-        GdipDrawString(p->g, text, -1, font, &box, format, (GpBrush*)brush);
+        GdipDrawString(p->g, text, -1, (GpFont*)font, &box, format, (GpBrush*)brush);
         GdipSetTextRenderingHint(p->g, savedHint);
         GdipSetPixelOffsetMode(p->g, savedOffset);
     }
 }
 
-void uiText(UiPainter* p, const char* utf8, UiRect r, GpFont* font,
+void uiText(UiPainter* p, const char* utf8, UiRect r, const UiFont* font,
             unsigned argb, UiAlign align)
 {
     wchar_t wide[1024];
@@ -897,7 +974,7 @@ static GpGraphics* measureGraphics(void)
     return g_measureGraphics;
 }
 
-int uiMeasureTextW(const UiTheme* theme, GpFont* font, const wchar_t* text,
+int uiMeasureTextW(const UiTheme* theme, const UiFont* font, const wchar_t* text,
                    int* width, int* height)
 {
     GpGraphics* graphics;
@@ -922,7 +999,8 @@ int uiMeasureTextW(const UiTheme* theme, GpFont* font, const wchar_t* text,
     box.Width = 100000.0f;
     box.Height = 1000.0f;
 
-    if (GdipMeasureString(graphics, text, -1, font, &box, theme->fmt_left,
+    if (GdipMeasureString(graphics, text, -1, (GpFont*)font, &box,
+                          (GpStringFormat*)theme->fmt_left,
                           &bounds, NULL, NULL) != Ok)
         return 0;
 
@@ -934,7 +1012,7 @@ int uiMeasureTextW(const UiTheme* theme, GpFont* font, const wchar_t* text,
     return 1;
 }
 
-int uiMeasureText(const UiTheme* theme, GpFont* font, const char* utf8,
+int uiMeasureText(const UiTheme* theme, const UiFont* font, const char* utf8,
                   int* width, int* height)
 {
     wchar_t wide[1024];

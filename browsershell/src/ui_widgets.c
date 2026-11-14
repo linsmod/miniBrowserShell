@@ -954,16 +954,17 @@ void uiTabStripPaint(UiTabStrip* strip, const UiTheme* theme,
     int i;
     int active = model->active;
 
-    if (!strip || !theme || !model || !painter || !painter->g)
+    if (!strip || !theme || !model || !painter)
         return;
 
     uiFillRect(painter, strip->rect, theme->chrome);
 
     /* Tabs never paint under the window buttons: the layout makes the visible
      * ones fit exactly, so this only guards the degenerate case. */
-    GdipSetClipRectI(painter->g, strip->rect.x, strip->rect.y,
-                     strip->rect.w - strip->right_reserved, strip->rect.h,
-                     CombineModeReplace);
+    uiPainterClipRect(painter,
+                      uiRectMake(strip->rect.x, strip->rect.y,
+                                 strip->rect.w - strip->right_reserved,
+                                 strip->rect.h));
 
     paintTabSeparators(painter, theme, model, strip);
 
@@ -1017,7 +1018,7 @@ void uiTabStripPaint(UiTabStrip* strip, const UiTheme* theme,
                theme->icon, (1.7f * theme->scale));
     }
 
-    GdipResetClip(painter->g);
+    uiPainterClipReset(painter);
 }
 
 void uiTabStripMouse(UiTabStrip* strip, const UiChromeModel* model,

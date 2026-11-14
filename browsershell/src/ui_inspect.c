@@ -18,6 +18,7 @@
  */
 
 #include "ui_inspect.h"
+#include "ui_paint_gdiplus.h"
 #include "ui_widgets.h"
 #include "agb_log.h"
 
@@ -212,7 +213,7 @@ static void inspectRender(UiInspect* insp)
     RECT box;
     int w, h;
     int border;
-    UiPainter painter;
+    UiPainter* painter;
 
     if (!insp || !insp->hwnd || !insp->has_mark)
         return;
@@ -231,7 +232,9 @@ static void inspectRender(UiInspect* insp)
     /* Start from transparent: the previous mark cannot survive. */
     surfaceClear(&g_surface, w, h);
 
-    if (!uiPainterBegin(&painter, g_surface.dc, insp->theme, w, h)) {
+    painter = uiPaintBeginHdc(g_surface.dc, insp->theme, w, h);
+
+    if (!painter) {
         agbLog(AGB_LOG_SHELL, "inspect paint: painter failed %dx%d", w, h);
         return;
     }
@@ -244,22 +247,22 @@ static void inspectRender(UiInspect* insp)
     if (border < 1)
         border = 1;
     if (border * 2 >= w || border * 2 >= h) {
-        uiFillRect(&painter, uiRectMake(0, 0, w, h), INSPECT_BORDER_ARGB);
-        uiPainterEnd(&painter);
+        uiFillRect(painter, uiRectMake(0, 0, w, h), INSPECT_BORDER_ARGB);
+        uiPaintEnd(painter);
         presentLayered(insp->hwnd, &g_surface, box.left, box.top, w, h);
         return;
     }
 
-    uiFillRect(&painter, uiRectMake(border, border, w - border * 2, h - border * 2),
+    uiFillRect(painter, uiRectMake(border, border, w - border * 2, h - border * 2),
                INSPECT_FILL_ARGB);
 
-    uiFillRect(&painter, uiRectMake(0, 0, w, border), INSPECT_BORDER_ARGB);
-    uiFillRect(&painter, uiRectMake(0, h - border, w, border), INSPECT_BORDER_ARGB);
-    uiFillRect(&painter, uiRectMake(0, border, border, h - border * 2), INSPECT_BORDER_ARGB);
-    uiFillRect(&painter, uiRectMake(w - border, border, border, h - border * 2),
+    uiFillRect(painter, uiRectMake(0, 0, w, border), INSPECT_BORDER_ARGB);
+    uiFillRect(painter, uiRectMake(0, h - border, w, border), INSPECT_BORDER_ARGB);
+    uiFillRect(painter, uiRectMake(0, border, border, h - border * 2), INSPECT_BORDER_ARGB);
+    uiFillRect(painter, uiRectMake(w - border, border, border, h - border * 2),
                INSPECT_BORDER_ARGB);
 
-    uiPainterEnd(&painter);
+    uiPaintEnd(painter);
 
     presentLayered(insp->hwnd, &g_surface, box.left, box.top, w, h);
 }

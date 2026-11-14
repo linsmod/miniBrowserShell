@@ -12,6 +12,7 @@
  */
 
 #include "ui_favicon.h"
+#include "gdiplus_c.h"
 
 #include <windows.h>
 #include <objbase.h>
@@ -400,17 +401,8 @@ int uiFaviconPixel(const UiFavicon* icon, int x, int y, unsigned* rgb)
 
 void uiFaviconPaint(UiPainter* painter, const UiFavicon* icon, UiRect rect)
 {
-    GpInterpolationMode saved;
-
-    if (!painter || !painter->g || !icon || !icon->image)
-        return;
-    if (rect.w <= 0 || rect.h <= 0)
+    if (!painter || !icon || !icon->image)
         return;
 
-    if (GdipGetInterpolationMode(painter->g, &saved) != Ok)
-        saved = InterpolationModeDefault;
-
-    GdipSetInterpolationMode(painter->g, InterpolationModeHighQualityBicubic);
-    GdipDrawImageRectI(painter->g, icon->image, rect.x, rect.y, rect.w, rect.h);
-    GdipSetInterpolationMode(painter->g, saved);
+    uiPaintImage(painter, (const UiImage*)icon->image, rect);
 }

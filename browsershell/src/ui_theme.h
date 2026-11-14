@@ -1,58 +1,26 @@
 /*
- * ui_theme.h - design tokens, fonts, DPI scaling, GDI+ painter and icons.
+ * ui_theme.h - design tokens, fonts and DPI scaling.
  *
- * The chrome is drawn with the GDI+ flat API (antialiased paths), text with
- * GDI+ DrawString. Everything is measured from a 96-DPI baseline and scaled by
- * uiThemeScale(), so a 125%/150% monitor gets a proportional chrome instead of
- * a stretched one.
+ * Everything is measured from a 96-DPI baseline and scaled by uiThemeScale(),
+ * so a 125%/150% monitor gets a proportional chrome instead of a stretched one.
+ * Geometry and the drawing primitives live in ui_paint.h; this header only
+ * carries the token set and the font handles those primitives take.
+ *
+ * Windows types still appear here (HBRUSH / HFONT / COLORREF): they are what
+ * the native EDIT controls need for their background and font. They go away
+ * with the self-drawn text field (docs/task-ui-compositor.md, B2).
  */
 
 #ifndef AGAVE_UI_THEME_H
 #define AGAVE_UI_THEME_H
 
 #include <windows.h>
-#include "gdiplus_c.h"
+#include "ui_paint.h"
 
 typedef enum {
     UI_THEME_LIGHT = 0,
     UI_THEME_DARK = 1
 } UiThemeKind;
-
-typedef struct {
-    int x, y, w, h;
-} UiRect;
-
-typedef enum {
-    UI_ALIGN_LEFT = 0,
-    UI_ALIGN_CENTER = 1,
-    UI_ALIGN_RIGHT = 2
-} UiAlign;
-
-typedef enum {
-    UI_ICON_NONE = 0,
-    UI_ICON_BACK,
-    UI_ICON_FORWARD,
-    UI_ICON_RELOAD,
-    UI_ICON_STOP,
-    UI_ICON_MENU,
-    UI_ICON_PLUS,
-    UI_ICON_CLOSE,
-    UI_ICON_SEARCH,
-    UI_ICON_CHEVRON_UP,
-    UI_ICON_CHEVRON_DOWN,
-    UI_ICON_GLOBE,
-    UI_ICON_LOCK,
-    UI_ICON_ARROW_RIGHT,
-    UI_ICON_DOWNLOAD,
-    UI_ICON_MINUS,
-    UI_ICON_MAXIMIZE,
-    UI_ICON_RESTORE
-} UiIcon;
-
-/* 0xAARRGGBB */
-#define UI_ARGB(a, r, g, b) \
-    (((unsigned)(a) << 24) | ((unsigned)(r) << 16) | ((unsigned)(g) << 8) | (unsigned)(b))
-#define UI_RGB(r, g, b) UI_ARGB(255, r, g, b)
 
 typedef struct UiTheme {
     UiThemeKind kind;
@@ -154,14 +122,14 @@ typedef struct UiTheme {
     HFONT  hfont_ui;
     HFONT  hfont_small;
     HFONT  hfont_address;
-    GpFont* font_ui;
-    GpFont* font_small;
-    GpFont* font_address;
-    GpFontFamily* family;
+    UiFont* font_ui;
+    UiFont* font_small;
+    UiFont* font_address;
+    UiFontFamily* family;
 
-    GpStringFormat* fmt_left;
-    GpStringFormat* fmt_center;
-    GpStringFormat* fmt_right;
+    UiStringFormat* fmt_left;
+    UiStringFormat* fmt_center;
+    UiStringFormat* fmt_right;
 } UiTheme;
 
 /* GDI+ lifetime. uiSpaceInit is idempotent and installs an atexit shutdown. */
@@ -178,50 +146,11 @@ int  uiRectContains(UiRect r, int x, int y);
 UiRect uiRectInset(UiRect r, int dx, int dy);
 UiRect uiRectMake(int x, int y, int w, int h);
 
-/* Painter: one Begin/End per WM_PAINT (or one per offscreen frame). */
-typedef struct {
-    HDC         hdc;
-    GpGraphics* g;
-    const UiTheme* theme;
-    int         width;
-    int         height;
-    GpSolidFill* fill;
-    GpPen*       pen;
-    GpPath*      path;
-} UiPainter;
-
-int  uiPainterBegin(UiPainter* p, HDC hdc, const UiTheme* theme, int width, int height);
-/* Paint into a caller-owned GDI+ graphics (a 32bppPARGB bitmap for the
- * layered menu popup). uiPainterEnd deletes the graphics, like the HDC path. */
-int  uiPainterBeginGraphics(UiPainter* p, GpGraphics* graphics, const UiTheme* theme,
-                            int width, int height);
-void uiPainterEnd(UiPainter* p);
-
-void uiFillRect(UiPainter* p, UiRect r, unsigned argb);
-void uiFillRoundRect(UiPainter* p, UiRect r, int radius, unsigned argb);
-void uiStrokeRoundRect(UiPainter* p, UiRect r, int radius, unsigned argb, float stroke);
-void uiFillCircle(UiPainter* p, int cx, int cy, int radius, unsigned argb);
-/* Tab silhouette: rounded top corners and (when bottomRadius > 0) rounded
- * bottom corners; 0 gives the squared base that merges into the toolbar. */
-void uiFillTabShape(UiPainter* p, UiRect r, int topRadius, int bottomRadius,
-                    unsigned argb);
-/* Pie slice at (cx, cy): degrees, 0 = +x, positive = clockwise (y grows down). */
-void uiFillPie(UiPainter* p, int cx, int cy, int radius, float startAngle,
-               float sweep, unsigned argb);
-void uiStrokeCircle(UiPainter* p, int cx, int cy, int radius, unsigned argb, float stroke);
-void uiLine(UiPainter* p, int x1, int y1, int x2, int y2, unsigned argb, float stroke);
-void uiShadow(UiPainter* p, UiRect r, int radius, int spread, unsigned argb);
-
-void uiText(UiPainter* p, const char* utf8, UiRect r, GpFont* font,
-            unsigned argb, UiAlign align);
-void uiTextW(UiPainter* p, const wchar_t* text, UiRect r, GpFont* font,
-             unsigned argb, UiAlign align);
 /* Text extents for layout (menu width, shortcut column). Returns 1 on
  * success; widths are ceil'ed device pixels. */
-int  uiMeasureText(const UiTheme* theme, GpFont* font, const char* utf8,
+int  uiMeasureText(const UiTheme* theme, const UiFont* font, const char* utf8,
                    int* width, int* height);
-int  uiMeasureTextW(const UiTheme* theme, GpFont* font, const wchar_t* text,
+int  uiMeasureTextW(const UiTheme* theme, const UiFont* font, const wchar_t* text,
                     int* width, int* height);
-void uiIcon(UiPainter* p, UiIcon icon, UiRect r, unsigned argb, float stroke);
 
 #endif /* AGAVE_UI_THEME_H */

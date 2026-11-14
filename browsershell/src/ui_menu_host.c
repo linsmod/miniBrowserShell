@@ -15,6 +15,7 @@
  */
 
 #include "ui_menu_host.h"
+#include "ui_paint_gdiplus.h"
 
 #include <windows.h>
 #include <windowsx.h>
@@ -128,7 +129,7 @@ static int hostEnsureSurface(UiMenuHost* host, int width, int height)
 static void hostRender(UiMenuHost* host)
 {
     UiRect bounds;
-    UiPainter painter;
+    UiPainter* painter;
     GpGraphics* graphics = NULL;
     POINT destination;
     POINT source;
@@ -166,13 +167,15 @@ static void hostRender(UiMenuHost* host)
     if (GdipGetImageGraphicsContext(host->bitmap, &graphics) != Ok || !graphics)
         return;
 
-    if (!uiPainterBeginGraphics(&painter, graphics, host->theme, width, height)) {
+    painter = uiPaintBeginGraphics(graphics, host->theme, width, height);
+
+    if (!painter) {
         GdipDeleteGraphics(graphics);
         return;
     }
 
-    uiMenuSessionPaint(&host->session, host->theme, &painter, -wx, -wy);
-    uiPainterEnd(&painter);
+    uiMenuSessionPaint(&host->session, host->theme, painter, -wx, -wy);
+    uiPaintEnd(painter);
 
     /* Opaque panels are already alpha=255; the shadow and AA edges have their
      * own alpha. Everything else gets alpha 1 so the popup can see the mouse

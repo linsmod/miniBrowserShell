@@ -891,7 +891,7 @@ void uiMenuSessionPaint(UiMenuSession* session, const UiTheme* theme,
 {
     int p;
 
-    if (!session || !theme || !painter || !painter->g)
+    if (!session || !theme || !painter)
         return;
 
     /* No drop shadow: it was ten nested rounded-rect fills per repaint (the

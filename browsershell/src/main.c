@@ -28,6 +28,7 @@
 #include "crash_report.h"
 #include "shell_ops.h"
 #include "ui_chrome.h"
+#include "ui_paint_gdiplus.h"
 #include "ui_favicon.h"
 #include "ui_inspect.h"
 #include "ui_menu.h"
@@ -5580,6 +5581,58 @@ static void paintCacheFree(void)
     g_paintW = 0;
     g_paintH = 0;
 }
+
+/* The chrome only sees an opaque painter (ui_paint.h); every HDC-shaped step
+ * stays in this platform file. These three wrap the begin/end around the
+ * component paint call, so the call sites below stay one line each. */
+static void paintChromeToDc(UiChrome* chrome, HDC dc)
+{
+    UiPainter* painter;
+
+    if (!chrome || !dc)
+        return;
+
+    painter = uiPaintBeginHdc(dc, &chrome->theme, chrome->width, chrome->height);
+
+    if (!painter)
+        return;
+
+    uiChromePaint(chrome, painter);
+    uiPaintEnd(painter);
+}
+
+static void paintFindOverlayToDc(UiChrome* chrome, HDC dc, int width, int height)
+{
+    UiPainter* painter;
+
+    if (!chrome || !dc)
+        return;
+
+    painter = uiPaintBeginHdc(dc, &chrome->theme, width, height);
+
+    if (!painter)
+        return;
+
+    uiChromePaintFindOverlay(chrome, painter);
+    uiPaintEnd(painter);
+}
+
+static void paintStatusOverlayToDc(UiChrome* chrome, HDC dc, int width, int height)
+{
+    UiPainter* painter;
+
+    if (!chrome || !dc)
+        return;
+
+    painter = uiPaintBeginHdc(dc, &chrome->theme, width, height);
+
+    if (!painter)
+        return;
+
+    uiChromePaintStatusOverlay(chrome, painter);
+    uiPaintEnd(painter);
+}
+
 static void paintShell(HWND hwnd)
 {
     PAINTSTRUCT ps;
@@ -5611,7 +5664,7 @@ static void paintShell(HWND hwnd)
     }
 
     if (g_paintDc) {
-        uiChromePaint(CHROME, g_paintDc);
+        paintChromeToDc(CHROME, g_paintDc);
         BitBlt(hdc, 0, 0, client.right, client.bottom, g_paintDc, 0, 0, SRCCOPY);
     }
 
@@ -9367,7 +9420,7 @@ static int g_shotMenuThemeItem = -1;
 
 static void shotBuildMenu(UiChrome* chrome, HDC dc, int width, int height)
 {
-    UiPainter painter;
+    UiPainter* painter;
     UiRect work = uiRectMake(0, 0, width, height);
     UiRect button = chrome->toolbar.menu.rect;
     const UiMenuPanel* root;
@@ -9439,9 +9492,11 @@ static void shotBuildMenu(UiChrome* chrome, HDC dc, int width, int height)
         uiMenuSessionMove(&g_shotMenu, &chrome->theme, hx, hy);
     }
 
-    if (uiPainterBegin(&painter, dc, &chrome->theme, width, height)) {
-        uiMenuSessionPaint(&g_shotMenu, &chrome->theme, &painter, 0, 0);
-        uiPainterEnd(&painter);
+    painter = uiPaintBeginHdc(dc, &chrome->theme, width, height);
+
+    if (painter) {
+        uiMenuSessionPaint(&g_shotMenu, &chrome->theme, painter, 0, 0);
+        uiPaintEnd(painter);
     }
 }
 
@@ -9588,7 +9643,7 @@ static int uiShotMain(void)
         chrome.toolbar.menu.toggled = 1;
     }
 
-    uiChromePaint(&chrome, memory);
+    paintChromeToDc(&chrome, memory);
 
     if (g_uiShotMenu)
         shotBuildMenu(&chrome, memory, width, height);
@@ -10027,6 +10082,7 @@ static int uiShotMain(void)
                 (size_t)ALPHA_W * ALPHA_H, 4);
             GpBitmap* bitmap = NULL;
             GpGraphics* graphics = NULL;
+            UiPainter* alphaPainter = NULL;
             int ready = 0;
 
             if (buffer &&
@@ -10034,17 +10090,17 @@ static int uiShotMain(void)
                                           PixelFormat32bppPARGB, buffer,
                                           &bitmap) == Ok &&
                 GdipGetImageGraphicsContext(bitmap, &graphics) == Ok) {
-                UiPainter alphaPainter;
-
                 GdipGraphicsClear(graphics, 0);
 
-                if (uiPainterBeginGraphics(&alphaPainter, graphics, &chrome.theme,
-                                           ALPHA_W, ALPHA_H)) {
-                    uiFillRoundRect(&alphaPainter, uiRectMake(10, 10, 140, 80), 8,
+                alphaPainter = uiPaintBeginGraphics(graphics, &chrome.theme,
+                                                    ALPHA_W, ALPHA_H);
+
+                if (alphaPainter) {
+                    uiFillRoundRect(alphaPainter, uiRectMake(10, 10, 140, 80), 8,
                                     chrome.theme.menu_bg);
-                    uiText(&alphaPainter, "MiniShell", uiRectMake(20, 24, 100, 30),
+                    uiText(alphaPainter, "MiniShell", uiRectMake(20, 24, 100, 30),
                            chrome.theme.font_ui, chrome.theme.text, UI_ALIGN_LEFT);
-                    uiPainterEnd(&alphaPainter);   /* deletes graphics */
+                    uiPaintEnd(alphaPainter);   /* deletes graphics */
                     graphics = NULL;
                     ready = 1;
                 }
@@ -10123,7 +10179,7 @@ static int uiShotMain(void)
         uiChromeMouse(&chrome, &move);
         uiCheck("dirty-still", uiChromeTakeDirty(&chrome, &dirty) == 0);
 
-        uiChromePaint(&chrome, memory);
+        paintChromeToDc(&chrome, memory);
         GdiFlush();
 
         /* The pill floats: filled just inside the top, strip at the bottom. */
@@ -10149,7 +10205,7 @@ static int uiShotMain(void)
 
         move.type = UI_MOUSE_DOWN;
         uiChromeMouse(&chrome, &move);
-        uiChromePaint(&chrome, memory);
+        paintChromeToDc(&chrome, memory);
         GdiFlush();
         uiCheck("pixel-tab-pressed",
                 sameColor(shotPixel((const unsigned char*)bits, width, height,
@@ -10172,7 +10228,7 @@ static int uiShotMain(void)
             move.x = cx;
             move.y = cy;
             uiChromeMouse(&chrome, &move);
-            uiChromePaint(&chrome, memory);
+            paintChromeToDc(&chrome, memory);
             GdiFlush();
 
             uiCheck("pixel-close-chip",
@@ -10189,7 +10245,7 @@ static int uiShotMain(void)
         move.x = chrome.toolbar.address.x + uiThemeScale(&chrome.theme, 5);
         move.y = chrome.toolbar.address.y + chrome.toolbar.address.h / 2;
         uiChromeMouse(&chrome, &move);
-        uiChromePaint(&chrome, memory);
+        paintChromeToDc(&chrome, memory);
         GdiFlush();
         uiCheck("pixel-address-hover",
                 sameColor(shotPixel((const unsigned char*)bits, width, height,
@@ -10209,7 +10265,7 @@ static int uiShotMain(void)
         move.x = chrome.toolbar.go.rect.x + chrome.toolbar.go.rect.w / 2;
         move.y = chrome.toolbar.go.rect.y + chrome.toolbar.go.rect.h / 2;
         uiChromeMouse(&chrome, &move);
-        uiChromePaint(&chrome, memory);
+        paintChromeToDc(&chrome, memory);
         GdiFlush();
 
         uiCheck("field-state-go-hover",
@@ -10229,7 +10285,7 @@ static int uiShotMain(void)
         move.y = -1;
         uiChromeMouse(&chrome, &move);
         uiChromeTakeDirty(&chrome, &dirty);
-        uiChromePaint(&chrome, memory);
+        paintChromeToDc(&chrome, memory);
         GdiFlush();
 
         /* Cursor policy lives in WM_SETCURSOR (main.c); this is the part it
@@ -10331,7 +10387,7 @@ static int uiShotMain(void)
 
                 if (cardBitmap && cardBits) {
                     cardOld = SelectObject(cardDc, cardBitmap);
-                    uiChromePaintFindOverlay(&chrome, cardDc, card->w, card->h);
+                    paintFindOverlayToDc(&chrome, cardDc, card->w, card->h);
                     GdiFlush();
 
                     want = chrome.focus_field == 2 ? chrome.theme.field_focus
@@ -10404,7 +10460,7 @@ static int uiShotMain(void)
 
             if (bubbleBitmap && bubbleBits) {
                 bubbleOld = SelectObject(bubbleDc, bubbleBitmap);
-                uiChromePaintStatusOverlay(&chrome, bubbleDc, bubble->w, bubble->h);
+                paintStatusOverlayToDc(&chrome, bubbleDc, bubble->w, bubble->h);
                 GdiFlush();
 
                 /* Sample the fill under the message (bottom padding of the
@@ -10482,7 +10538,7 @@ static int uiShotMain(void)
             move.x = chrome.tabstrip.tab[3].x + chrome.tabstrip.tab[3].w / 2;
             move.y = sy;
             uiChromeMouse(&chrome, &move);
-            uiChromePaint(&chrome, memory);
+            paintChromeToDc(&chrome, memory);
             GdiFlush();
 
             sx = chrome.tabstrip.tab[3].x - (chrome.theme.tab_gap + sep) / 2;
@@ -10498,7 +10554,7 @@ static int uiShotMain(void)
             move.type = UI_MOUSE_LEAVE;
             uiChromeMouse(&chrome, &move);
             uiChromeTakeDirty(&chrome, &dirty);
-            uiChromePaint(&chrome, memory);
+            paintChromeToDc(&chrome, memory);
             GdiFlush();
         }
     }
@@ -10543,7 +10599,7 @@ static int uiShotMain(void)
                 chrome.model.active >= 0 &&
                 chrome.tabstrip.close[chrome.model.active].w > 0);
 
-        uiChromePaint(&chrome, memory);
+        paintChromeToDc(&chrome, memory);
         GdiFlush();
 
         if (chrome.tabstrip.count > 0) {
@@ -11456,7 +11512,7 @@ static void findPaintDoubleBuffered(HWND hwnd, ShellWindow* win, HDC target, int
     }
 
     if (!g_findPaintDc) {
-        uiChromePaintFindOverlay(&win->chrome, target, width, height);
+        paintFindOverlayToDc(&win->chrome, target, width, height);
         return;
     }
 
@@ -11477,7 +11533,7 @@ static void findPaintDoubleBuffered(HWND hwnd, ShellWindow* win, HDC target, int
         DeleteObject(background);
     }
 
-    uiChromePaintFindOverlay(&win->chrome, g_findPaintDc, width, height);
+    paintFindOverlayToDc(&win->chrome, g_findPaintDc, width, height);
     BitBlt(target, 0, 0, width, height, g_findPaintDc, 0, 0, SRCCOPY);
 }
 
@@ -11736,7 +11792,7 @@ static int statusBarRender(HWND hwnd, ShellWindow* win, const UiRect* bubble)
         /* Start fully transparent so only the rounded card is visible. */
         memset(bits, 0, (size_t)bubble->w * (size_t)bubble->h * 4);
 
-        uiChromePaintStatusOverlay(&win->chrome, dc, bubble->w, bubble->h);
+        paintStatusOverlayToDc(&win->chrome, dc, bubble->w, bubble->h);
         GdiFlush();
 
         origin.x = bubble->x;

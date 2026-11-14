@@ -613,20 +613,13 @@ static void paintFindBar(UiChrome* chrome, UiPainter* painter, int dx, int dy)
     uiButtonPaint(&close, theme, painter);
 }
 
-void uiChromePaintFindOverlay(UiChrome* chrome, HDC hdc, int width, int height)
+void uiChromePaintFindOverlay(UiChrome* chrome, UiPainter* painter)
 {
-    UiPainter painter;
-
-    if (!chrome || !hdc)
+    if (!chrome || !painter)
         return;
 
-    if (!uiPainterBegin(&painter, hdc, &chrome->theme, width, height))
-        return;
-
-    paintFindBar(chrome, &painter, -chrome->findbar.rect.x, -chrome->findbar.rect.y);
-    paintKeyboardFocus(chrome, &painter, -chrome->findbar.rect.x, -chrome->findbar.rect.y);
-
-    uiPainterEnd(&painter);
+    paintFindBar(chrome, painter, -chrome->findbar.rect.x, -chrome->findbar.rect.y);
+    paintKeyboardFocus(chrome, painter, -chrome->findbar.rect.x, -chrome->findbar.rect.y);
 }
 
 /* The status bubble is painted into its own overlay window (like the find bar):
@@ -653,20 +646,13 @@ static void paintStatusBubble(UiChrome* chrome, UiPainter* painter, int dx, int 
            theme->text, UI_ALIGN_LEFT);
 }
 
-void uiChromePaintStatusOverlay(UiChrome* chrome, HDC hdc, int width, int height)
+void uiChromePaintStatusOverlay(UiChrome* chrome, UiPainter* painter)
 {
-    UiPainter painter;
-
-    if (!chrome || !hdc)
+    if (!chrome || !painter)
         return;
 
-    if (!uiPainterBegin(&painter, hdc, &chrome->theme, width, height))
-        return;
-
-    paintStatusBubble(chrome, &painter,
+    paintStatusBubble(chrome, painter,
                       -chrome->statusbar.rect.x, -chrome->statusbar.rect.y);
-
-    uiPainterEnd(&painter);
 }
 
 /* The keyboard focus ring for the painted buttons. Chrome lights the whole
@@ -708,36 +694,30 @@ static void paintKeyboardFocus(UiChrome* chrome, UiPainter* painter, int dx, int
     uiStrokeRoundRect(painter, rect, scale(theme, 8), theme->focus_ring, 2.0f);
 }
 
-void uiChromePaint(UiChrome* chrome, HDC hdc)
+void uiChromePaint(UiChrome* chrome, UiPainter* painter)
 {
     UiTheme* theme;
-    UiPainter painter;
 
-    if (!chrome || !hdc)
+    if (!chrome || !painter)
         return;
 
     theme = &chrome->theme;
 
-    if (!uiPainterBegin(&painter, hdc, theme, chrome->width, chrome->height))
-        return;
+    uiFillRect(painter, uiRectMake(0, 0, chrome->width, chrome->height), theme->window);
 
-    uiFillRect(&painter, uiRectMake(0, 0, chrome->width, chrome->height), theme->window);
+    uiTabStripPaint(&chrome->tabstrip, theme, &chrome->model, painter);
 
-    uiTabStripPaint(&chrome->tabstrip, theme, &chrome->model, &painter);
+    uiButtonPaint(&chrome->win_min, theme, painter);
+    uiButtonPaint(&chrome->win_max, theme, painter);
+    uiButtonPaint(&chrome->win_close, theme, painter);
 
-    uiButtonPaint(&chrome->win_min, theme, &painter);
-    uiButtonPaint(&chrome->win_max, theme, &painter);
-    uiButtonPaint(&chrome->win_close, theme, &painter);
-
-    paintToolbar(chrome, &painter);
+    paintToolbar(chrome, painter);
 
     /* Keyboard focus ring (tab stops over the painted buttons). */
-    paintKeyboardFocus(chrome, &painter, 0, 0);
+    paintKeyboardFocus(chrome, painter, 0, 0);
     /* No find bar here: it floats over the page in its own overlay window
      * (uiChromePaintFindOverlay). */
     /* No status row: it is a bubble in its own overlay window now. */
-
-    uiPainterEnd(&painter);
 }
 
 /* ------------------------------------------------------------------------- */

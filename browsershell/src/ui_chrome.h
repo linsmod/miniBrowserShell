@@ -121,10 +121,10 @@ void uiChromeSetDpi(UiChrome* chrome, unsigned dpi);
 void uiChromeSetNative(UiChrome* chrome, void* parent, void* address, void* find);
 void uiChromeSetFocusField(UiChrome* chrome, int field);
 
-/* width/height are client pixels. Also fills address_edit / find_edit so the
- * shell can move its two native controls. */
+/* Reference geometry for the shell (device px). The shell also fills
+ * address_edit / find_edit so it can move its two native controls. */
 void uiChromeLayout(UiChrome* chrome, int width, int height);
-void uiChromePaint(UiChrome* chrome, HDC hdc);
+void uiChromePaint(UiChrome* chrome, UiPainter* painter);
 
 /* A close-chip click: capture the strip's current widths so the next layout
  * closes the hole by sliding the tabs to the right one slot left (the next tab,
@@ -136,15 +136,15 @@ void uiChromeEndCloseSlide(UiChrome* chrome);
 int  uiChromeCloseSliding(const UiChrome* chrome);
 
 /* The find bar floats over the page (Chrome's overlay), so it lives in its own
- * child window instead of a chrome row: this paints the card into a DC whose
- * origin is that window's client. The shell positions the window at
- * chrome->findbar.rect and the native EDIT at chrome->find_edit. */
-void uiChromePaintFindOverlay(UiChrome* chrome, HDC hdc, int width, int height);
+ * child window instead of a chrome row: this paints the card into that
+ * window's painter. The shell positions the window at chrome->findbar.rect and
+ * the native EDIT at chrome->find_edit. */
+void uiChromePaintFindOverlay(UiChrome* chrome, UiPainter* painter);
 
 /* Same pattern for the status bubble: a bottom-left overlay that only exists
  * while the model has a message (or the page is zoomed). A zero statusbar rect
  * means "hidden". */
-void uiChromePaintStatusOverlay(UiChrome* chrome, HDC hdc, int width, int height);
+void uiChromePaintStatusOverlay(UiChrome* chrome, UiPainter* painter);
 
 /* Refresh derived widget state (enabled back/forward) after the model changed. */
 void uiChromeSync(UiChrome* chrome);
