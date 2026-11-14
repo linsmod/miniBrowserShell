@@ -13452,6 +13452,10 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
 
     agbLog(AGB_LOG_SHELL, "entering message loop");
 
+    if (uiAnimSlowFactor() != 1)
+        agbLog(AGB_LOG_SHELL, "anim: AGB_ANIM_SLOW=%d (durations x%d)",
+               uiAnimSlowFactor(), uiAnimSlowFactor());
+
     while (GetMessageW(&msg, NULL, 0, 0)) {
         ShellWindow* win = windowForHwnd(msg.hwnd);
 

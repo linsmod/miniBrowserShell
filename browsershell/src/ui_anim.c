@@ -12,7 +12,7 @@
 
 /* Test hook: AGB_ANIM_SLOW=10 stretches every animation ten times so a human
  * can watch a 150 ms fade in slow motion. Read once, process wide. */
-static int animScale(void)
+int uiAnimSlowFactor(void)
 {
     static int scale;
     static int read;
@@ -28,6 +28,11 @@ static int animScale(void)
     }
 
     return scale;
+}
+
+static int animScale(void)
+{
+    return uiAnimSlowFactor();
 }
 
 static float easeOutCubic(float t)
