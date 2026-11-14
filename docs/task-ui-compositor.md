@@ -29,7 +29,7 @@
 | B0.1 | 绘制接口去 GDI+：`UiPainter` 不透明、`UiFont` 不透明、三处 overlay 绘制入口收 `UiPainter*`、clip API | 完成（2026-11-14） |
 | B0.2 | 显示列表：`UiPainter` 变成命令缓冲，GDI+ 执行器独立成 `ui_paint_gdiplus.c` | 完成（2026-11-14） |
 | B0.3 | record 后端：命令序列可断言，几何测试迁过去 | 完成（2026-11-14，文本 dump + `--ui-cmdlist`） |
-| B1 | 组件拆分（tabstrip / toolbar / findbar / statusbar / windowctrl） | 进行中（toolbar、findbar、statusbar 已拆，2026-11-14） |
+| B1 | 组件拆分（tabstrip / toolbar / findbar / statusbar / windowctrl） | 进行中（toolbar、findbar、statusbar、tabstrip 已拆，2026-11-14） |
 | B2 | `UiTextEdit`：offscreen 可编辑模式，替换原生 EDIT | 未开始 |
 | B3 | 输入路由收归 UI 层（surface hit-test），Win32 后端压平事件 | 未开始 |
 | B4 | surface + FocusManager + ring（纯逻辑，headless 可测） | 未开始 |
@@ -162,6 +162,24 @@ dx/dy 也由组件自己用。
 和命令 dump 与拆分前**全部逐字节相同**。
 
 `ui_chrome.c` 从 1351 行降到 1165 行；剩下的是 layout、命中、焦点环、dirty 和 tab strip 组合。
+
+## 已完成：B1 切片 4 — tab strip（2026-11-14）
+
+`UiTabStrip` 本来就已是组件（布局/绘制/命中/鼠标都在 `ui_widgets.c` 里，chrome 只调用），
+所以这一步是把它搬成独立文件，并顺手收口 favicon 的接口：
+
+- 新增 `src/ui_tabstrip.h/.c`：槽布局、压缩规则、隐藏尾部、close slide、命中/鼠标、tab 绘制
+  全部在这里。`ui_widgets.c` 从 1124 行降到 263 行，只剩 `UiButton` 和 favicon 字母片。
+- `ui_widgets.h` 不再声明 tab strip；`ui_chrome.h` include `ui_tabstrip.h`。
+- favicon：原来的 static `paintFavicon` 改成公开的 `uiFaviconChipEx(painter, theme, rect, icon, url, title)`，
+  `uiFaviconChip` 变成它传 `icon = NULL` 的薄包装（tab search 仍用旧的）。
+
+验证（用 stash 回到拆分前的 HEAD 生成基线，再 pop 回来对比）：
+
+- `--ui-shot`：两次都是 `checks=115 fails=0`。
+- PNG `SHA-256`：拆分前后 **相同**（`154103ED…02D763`）。
+- `--ui-cmdlist`：**逐字节相同**（51 条命令）。
+- 未跑其他脚本；绘制与布局路径未变，上面两项已逐字节覆盖。
 
 ## 恢复指引
 

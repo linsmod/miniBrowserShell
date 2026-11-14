@@ -12,6 +12,7 @@
 #include "ui_toolbar.h"
 #include "ui_findbar.h"
 #include "ui_statusbar.h"
+#include "ui_tabstrip.h"
 
 /* Command IDs. main.c aliases ID_* to these; the numbers are the historical
  * WM_COMMAND IDs and must not change (menu handlers/probes grep them). */

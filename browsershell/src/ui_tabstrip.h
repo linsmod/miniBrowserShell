@@ -1,0 +1,92 @@
+/*
+ * ui_tabstrip.h - the tab strip: slot layout, paint, hit testing, mouse state
+ * and the post-close slide.
+ *
+ * A component owns its rects and interaction state and paints from the model
+ * snapshot; it never reaches into UiChrome. Split out of ui_widgets.h so the
+ * layout rules (compression, the hidden tail, the close slide) have one home.
+ */
+
+#ifndef AGAVE_UI_TABSTRIP_H
+#define AGAVE_UI_TABSTRIP_H
+
+#include "ui_widgets.h"
+
+typedef struct {
+    UiRect rect;
+    int    right_reserved;         /* window controls on the title bar */
+    UiRect tab[UI_MAX_TABS];       /* slot rect per model index */
+    UiRect close[UI_MAX_TABS];     /* close hit rect */
+    int    slot_of[UI_MAX_TABS];   /* visual slot -> model index */
+    int    count;                  /* tabs that fit on the strip (painted) */
+    int    total;                  /* used tabs, including the hidden tail */
+    UiRect new_tab;
+    UiRect search;                 /* tab-search entry at the left edge */
+
+    int    hover_tab;              /* model index, -1 */
+    int    hover_close;
+    int    hover_new_tab;
+    int    hover_search;
+    int    pressed_tab;
+    int    pressed_close;
+    int    pressed_new_tab;
+    int    pressed_search;
+
+    /* Post-close slide (uiChromeBeginCloseSlide): the widths the tabs had before
+     * a close-chip click. While `slide` is set, uiTabStripLayout() keeps them
+     * (and the active width), so removing one tab slides everything to its
+     * right left by one slot and the next tab's close chip lands under the
+     * pointer. The shell ends it when the pointer leaves the strip. */
+    int    slide;
+    int    slide_count;             /* used tabs after the close */
+    int    slide_fill;              /* model index that takes the closed slot */
+    int    slide_closed_w;          /* width of the closed tab (inherited by fill) */
+    int    slide_closed_right;      /* right edge of the closed tab (grow target) */
+    int    slide_w[UI_MAX_TABS];    /* tab width per model index before the close */
+} UiTabStrip;
+
+typedef struct {
+    int activate;   /* model index or -1 */
+    int close;      /* model index or -1 */
+    int new_tab;    /* 1 = the + button completed */
+    int open_search;/* 1 = the tab-search entry completed */
+} UiTabAction;
+
+/* Width (device px) of the hairline painted between two resting tabs. */
+int     uiTabStripSeparatorWidth(const UiTheme* theme);
+
+/* Favicon size for a tab of width `tab_w` with a close chip of `close_w`.
+ * The icon never shrinks (it is already 16 px, its minimum), so this only
+ * answers "does it fit": 0 = the active tab dropped it for the close button.
+ * A background tab always keeps a full-size icon - its 16 px minimum is
+ * exactly the icon. */
+int     uiTabFaviconSize(const UiTheme* theme, int tab_w, int close_w, int active);
+
+/* Lays the strip out. While compressed (the tabs no longer fit at tab_max_w)
+ * the visible tab rects plus their gaps fill the strip's usable width exactly,
+ * so the "+" keeps the same right edge whatever the tab count is - clicking
+ * that spot never lands on a different control. Widths that would fall below
+ * the per-item minimums are not squeezed further: the tabs that do not fit are
+ * left out (strip->count < strip->total) and are reached through the tab-search
+ * popup. */
+void    uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
+                         const UiChromeModel* model, UiRect area);
+void    uiTabStripPaint(UiTabStrip* strip, const UiTheme* theme,
+                        const UiChromeModel* model, UiPainter* painter);
+UiPart  uiTabStripHit(UiTabStrip* strip, int x, int y, int* model_index);
+void    uiTabStripMouse(UiTabStrip* strip, const UiChromeModel* model,
+                        const UiMouseEvent* event, UiTabAction* action);
+void    uiTabStripLeave(UiTabStrip* strip);
+
+/* Freeze the strip's widths for the close slide: call right before the tab at
+ * `closed` is removed from the model (the model still has it). `fill` is the
+ * model index of the used tab that will take the hole (the nearest one to its
+ * right). The next uiTabStripLayout() lays the remaining tabs out with the
+ * stored widths and gives the fill tab the closed one's width, so its close
+ * chip lands exactly where the clicked one was; everything right of the hole
+ * slides left by one slot. uiTabStripSlideEnd() drops it again. */
+void    uiTabStripSlideAfterClose(UiTabStrip* strip, int closed, int fill);
+void    uiTabStripSlideEnd(UiTabStrip* strip);
+int     uiTabStripSliding(const UiTabStrip* strip);
+
+#endif /* AGAVE_UI_TABSTRIP_H */
