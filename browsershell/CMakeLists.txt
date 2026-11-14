@@ -26,6 +26,7 @@ set(SHELL_SOURCES
     src/ui_statusbar.c
     src/ui_tabstrip.c
     src/ui_ring.c
+    src/ui_focus.c
     src/ui_paint.c
     src/ui_paint_gdiplus.c
     src/ui_widgets.c

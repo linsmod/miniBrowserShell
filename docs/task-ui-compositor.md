@@ -32,7 +32,7 @@
 | B1 | 组件拆分（tabstrip / toolbar / findbar / statusbar / windowctrl） | 进行中（四个组件的布局+绘制都已归位；剩 window ctrl / dirty / hit / 焦点环，2026-11-14） |
 | B2 | `UiTextEdit`：offscreen 可编辑模式，替换原生 EDIT | 未开始 |
 | B3 | 输入路由收归 UI 层（surface hit-test），Win32 后端压平事件 | 未开始 |
-| B4 | surface + FocusManager + ring（纯逻辑，headless 可测） | 进行中（ring 已成数据 + 共用 walk，2026-11-14） |
+| B4 | surface + FocusManager + ring（纯逻辑，headless 可测） | 进行中（ring 数据化 + 每 surface 焦点记忆，2026-11-14） |
 | B5 | 加速器表 + 键事件管线 | 未开始 |
 | B6 | 动效：`UiAnim` + 单时钟，接到 ring/surface | 未开始 |
 | B7 | 合成器最小闭环（页面纹理 + chrome 列表 + 一个 overlay 层） | 未开始 |
@@ -228,6 +228,27 @@ int uiRingStep(const UiRing*, UiRingVisibleFn, void* user,
 
 验证：`--ui-shot` `checks=117 fails=0`（115 + 2 条新断言），PNG SHA-256 与改动前相同，
 `--ui-cmdlist` **逐字节相同**。
+
+## 已完成：B4 第二步 — 每 surface 的焦点记忆（2026-11-14）
+
+新增 `src/ui_focus.h/.c`：
+
+```c
+typedef enum { UI_FOCUS_SURFACE_CHROME, UI_FOCUS_SURFACE_FIND, UI_FOCUS_SURFACE_COUNT } UiFocusSurface;
+typedef struct { const UiRing* ring; int last; } UiFocusSurfaceState;
+typedef struct { UiFocusSurfaceState surface[UI_FOCUS_SURFACE_COUNT]; int active; } UiFocus;
+```
+
+- `chrome->focus_part` 删除，换成 `chrome->focus`；所有读写走 `uiFocusCurrent` /
+  `uiFocusStepFrom` / `uiFocusClear`。
+- 步进一个 surface 会把它设为 active，**另一个 surface 的 `last` 保留**；
+  这就是“关闭对话框后焦点回到原处”的最小内核。
+- 行为变化（有意）：chrome ring 的位置不再被 find ring 覆盖，切回去会恢复。
+  现有断言不覆盖这条，所以新加了两条：`focus-surface-memory` / `find-surface-memory`。
+
+验证：`--ui-shot` `checks=118 fails=0`（含新增两条）；PNG SHA-256 与基线
+`154103ED…02D763` **相同**（这次没有保留命令 dump 基线文件，所以没有做 dump 逐字节比较，
+像素一致是同一条命令序列的结果）。
 
 ## 恢复指引
 

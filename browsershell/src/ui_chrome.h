@@ -9,6 +9,7 @@
 #define AGAVE_UI_CHROME_H
 
 #include "ui_widgets.h"
+#include "ui_focus.h"
 #include "ui_toolbar.h"
 #include "ui_findbar.h"
 #include "ui_statusbar.h"
@@ -63,7 +64,7 @@ typedef struct UiChrome {
     void* find_hwnd;
 
     int focus_field;        /* 0 none, 1 address, 2 find */
-    int focus_part;         /* UiPart with the keyboard focus ring, or none */
+    UiFocus focus;          /* the ring position, per surface */
     int hover_part;         /* UiPart */
     int mouse_inside;
 

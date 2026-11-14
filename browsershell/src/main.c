@@ -10460,6 +10460,34 @@ static int uiShotMain(void)
                     uiChromeFindFocusStep(&chrome, 0) == UI_PART_FIND_NEXT);
             uiChromeFocusClear(&chrome);
 
+            /* Each surface keeps its own focus memory: stepping the find ring
+             * must not reset where the chrome ring was (and vice versa). */
+            {
+                int chrome_first;
+                int chrome_resumed;
+                int find_first;
+                int find_resumed;
+
+                uiChromeFocusClear(&chrome);
+                chrome_first = uiChromeFocusStepFrom(&chrome, UI_PART_NONE, 1);
+                uiChromeFindFocusStep(&chrome, 1);
+                chrome_resumed = uiChromeFocusStepFrom(&chrome, UI_PART_NONE, 1);
+                uiCheck("focus-surface-memory",
+                        chrome_first != UI_PART_NONE &&
+                        chrome_resumed != UI_PART_NONE &&
+                        chrome_resumed != chrome_first);
+
+                uiChromeFocusClear(&chrome);
+                find_first = uiChromeFindFocusStep(&chrome, 1);
+                uiChromeFocusStepFrom(&chrome, UI_PART_NONE, 1);
+                find_resumed = uiChromeFindFocusStep(&chrome, 1);
+                uiCheck("find-surface-memory",
+                        find_first != UI_PART_NONE &&
+                        find_resumed != UI_PART_NONE &&
+                        find_resumed != find_first);
+            }
+            uiChromeFocusClear(&chrome);
+
             /* The card is painted into its own window, not into the chrome. */
             {
                 BITMAPINFO cardInfo;
