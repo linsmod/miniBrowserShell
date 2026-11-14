@@ -837,42 +837,42 @@ int uiChromeFieldState(const UiChrome* chrome, int field)
     return hovered ? 1 : 0;
 }
 
-static int feedButtons(UiChrome* chrome, const UiMouseEvent* event)
+static int feedButtons(UiChrome* chrome, const UiMouseEvent* event, unsigned now)
 {
     int fire;
     int handled = 0;
     UiToolbar* bar = &chrome->toolbar;
 
-    if (uiButtonMouse(&bar->back, event, &fire)) {
+    if (uiButtonMouse(&bar->back, event, now, &fire)) {
         if (fire) emitCommand(chrome, UI_CMD_BACK);
         handled = 1;
     }
-    if (uiButtonMouse(&bar->forward, event, &fire)) {
+    if (uiButtonMouse(&bar->forward, event, now, &fire)) {
         if (fire) emitCommand(chrome, UI_CMD_FORWARD);
         handled = 1;
     }
-    if (uiButtonMouse(&bar->reload, event, &fire)) {
+    if (uiButtonMouse(&bar->reload, event, now, &fire)) {
         if (fire) emitCommand(chrome, chrome->model.loading ? UI_CMD_STOP : UI_CMD_RELOAD);
         handled = 1;
     }
-    if (uiButtonMouse(&bar->go, event, &fire)) {
+    if (uiButtonMouse(&bar->go, event, now, &fire)) {
         if (fire) emitCommand(chrome, UI_CMD_GO);
         handled = 1;
     }
-    if (uiButtonMouse(&bar->menu, event, &fire)) {
+    if (uiButtonMouse(&bar->menu, event, now, &fire)) {
         if (fire) emitCommand(chrome, UI_CMD_MENU);
         handled = 1;
     }
 
-    if (uiButtonMouse(&chrome->win_min, event, &fire)) {
+    if (uiButtonMouse(&chrome->win_min, event, now, &fire)) {
         if (fire) emitCommand(chrome, UI_CMD_MINIMIZE);
         handled = 1;
     }
-    if (uiButtonMouse(&chrome->win_max, event, &fire)) {
+    if (uiButtonMouse(&chrome->win_max, event, now, &fire)) {
         if (fire) emitCommand(chrome, UI_CMD_MAXIMIZE);
         handled = 1;
     }
-    if (uiButtonMouse(&chrome->win_close, event, &fire)) {
+    if (uiButtonMouse(&chrome->win_close, event, now, &fire)) {
         if (fire) emitCommand(chrome, UI_CMD_CLOSE_WINDOW);
         handled = 1;
     }
@@ -880,7 +880,7 @@ static int feedButtons(UiChrome* chrome, const UiMouseEvent* event)
     return handled;
 }
 
-static int feedFindButtons(UiChrome* chrome, const UiMouseEvent* event)
+static int feedFindButtons(UiChrome* chrome, const UiMouseEvent* event, unsigned now)
 {
     int fire;
     int handled = 0;
@@ -889,15 +889,15 @@ static int feedFindButtons(UiChrome* chrome, const UiMouseEvent* event)
     if (!chrome->model.find_visible)
         return 0;
 
-    if (uiButtonMouse(&bar->prev, event, &fire)) {
+    if (uiButtonMouse(&bar->prev, event, now, &fire)) {
         if (fire) emitCommand(chrome, UI_CMD_FIND_PREV);
         handled = 1;
     }
-    if (uiButtonMouse(&bar->next, event, &fire)) {
+    if (uiButtonMouse(&bar->next, event, now, &fire)) {
         if (fire) emitCommand(chrome, UI_CMD_FIND_NEXT);
         handled = 1;
     }
-    if (uiButtonMouse(&bar->close, event, &fire)) {
+    if (uiButtonMouse(&bar->close, event, now, &fire)) {
         if (fire) emitCommand(chrome, UI_CMD_FIND_CLOSE);
         handled = 1;
     }
@@ -917,6 +917,20 @@ static void updateToolbarModel(UiChrome* chrome)
     chrome->win_max.enabled = 1;
     chrome->win_max.icon = chrome->model.maximized ? UI_ICON_RESTORE : UI_ICON_MAXIMIZE;
     chrome->win_close.enabled = 1;
+
+    /* A model change can disable a button under the pointer: that is a state
+     * change, so retarget the fades at the chrome's clock. */
+    uiButtonSyncHover(&chrome->toolbar.back, chrome->anim_now);
+    uiButtonSyncHover(&chrome->toolbar.forward, chrome->anim_now);
+    uiButtonSyncHover(&chrome->toolbar.reload, chrome->anim_now);
+    uiButtonSyncHover(&chrome->toolbar.go, chrome->anim_now);
+    uiButtonSyncHover(&chrome->toolbar.menu, chrome->anim_now);
+    uiButtonSyncHover(&chrome->win_min, chrome->anim_now);
+    uiButtonSyncHover(&chrome->win_max, chrome->anim_now);
+    uiButtonSyncHover(&chrome->win_close, chrome->anim_now);
+    uiButtonSyncHover(&chrome->findbar.prev, chrome->anim_now);
+    uiButtonSyncHover(&chrome->findbar.next, chrome->anim_now);
+    uiButtonSyncHover(&chrome->findbar.close, chrome->anim_now);
 }
 
 int uiChromeMouse(UiChrome* chrome, const UiMouseEvent* event)
@@ -925,9 +939,15 @@ int uiChromeMouse(UiChrome* chrome, const UiMouseEvent* event)
     UiPart before_part;
     int before_index;
     int index;
+    unsigned now;
 
     if (!chrome || !event)
         return 0;
+
+    /* The shell stamps the chrome right before dispatching a mouse message, so
+     * this is the event's instant: hover fades start here, not when a tick
+     * notices. */
+    now = chrome->anim_now;
 
     before_part = chrome->hover_part;
     before_index = chrome->tabstrip.hover_tab;
@@ -939,9 +959,9 @@ int uiChromeMouse(UiChrome* chrome, const UiMouseEvent* event)
     case UI_MOUSE_MOVE:
         chrome->hover_part = part;
         chrome->mouse_inside = part != UI_PART_NONE;
-        uiTabStripMouse(&chrome->tabstrip, &chrome->model, event, NULL);
-        feedButtons(chrome, event);
-        feedFindButtons(chrome, event);
+        uiTabStripMouse(&chrome->tabstrip, &chrome->model, event, now, NULL);
+        feedButtons(chrome, event, now);
+        feedFindButtons(chrome, event, now);
 
         /* Only a change of part needs repainting: moving inside one part leaves
          * the dirty rect empty and costs no paint at all. */
@@ -955,20 +975,20 @@ int uiChromeMouse(UiChrome* chrome, const UiMouseEvent* event)
     case UI_MOUSE_LEAVE:
         chrome->hover_part = UI_PART_NONE;
         chrome->mouse_inside = 0;
-        uiTabStripLeave(&chrome->tabstrip);
-        uiButtonReset(&chrome->toolbar.back);
-        uiButtonReset(&chrome->toolbar.forward);
-        uiButtonReset(&chrome->toolbar.reload);
-        uiButtonReset(&chrome->toolbar.go);
-        uiButtonReset(&chrome->toolbar.menu);
-        uiButtonReset(&chrome->findbar.prev);
-        uiButtonReset(&chrome->findbar.next);
-        uiButtonReset(&chrome->findbar.close);
+        uiTabStripLeave(&chrome->tabstrip, now);
+        uiButtonLeave(&chrome->toolbar.back, now);
+        uiButtonLeave(&chrome->toolbar.forward, now);
+        uiButtonLeave(&chrome->toolbar.reload, now);
+        uiButtonLeave(&chrome->toolbar.go, now);
+        uiButtonLeave(&chrome->toolbar.menu, now);
+        uiButtonLeave(&chrome->findbar.prev, now);
+        uiButtonLeave(&chrome->findbar.next, now);
+        uiButtonLeave(&chrome->findbar.close, now);
         /* The window buttons never fire a LEAVE of their own; without this a
          * red close button stayed red after the pointer went into the page. */
-        uiButtonReset(&chrome->win_min);
-        uiButtonReset(&chrome->win_max);
-        uiButtonReset(&chrome->win_close);
+        uiButtonLeave(&chrome->win_min, now);
+        uiButtonLeave(&chrome->win_max, now);
+        uiButtonLeave(&chrome->win_close, now);
         chromeMarkDirty(chrome, uiRectMake(0, 0, chrome->width, chrome->height));
         return 0;
 
@@ -983,7 +1003,7 @@ int uiChromeMouse(UiChrome* chrome, const UiMouseEvent* event)
 
         if (part == UI_PART_TAB || part == UI_PART_TAB_CLOSE ||
             part == UI_PART_TAB_NEW || part == UI_PART_TAB_SEARCH) {
-            uiTabStripMouse(&chrome->tabstrip, &chrome->model, event, NULL);
+            uiTabStripMouse(&chrome->tabstrip, &chrome->model, event, now, NULL);
 
             /* The press switches tabs, not the release: the click on a tab body
              * is the whole gesture. The close chip keeps waiting for the release
@@ -994,10 +1014,10 @@ int uiChromeMouse(UiChrome* chrome, const UiMouseEvent* event)
             return 1;
         }
 
-        if (feedButtons(chrome, event))
+        if (feedButtons(chrome, event, now))
             return 1;
 
-        if (feedFindButtons(chrome, event))
+        if (feedFindButtons(chrome, event, now))
             return 1;
 
         if (part == UI_PART_ADDRESS) {
@@ -1029,7 +1049,7 @@ int uiChromeMouse(UiChrome* chrome, const UiMouseEvent* event)
             chrome->tabstrip.pressed_close >= 0 ||
             chrome->tabstrip.pressed_new_tab ||
             chrome->tabstrip.pressed_search) {
-            uiTabStripMouse(&chrome->tabstrip, &chrome->model, event, &action);
+            uiTabStripMouse(&chrome->tabstrip, &chrome->model, event, now, &action);
 
             /* action.activate is deliberately ignored: the press switched the
              * tab already (see UI_MOUSE_DOWN), and firing it here too would
@@ -1044,9 +1064,9 @@ int uiChromeMouse(UiChrome* chrome, const UiMouseEvent* event)
             handled = 1;
         }
 
-        if (feedButtons(chrome, event))
+        if (feedButtons(chrome, event, now))
             handled = 1;
-        if (feedFindButtons(chrome, event))
+        if (feedFindButtons(chrome, event, now))
             handled = 1;
 
         if (part == UI_PART_ADDRESS || part == UI_PART_FIND_FIELD || part == UI_PART_STATUS)

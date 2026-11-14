@@ -94,8 +94,9 @@ void    uiTabStripPaint(UiTabStrip* strip, const UiTheme* theme,
                         const UiChromeModel* model, UiPainter* painter);
 UiPart  uiTabStripHit(UiTabStrip* strip, int x, int y, int* model_index);
 void    uiTabStripMouse(UiTabStrip* strip, const UiChromeModel* model,
-                        const UiMouseEvent* event, UiTabAction* action);
-void    uiTabStripLeave(UiTabStrip* strip);
+                        const UiMouseEvent* event, unsigned now_ms,
+                        UiTabAction* action);
+void    uiTabStripLeave(UiTabStrip* strip, unsigned now_ms);
 
 /* Advance the hover fades; 1 while any still needs frames. */
 int     uiTabStripTick(UiTabStrip* strip, unsigned now_ms);

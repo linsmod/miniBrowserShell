@@ -5922,6 +5922,7 @@ static LRESULT CALLBACK pillEditProc(HWND hwnd, UINT message, WPARAM wParam, LPA
 
         saved = g_cur;
         g_cur = win;
+        uiChromeStamp(&win->chrome, (unsigned)GetTickCount64());
         uiChromeMouse(&win->chrome, &event);
         changed = uiChromeTakeDirty(&win->chrome, &dirty);
         g_cur = saved;
@@ -6709,6 +6710,7 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
         event.type = UI_MOUSE_MOVE;
         event.x = (short)LOWORD(lParam);
         event.y = (short)HIWORD(lParam);
+        uiChromeStamp(CHROME, (unsigned)GetTickCount64());
         uiChromeMouse(CHROME, &event);
         armChromeAnimation(hwnd);
         invalidateChromeDirty(hwnd);
@@ -6740,6 +6742,7 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
             event.y = -1;
         }
 
+        uiChromeStamp(CHROME, (unsigned)GetTickCount64());
         uiChromeMouse(CHROME, &event);
         armChromeAnimation(hwnd);
         invalidateChromeDirty(hwnd);
@@ -6759,6 +6762,7 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
         event.type = UI_MOUSE_MOVE;
         event.x = point.x;
         event.y = point.y;
+        uiChromeStamp(CHROME, (unsigned)GetTickCount64());
         uiChromeMouse(CHROME, &event);
         armChromeAnimation(hwnd);
         invalidateChromeDirty(hwnd);
@@ -6790,6 +6794,7 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
             event.y = -1;
         }
 
+        uiChromeStamp(CHROME, (unsigned)GetTickCount64());
         uiChromeMouse(CHROME, &event);
         armChromeAnimation(hwnd);
         invalidateChromeDirty(hwnd);
@@ -6815,7 +6820,8 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
             event.type = UI_MOUSE_DOWN;
             event.x = point.x;
             event.y = point.y;
-            uiChromeMouse(CHROME, &event);
+            uiChromeStamp(CHROME, (unsigned)GetTickCount64());
+        uiChromeMouse(CHROME, &event);
         armChromeAnimation(hwnd);
 
             SetCapture(hwnd);
@@ -6846,6 +6852,8 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
         event.x = (short)LOWORD(lParam);
         event.y = (short)HIWORD(lParam);
 
+        uiChromeStamp(CHROME, (unsigned)GetTickCount64());
+
         if (uiChromeMouse(CHROME, &event)) {
             armChromeAnimation(hwnd);
             invalidateChromeDirty(hwnd);
@@ -6865,6 +6873,7 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
         if (GetCapture() == hwnd)
             ReleaseCapture();
 
+        uiChromeStamp(CHROME, (unsigned)GetTickCount64());
         uiChromeMouse(CHROME, &event);
         armChromeAnimation(hwnd);
         invalidateChromeDirty(hwnd);
@@ -10681,6 +10690,7 @@ static int uiShotMain(void)
                 move.type = UI_MOUSE_MOVE;
                 move.x = chrome.toolbar.reload.rect.x + 2;
                 move.y = chrome.toolbar.reload.rect.y + 2;
+                uiChromeStamp(&chrome, 4000);
                 uiChromeMouse(&chrome, &move);
 
                 uiChromeTick(&chrome, 4000);
@@ -10697,6 +10707,7 @@ static int uiShotMain(void)
                 /* The tab pill uses the same clock (its fade lives in UiTabStrip). */
                 move.x = chrome.tabstrip.tab[0].x + chrome.tabstrip.tab[0].w / 2;
                 move.y = chrome.tabstrip.tab[0].y + chrome.tabstrip.tab[0].h / 2;
+                uiChromeStamp(&chrome, 5000);
                 uiChromeMouse(&chrome, &move);
 
                 uiChromeTick(&chrome, 5000);
@@ -12004,6 +12015,7 @@ static void findBarMouse(HWND hwnd, ShellWindow* win, UiMouseEvent* event)
 
     previous = g_cur;
     g_cur = win;
+    uiChromeStamp(&win->chrome, (unsigned)GetTickCount64());
     uiChromeMouse(&win->chrome, event);
 
     if (uiChromeTakeDirty(&win->chrome, &dirty))

@@ -10,6 +10,8 @@
 #include "ui_tabstrip.h"
 
 #include <string.h>
+
+static void tabStripSyncFades(UiTabStrip* strip, unsigned now_ms);
 static int tabVisible(const UiChromeModel* model, int index)
 {
     return index >= 0 && index < UI_MAX_TABS && model->tabs[index].used;
@@ -432,6 +434,9 @@ void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
     strip->hover_search = hover_search;
     strip->pressed_search = pressed_search;
 
+    /* Dropping a hovered tab is a state change too (its fade must target 0). */
+    tabStripSyncFades(strip, now_ms);
+
     /* The state changed, so the transition starts now, at the clock the shell
      * passed in - not when a tick happens to notice. A different strip width
      * means a live resize: snap there, so the tabs track the edge. */
@@ -840,8 +845,8 @@ void uiTabStripPaint(UiTabStrip* strip, const UiTheme* theme,
     uiPainterClipReset(painter);
 }
 
-void uiTabStripMouse(UiTabStrip* strip, const UiChromeModel* model,
-                     const UiMouseEvent* event, UiTabAction* action)
+static void tabStripMouseUpdate(UiTabStrip* strip, const UiChromeModel* model,
+                                const UiMouseEvent* event, UiTabAction* action)
 {
     UiPart part;
     int index = -1;
@@ -926,7 +931,18 @@ void uiTabStripMouse(UiTabStrip* strip, const UiChromeModel* model,
     }
 }
 
-void uiTabStripLeave(UiTabStrip* strip)
+void uiTabStripLeave(UiTabStrip* strip, unsigned now_ms);
+
+void uiTabStripMouse(UiTabStrip* strip, const UiChromeModel* model,
+                     const UiMouseEvent* event, unsigned now_ms, UiTabAction* action)
+{
+    tabStripMouseUpdate(strip, model, event, action);
+
+    if (strip)
+        tabStripSyncFades(strip, now_ms);
+}
+
+void uiTabStripLeave(UiTabStrip* strip, unsigned now_ms)
 {
     if (!strip)
         return;
@@ -939,13 +955,16 @@ void uiTabStripLeave(UiTabStrip* strip)
     strip->pressed_close = -1;
     strip->pressed_new_tab = 0;
     strip->pressed_search = 0;
+
+    tabStripSyncFades(strip, now_ms);
 }
 
 /* Hover fades. A strip built by calloc/memset has duration 0, which the anim
  * math treats as "already done"; set the real length on first use. */
 #define TAB_FADE_MS 150
 
-static void fadeTick(UiAnimValue* a, int on, unsigned now_ms, int* active)
+/* The state changed: start the fade here, at the event's timestamp. */
+static void fadeTarget(UiAnimValue* a, int on, unsigned now_ms)
 {
     float want = on ? 1.0f : 0.0f;
 
@@ -953,7 +972,23 @@ static void fadeTick(UiAnimValue* a, int on, unsigned now_ms, int* active)
         a->duration_ms = TAB_FADE_MS;
     if (a->target != want)
         uiAnimTarget(a, want, now_ms);
+}
 
+static void tabStripSyncFades(UiTabStrip* strip, unsigned now_ms)
+{
+    int i;
+
+    for (i = 0; i < UI_MAX_TABS; ++i) {
+        fadeTarget(&strip->fade_tab[i], strip->hover_tab == i, now_ms);
+        fadeTarget(&strip->fade_close[i], strip->hover_close == i, now_ms);
+    }
+
+    fadeTarget(&strip->fade_new, strip->hover_new_tab, now_ms);
+    fadeTarget(&strip->fade_search, strip->hover_search, now_ms);
+}
+
+static void fadeTick(UiAnimValue* a, unsigned now_ms, int* active)
+{
     if (uiAnimTick(a, now_ms))
         *active = 1;
 }
@@ -977,15 +1012,15 @@ int uiTabStripTick(UiTabStrip* strip, unsigned now_ms)
     /* Advance only: transitions are started by the state change itself (layout
      * for the geometry, the hover target here for the fades). */
     for (i = 0; i < UI_MAX_TABS; ++i) {
-        fadeTick(&strip->fade_tab[i], strip->hover_tab == i, now_ms, &active);
-        fadeTick(&strip->fade_close[i], strip->hover_close == i, now_ms, &active);
+        fadeTick(&strip->fade_tab[i], now_ms, &active);
+        fadeTick(&strip->fade_close[i], now_ms, &active);
 
         if (strip->anim_ready[i] && uiAnimRectTick(&strip->anim[i], now_ms))
             active = 1;
     }
 
-    fadeTick(&strip->fade_new, strip->hover_new_tab, now_ms, &active);
-    fadeTick(&strip->fade_search, strip->hover_search, now_ms, &active);
+    fadeTick(&strip->fade_new, now_ms, &active);
+    fadeTick(&strip->fade_search, now_ms, &active);
 
     return active;
 }

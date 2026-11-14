@@ -406,6 +406,22 @@ headless 测试只覆盖菜单的几何与模型（`--ui-shot --ui-menu`），**
 残留：tab 标题颜色仍是二值切换（fade>0 就变亮），没有逐帧插值；hover 关闭 chip 时
 标题和图标的变化节奏略不一致，后续可以一起插值。
 
+## 已完成：B6 第五步 — 所有动画都由状态变化触发（2026-11-14）
+
+- `uiButtonTick` / `uiTabStripTick` **只推进**，不再比较目标。
+- 状态在哪里变，就在哪里起动画：
+  - 鼠标：`uiButtonMouse` / `uiTabStripMouse` / `uiTabStripLeave` 收到 `now_ms`；
+  - 模型变化：`uiChromeSync`（按钮被禁用）、`uiTabStripLayout`（tab 消失/重排）也同步目标；
+  - 布局：`uiTabStripLayout(..., now_ms)` 起几何滑动。
+- `now_ms` 的来源是 `chrome->anim_now`：`main.c` 在分发每个鼠标消息前、以及每次
+  `layoutAll()` 前都用 `GetTickCount64()` 盖一次时间戳。**没有**往 `UiMouseEvent`
+  里加字段——试过，16 个构造点一旦漏初始化就是未定义时间戳（实际踩到了），
+  而“分发前盖戳”只有一个地方要维护。
+- 帧定时器由 `layoutAll()` 和鼠标处理共同 arm，所以键盘关闭、模型变化也能动。
+
+验证：`--ui-shot` 141/141、`--ui-close-slide` 165/165，PNG 与基线逐字节相同；
+`tab-close-slide-check.ps1` PASS。
+
 ## 恢复指引
 
 - surface 模型（菜单/标签搜索/对话框）的设计和待确认的行为变化见

@@ -102,11 +102,18 @@ typedef struct {
 void uiButtonInit(UiButton* button, int id, UiIcon icon);
 void uiButtonPaint(UiButton* button, const UiTheme* theme, UiPainter* painter);
 int  uiButtonHit(const UiButton* button, int x, int y);
-/* 1 = the event belonged to the button; *fire = 1 on a completed click. */
-int  uiButtonMouse(UiButton* button, const UiMouseEvent* event, int* fire);
+/* 1 = the event belonged to the button; *fire = 1 on a completed click.
+ * `now_ms` is the event time: the hover fade starts there. */
+int  uiButtonMouse(UiButton* button, const UiMouseEvent* event, unsigned now_ms,
+                   int* fire);
 void uiButtonReset(UiButton* button);
 
-/* Advance the hover fade; 1 while it still needs frames. */
+/* Pointer left the button: the state change starts a fade out at `now_ms`. */
+void uiButtonLeave(UiButton* button, unsigned now_ms);
+
+void uiButtonSyncHover(UiButton* button, unsigned now_ms);
+/* Advance the hover fade; 1 while it still needs frames. Retargeting happens
+ * where the state changes (uiButtonMouse / uiButtonSyncHover), not here. */
 int  uiButtonTick(UiButton* button, unsigned now_ms);
 /* Jump the fade to its target (animation disabled / offscreen shots). */
 void uiButtonSnapHover(UiButton* button);

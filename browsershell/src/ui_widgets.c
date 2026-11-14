@@ -112,17 +112,24 @@ void uiButtonReset(UiButton* button)
     uiAnimInit(&button->hover_fade, 0.0f);
 }
 
+/* Pointer left the button: the state change starts a fade out at `now_ms`, so
+ * the tint drains instead of vanishing. */
+void uiButtonLeave(UiButton* button, unsigned now_ms)
+{
+    if (!button)
+        return;
+
+    button->hover = 0;
+    button->pressed = 0;
+
+    if (button->hover_fade.target != 0.0f)
+        uiAnimTarget(&button->hover_fade, 0.0f, now_ms);
+}
+
 int uiButtonTick(UiButton* button, unsigned now_ms)
 {
-    float want;
-
     if (!button)
         return 0;
-
-    want = (button->hover && button->enabled) ? 1.0f : 0.0f;
-
-    if (button->hover_fade.target != want)
-        uiAnimTarget(&button->hover_fade, want, now_ms);
 
     return uiAnimTick(&button->hover_fade, now_ms);
 }
@@ -246,7 +253,7 @@ int uiButtonHit(const UiButton* button, int x, int y)
            uiRectContains(button->rect, x, y);
 }
 
-int uiButtonMouse(UiButton* button, const UiMouseEvent* event, int* fire)
+static int buttonMouseUpdate(UiButton* button, const UiMouseEvent* event, int* fire)
 {
     int inside;
 
@@ -293,4 +300,28 @@ int uiButtonMouse(UiButton* button, const UiMouseEvent* event, int* fire)
     default:
         return 0;
     }
+}
+
+void uiButtonSyncHover(UiButton* button, unsigned now_ms)
+{
+    float want;
+
+    if (!button)
+        return;
+
+    want = (button->hover && button->enabled) ? 1.0f : 0.0f;
+
+    if (button->hover_fade.target != want)
+        uiAnimTarget(&button->hover_fade, want, now_ms);
+}
+
+int uiButtonMouse(UiButton* button, const UiMouseEvent* event, unsigned now_ms,
+                  int* fire)
+{
+    int handled = buttonMouseUpdate(button, event, fire);
+
+    /* The state change starts the fade right here, at the event's timestamp. */
+    uiButtonSyncHover(button, now_ms);
+
+    return handled;
 }
