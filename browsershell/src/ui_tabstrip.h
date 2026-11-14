@@ -65,6 +65,7 @@ typedef struct {
     int        closing_w;          /* painted width, shrinks to 0 */
     UiAnimValue closing;           /* 0..1 */
     int        close_finished;     /* 1 on the tick that reached the end */
+    int        animate_next;       /* one-shot: the next layout animates (unfreeze) */
 } UiTabStrip;
 
 typedef struct {

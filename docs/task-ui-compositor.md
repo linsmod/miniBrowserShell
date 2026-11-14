@@ -529,6 +529,20 @@ $env:AGB_ANIM_SLOW=10; .\build-msvc\Release\minishell.exe
 已知几何限制：**关最右标签时 X 不可能落在指针下**——指针在行的右端，没有任何标签在那里；
 grow 只能把行撑到自然宽度上限。真实日志（4 个标签、关最右）：`chip=851 cursor=1127`。
 
+## 已完成：B6 第九步 — 解冻也做动画（2026-11-14）
+
+指针离开标签条、冻结解除时，行会从冻结宽度回到自然宽度；这一步原来是一次性跳变。
+现在 `uiTabStripSlideEnd` 置一个一次性标志 `animate_next`，下一次布局据此把动画目标设为
+自然布局（从当前冻结位置出发），于是解冻也是滑过去的，而不是瞬间跳。
+
+其他布局（切换活动标签、新标签、窗口缩放）仍然立即到位，因为标志只由解冻设置。
+
+断言：`close-slide-unfreeze-anim`（解冻后绘制矩形 ≠ 自然矩形）、
+`close-slide-unfreeze-settles`（150ms 后收敛到自然布局）。
+
+验证：`--ui-shot --ui-close-slide` 180/180、默认 154/154，PNG 与基线逐字节相同，
+`tab-close-slide-check.ps1` PASS。
+
 ## 恢复指引
 
 - surface 模型（菜单/标签搜索/对话框）的设计和待确认的行为变化见

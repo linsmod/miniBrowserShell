@@ -11579,11 +11579,17 @@ static int uiShotMain(void)
                     chrome.tabstrip.tab[4].x + chrome.tabstrip.tab[4].w +
                         2 * chrome.theme.tab_gap);
 
-        /* Pointer left the strip: normal compression is back. */
+        /* Pointer left the strip: normal compression is back, animated. */
         uiChromeEndCloseSlide(&chrome);
         uiChromeLayout(&chrome, 340, 300);
         uiCheck("close-slide-ended", !uiChromeCloseSliding(&chrome));
         uiCheck("close-slide-refilled", chrome.tabstrip.tab[0].w > w0);
+        uiCheck("close-slide-unfreeze-anim",
+                chrome.tabstrip.anim[0].w != (float)chrome.tabstrip.tab[0].w);
+        uiChromeTick(&chrome, 7000);
+        uiCheck("close-slide-unfreeze-settles",
+                uiChromeTick(&chrome, 7200) == 0 &&
+                chrome.tabstrip.anim[0].w == (float)chrome.tabstrip.tab[0].w);
 
         /* Background close with roomy tabs: the row slides one slot left, every
          * width (including the untouched active tab's) stays the same. */

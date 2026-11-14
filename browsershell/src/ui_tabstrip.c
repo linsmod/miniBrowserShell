@@ -457,9 +457,13 @@ void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
 
         /* Only the close slide mutates the layout geometry. Excluding the
          * closing tab from the row is itself a state change, so its neighbours
-         * animate from where they were to the row without it. Switching the
-         * active tab and adding one still land instantly. */
-        int animate = strip->slide != 0 || strip->closing_index >= 0;
+         * animate from where they were to the row without it; and the unfreeze
+         * after the pointer leaves animates back to the natural row. Switching
+         * the active tab and adding one still land instantly. */
+        int animate = strip->slide != 0 || strip->closing_index >= 0 ||
+                      strip->animate_next;
+
+        strip->animate_next = 0;
 
         strip->layout_w = area.w;
 
@@ -514,8 +518,15 @@ void uiTabStripSlideAfterClose(UiTabStrip* strip, int closed, int fill)
 
 void uiTabStripSlideEnd(UiTabStrip* strip)
 {
-    if (strip)
-        strip->slide = 0;
+    if (!strip)
+        return;
+
+    /* The frozen row snaps back to the natural one: animate that change too, so
+     * leaving the strip does not jump. */
+    if (strip->slide)
+        strip->animate_next = 1;
+
+    strip->slide = 0;
 }
 
 int uiTabStripSliding(const UiTabStrip* strip)
