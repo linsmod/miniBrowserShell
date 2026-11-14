@@ -56,6 +56,15 @@ typedef struct {
      * tab[], so a click lands where the tab is going, not where it was. */
     UiAnimRect anim[UI_MAX_TABS];
     unsigned char anim_ready[UI_MAX_TABS];
+    /* A tab that is opening is laid out at its final width and clipped from the
+     * left, so its content is revealed right-to-left (chip first). */
+    unsigned char opening[UI_MAX_TABS];
+    /* The "+" is painted from here, not from new_tab: while the row closes or
+     * slides the button follows the row instead of jumping to its final slot.
+     * A tab opening snaps it instead (the reveal sweeps over the old spot).
+     * new_tab stays the layout target. */
+    UiAnimRect new_anim;
+    unsigned char new_anim_ready;
     int layout_w;                  /* strip width at the last layout: resize snaps */
 
     /* Deferred close: the tab stays in the model until this animation ends, so

@@ -11040,17 +11040,99 @@ static int uiShotMain(void)
                         chrome.tabstrip.anim[added].x ==
                             (float)chrome.tabstrip.tab[added].x);
 
+                /* The new tab is revealed from its right edge leftwards, right
+                 * where the button used to be: the "+" must already be at its
+                 * final slot, not glide over the tab. */
+                uiCheck("newtab-open-snaps",
+                        chrome.tabstrip.new_anim.x ==
+                            (float)chrome.tabstrip.new_tab.x);
+
                 uiChromeTick(&chrome, 12060);
                 uiCheck("tab-open-anim-mid",
                         chrome.tabstrip.anim[added].w > 0.0f &&
                         chrome.tabstrip.anim[added].w < (float)target_w &&
                         /* The slot's position is fixed; only the width opens. */
                         chrome.tabstrip.anim[added].x ==
-                            (float)chrome.tabstrip.tab[added].x);
+                            (float)chrome.tabstrip.tab[added].x &&
+                        /* The content is revealed from the right, so the tab is
+                         * laid out at its final width while it opens. */
+                        chrome.tabstrip.opening[added] == 1);
                 uiCheck("tab-open-anim-settles",
                         uiChromeTick(&chrome, 12250) == 0 &&
-                        chrome.tabstrip.anim[added].w == (float)target_w);
+                        chrome.tabstrip.anim[added].w == (float)target_w &&
+                        chrome.tabstrip.opening[added] == 0);
 
+                shotFillModel(&chrome.model);
+                uiChromeLayout(&chrome, width, height);
+                uiChromeSettle(&chrome);
+            }
+
+            /* Two presses in quick succession: the second tab arrives while the
+             * first is still being revealed. The reveal is cancelled (the row
+             * is laid out as a whole), so the first finishes at the slot width
+             * it had and then compresses with every other tab instead of
+             * looking like it is still opening. */
+            {
+                int n = 4;
+                int first = 4;
+                int second = 5;
+                int old_w;
+                int new_w;
+                int k;
+
+                shotFillModel(&chrome.model);
+                for (k = 0; k < UI_MAX_TABS; ++k)
+                    chrome.model.tabs[k].used = k < n;
+                chrome.model.active = 0;
+
+                chrome.animate = 1;
+                uiChromeEndCloseSlide(&chrome);
+                uiChromeEndCloseTab(&chrome);
+                uiChromeStamp(&chrome, 20000);
+                uiChromeLayout(&chrome, width, height);
+                uiChromeSettle(&chrome);
+
+                chrome.model.tabs[first].used = 1;
+                chrome.model.active = first;
+                uiChromeStamp(&chrome, 20020);
+                uiChromeLayout(&chrome, width, height);
+                uiChromeTick(&chrome, 20060);
+                old_w = chrome.tabstrip.tab[first].w;
+
+                uiCheck("burst-open-still-opening",
+                        chrome.tabstrip.opening[first] == 1 &&
+                        chrome.tabstrip.anim[first].w > 0.0f &&
+                        chrome.tabstrip.anim[first].w < (float)old_w);
+
+                chrome.model.tabs[second].used = 1;
+                chrome.model.active = second;
+                uiChromeStamp(&chrome, 20080);
+                uiChromeLayout(&chrome, width, height);
+
+                new_w = chrome.tabstrip.tab[first].w;
+
+                uiCheck("burst-open-resets",
+                        chrome.tabstrip.opening[first] == 0 &&
+                        chrome.tabstrip.anim[first].w == (float)old_w &&
+                        new_w < old_w);
+                uiCheck("burst-open-retargets",
+                        chrome.tabstrip.anim[first].tw == (float)new_w);
+
+                uiChromeTick(&chrome, 20120);
+                uiCheck("burst-open-compresses",
+                        chrome.tabstrip.anim[first].w < (float)old_w &&
+                        chrome.tabstrip.anim[first].w > (float)new_w);
+
+                /* The tab that just arrived still reveals from zero width (the
+                 * tick above advanced every animation, its own included). */
+                uiCheck("burst-open-second-reveals",
+                        chrome.tabstrip.opening[second] == 1 &&
+                        chrome.tabstrip.anim[second].w > 0.0f &&
+                        chrome.tabstrip.anim[second].w <
+                            (float)chrome.tabstrip.tab[second].w);
+
+                chrome.animate = 0;
+                uiChromeEndCloseTab(&chrome);
                 shotFillModel(&chrome.model);
                 uiChromeLayout(&chrome, width, height);
                 uiChromeSettle(&chrome);
@@ -11816,6 +11898,71 @@ static int uiShotMain(void)
                     chrome.tabstrip.tab[3].w == w_before[3]);
 
             uiChromeEndCloseSlide(&chrome);
+        }
+
+        /* The "+" rides at the end of the row. Closing the rightmost tab
+         * collapses it in place and the row cannot grow into the hole (the
+         * gaps of natural-width tabs are not filled), so the button's slot
+         * jumps one tab left; the painted button must follow the collapsing
+         * tab instead of jumping. */
+        {
+            int plus_before;
+            int plus_target;
+            float plus_mid;
+            int edge;
+            int gap;
+
+            shotFillModel(&chrome.model);
+            chrome.model.active = 4;
+            chrome.animate = 0;
+            uiChromeEndCloseSlide(&chrome);
+            uiChromeEndCloseTab(&chrome);
+            uiChromeLayout(&chrome, 1600, 760);
+            uiChromeSettle(&chrome);
+
+            plus_before = chrome.tabstrip.new_tab.x;
+            gap = chrome.theme.tab_gap;
+
+            uiChromeStamp(&chrome, 7400);
+            uiChromeBeginCloseTab(&chrome, 4, -1);
+            chrome.animate = 1;
+            uiChromeLayout(&chrome, 1600, 760);
+
+            plus_target = chrome.tabstrip.new_tab.x;
+
+            /* The layout slot is final; the painted button stays where it was
+             * on the frame the close starts. */
+            uiCheck("newtab-target-moves",
+                    plus_target < plus_before &&
+                    chrome.tabstrip.new_anim.x == (float)plus_before);
+
+            uiChromeTick(&chrome, 7400);
+            uiChromeTick(&chrome, 7460);
+
+            plus_mid = chrome.tabstrip.new_anim.x;
+            edge = chrome.tabstrip.closing_rect.x + chrome.tabstrip.closing_w;
+
+            uiCheck("newtab-follows-mid",
+                    plus_mid < (float)plus_before &&
+                    plus_mid > (float)plus_target);
+
+            /* It keeps the strip's spacing after the collapsing edge (the gap
+             * of the tab being removed closes as it collapses). */
+            uiCheck("newtab-rides-collapse",
+                    plus_mid >= (float)(edge + gap) - 1.0f &&
+                    plus_mid <= (float)(edge + 2 * gap) + 1.0f);
+
+            uiChromeTick(&chrome, 7600);
+            uiCheck("newtab-follows-settles",
+                    chrome.tabstrip.new_anim.x == (float)plus_target);
+
+            chrome.model.tabs[4].used = 0;
+            chrome.model.active = 3;
+            uiChromeEndCloseTab(&chrome);
+            chrome.animate = 0;
+            uiChromeEndCloseSlide(&chrome);
+            uiChromeLayout(&chrome, 1600, 760);
+            uiChromeSettle(&chrome);
         }
 
         /* A live resize must track the edge, not trail it: a width change snaps

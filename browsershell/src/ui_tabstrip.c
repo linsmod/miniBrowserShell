@@ -463,6 +463,12 @@ void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
         int opened = (strip->seen_total >= 0 && total > strip->seen_total);
         int animate = strip->slide != 0 || strip->closing_index >= 0 ||
                       strip->animate_next || opened;
+        /* The "+" only glides when the row closes or slides. A tab that is
+         * opening is revealed from its right edge leftwards, over the spot the
+         * button used to occupy: there the button has to be at its final slot
+         * from the first frame, or it would be drawn on the opening tab. */
+        int animate_plus = strip->slide != 0 || strip->closing_index >= 0 ||
+                           strip->animate_next;
 
         strip->animate_next = 0;
         strip->seen_total = total;
@@ -481,6 +487,22 @@ void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
             if (strip->tab[i].w <= 0) {
                 strip->anim_ready[i] = 0;
                 continue;
+            }
+
+            /* A tab that is still being revealed when another tab appears has
+             * its reveal cancelled: the row is laid out again as a whole, so
+             * this tab finishes at the slot width it had and then compresses
+             * with every settled tab. Left running, the reveal keeps growing
+             * towards a smaller width and reads as "still opening" while all
+             * the other tabs squeeze - only the oldest tab looked like it was
+             * compressing during a fast Ctrl+T burst. */
+            if (opened && strip->opening[i]) {
+                strip->anim[i].x = strip->anim[i].tx;
+                strip->anim[i].y = strip->anim[i].ty;
+                strip->anim[i].w = strip->anim[i].tw;
+                strip->anim[i].h = strip->anim[i].th;
+                strip->anim[i].active = 0;
+                strip->opening[i] = 0;
             }
 
             if (!strip->anim_ready[i] && animate && !resize) {
@@ -504,6 +526,20 @@ void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
                                  (float)strip->tab[i].y, (float)strip->tab[i].w,
                                  (float)strip->tab[i].h, now_ms);
             }
+        }
+
+        /* The "+" rides at the end of the row: it is laid out at the final slot,
+         * but while the row moves it glides from where it was, so a collapsing
+         * tab takes it along instead of leaving it behind. */
+        if (!strip->new_anim_ready || resize || !animate_plus) {
+            uiAnimRectInit(&strip->new_anim, (float)strip->new_tab.x,
+                           (float)strip->new_tab.y, (float)strip->new_tab.w,
+                           (float)strip->new_tab.h);
+            strip->new_anim_ready = 1;
+        } else {
+            uiAnimRectTarget(&strip->new_anim, (float)strip->new_tab.x,
+                             (float)strip->new_tab.y, (float)strip->new_tab.w,
+                             (float)strip->new_tab.h, now_ms);
         }
     }
 }
@@ -571,6 +607,22 @@ static UiRect tabPaintedRect(const UiTabStrip* strip, int index)
         int x, y, w, h;
 
         uiAnimRectInts(&strip->anim[index], &x, &y, &w, &h);
+        rect = uiRectMake(x, y, w, h);
+    }
+
+    return rect;
+}
+
+/* Where the "+" is painted: the layout slot, or the animated position while the
+ * row is moving. new_tab keeps the final slot, so hit testing is unaffected. */
+static UiRect newTabPaintedRect(const UiTabStrip* strip)
+{
+    UiRect rect = strip->new_tab;
+
+    if (strip->new_anim_ready) {
+        int x, y, w, h;
+
+        uiAnimRectInts(&strip->new_anim, &x, &y, &w, &h);
         rect = uiRectMake(x, y, w, h);
     }
 
@@ -961,19 +1013,20 @@ void uiTabStripPaint(UiTabStrip* strip, const UiTheme* theme,
     /* The two strip buttons: circular hover, glyphs on top. */
     {
         int radius = uiThemeScale(theme, 12);
+        UiRect plus = newTabPaintedRect(strip);
 
         if (strip->pressed_new_tab)
-            uiFillCircle(painter, strip->new_tab.x + strip->new_tab.w / 2,
-                         strip->new_tab.y + strip->new_tab.h / 2,
+            uiFillCircle(painter, plus.x + plus.w / 2,
+                         plus.y + plus.h / 2,
                          radius, theme->button_pressed);
         else if (strip->fade_new.value > 0.0f)
-            uiFillCircle(painter, strip->new_tab.x + strip->new_tab.w / 2,
-                         strip->new_tab.y + strip->new_tab.h / 2,
+            uiFillCircle(painter, plus.x + plus.w / 2,
+                         plus.y + plus.h / 2,
                          radius, uiColorScaleAlpha(theme->button_hover,
                                                    strip->fade_new.value));
 
         uiIcon(painter, UI_ICON_PLUS,
-               uiRectInset(strip->new_tab, uiThemeScale(theme, 9),
+               uiRectInset(plus, uiThemeScale(theme, 9),
                            uiThemeScale(theme, 9)),
                theme->icon, (1.7f * theme->scale));
 
@@ -1180,6 +1233,10 @@ int uiTabStripTick(UiTabStrip* strip, unsigned now_ms)
     fadeTick(&strip->fade_new, now_ms, &active);
     fadeTick(&strip->fade_search, now_ms, &active);
 
+    /* The "+" glide (started by the layout, see uiTabStripLayout). */
+    if (strip->new_anim_ready && uiAnimRectTick(&strip->new_anim, now_ms))
+        active = 1;
+
     /* Deferred close: report the end once; the shell removes the tab on that
      * same tick, so the frame timer may stop afterwards. */
     if (strip->closing_index >= 0) {
@@ -1257,4 +1314,10 @@ void uiTabStripSettle(UiTabStrip* strip)
 
     fadeSnap(&strip->fade_new, strip->hover_new_tab);
     fadeSnap(&strip->fade_search, strip->hover_search);
+
+    /* Offscreen/headless paints show the "+" at its final slot. */
+    uiAnimRectInit(&strip->new_anim, (float)strip->new_tab.x,
+                   (float)strip->new_tab.y, (float)strip->new_tab.w,
+                   (float)strip->new_tab.h);
+    strip->new_anim_ready = 1;
 }
