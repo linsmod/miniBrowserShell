@@ -124,6 +124,8 @@ void uiTextEditSetText(UiTextEdit* edit, const char* utf8)
     edit->caret = len;
     edit->anchor = len;
     edit->scroll_x = 0;
+    edit->comp[0] = 0;
+    edit->comp_len = 0;
 }
 
 int uiTextEditHasSelection(const UiTextEdit* edit)
@@ -221,6 +223,72 @@ int uiTextEditDelete(UiTextEdit* edit)
     deleteRange(edit, edit->caret, utf8Next(edit->text, edit->len, edit->caret));
 
     return 1;
+}
+
+int uiTextEditDeleteWord(UiTextEdit* edit, int dir)
+{
+    int from;
+    int to;
+    int i;
+
+    if (!edit)
+        return 0;
+
+    if (uiTextEditHasSelection(edit)) {
+        selectionRange(edit, &from, &to);
+        deleteRange(edit, from, to);
+        return 1;
+    }
+
+    i = edit->caret;
+
+    if (dir < 0) {
+        while (i > 0 && isSpaceAt(edit->text, utf8Prev(edit->text, i)))
+            i = utf8Prev(edit->text, i);
+        while (i > 0 && !isSpaceAt(edit->text, utf8Prev(edit->text, i)))
+            i = utf8Prev(edit->text, i);
+
+        if (i == edit->caret)
+            return 0;
+
+        deleteRange(edit, i, edit->caret);
+        return 1;
+    }
+
+    {
+        int len = edit->len;
+
+        while (i < len && isSpaceAt(edit->text, i))
+            i = utf8Next(edit->text, len, i);
+        while (i < len && !isSpaceAt(edit->text, i))
+            i = utf8Next(edit->text, len, i);
+    }
+
+    if (i == edit->caret)
+        return 0;
+
+    deleteRange(edit, edit->caret, i);
+
+    return 1;
+}
+
+void uiTextEditSetComposition(UiTextEdit* edit, const char* utf8)
+{
+    int len;
+
+    if (!edit)
+        return;
+
+    len = utf8 ? (int)strlen(utf8) : 0;
+
+    if (len > UI_TEXTEDIT_COMP - 1)
+        len = UI_TEXTEDIT_COMP - 1;
+
+    if (len > 0)
+        memcpy(edit->comp, utf8, (size_t)len);
+
+    edit->comp[len] = 0;
+    edit->comp_len = len;
 }
 
 void uiTextEditMove(UiTextEdit* edit, int dir, int word, int extend)
@@ -342,6 +410,7 @@ void uiTextEditPaint(UiTextEdit* edit, UiPainter* painter, const UiTheme* theme,
 {
     int caret_x;
     int total_w;
+    int comp_w;
     int pad;
     int from;
     int to;
@@ -352,11 +421,13 @@ void uiTextEditPaint(UiTextEdit* edit, UiPainter* painter, const UiTheme* theme,
     pad = uiThemeScale(theme, 2);
     total_w = measurePrefix(theme, font, edit->text, edit->len);
     caret_x = measurePrefix(theme, font, edit->text, edit->caret);
+    comp_w = measurePrefix(theme, font, edit->comp, edit->comp_len);
 
-    /* Keep the caret inside the box: scroll in when it runs past either edge,
-     * and never leave empty space on the left. */
-    if (caret_x - edit->scroll_x > box.w - pad)
-        edit->scroll_x = caret_x - box.w + pad;
+    /* Keep the caret (and the IME string it is building) inside the box: scroll
+     * in when it runs past either edge, and never leave empty space on the
+     * left. */
+    if (caret_x + comp_w - edit->scroll_x > box.w - pad)
+        edit->scroll_x = caret_x + comp_w - box.w + pad;
     if (caret_x - edit->scroll_x < 0)
         edit->scroll_x = caret_x;
     if (edit->scroll_x < 0)
@@ -393,6 +464,20 @@ void uiTextEditPaint(UiTextEdit* edit, UiPainter* painter, const UiTheme* theme,
         uiText(painter, placeholder,
                uiRectMake(box.x, box.y, pw + pad, box.h), font,
                placeholder_argb, UI_ALIGN_LEFT);
+    }
+
+    if (edit->comp_len > 0) {
+        /* IME composition: drawn after the caret, underlined, so the caret can
+         * still sit at the insertion point while the IME builds the string. */
+        uiText(painter, edit->comp,
+               uiRectMake(box.x + caret_x - edit->scroll_x, box.y,
+                          comp_w + pad, box.h),
+               font, text_argb, UI_ALIGN_LEFT);
+        uiFillRect(painter,
+                   uiRectMake(box.x + caret_x - edit->scroll_x,
+                              box.y + box.h - uiThemeScale(theme, 2), comp_w,
+                              uiThemeScale(theme, 1)),
+                   text_argb);
     }
 
     uiFillRect(painter,

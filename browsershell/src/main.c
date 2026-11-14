@@ -9916,6 +9916,34 @@ static int uiShotMain(void)
         uiCheck("textedit-paint-commands", uiPaintCommandCount(textList) > 0);
         uiPaintFree(textList);
 
+        /* Word delete: Ctrl+Backspace drops the word left of the caret. */
+        uiTextEditSetText(&edit, "alpha beta");
+        uiTextEditDeleteWord(&edit, -1);
+        uiCheck("textedit-delete-word", strcmp(edit.text, "alpha ") == 0);
+
+        uiTextEditSetText(&edit, "alpha beta");
+        uiTextEditHome(&edit, 0);
+        uiTextEditDeleteWord(&edit, 1);
+        uiCheck("textedit-delete-word-forward", strcmp(edit.text, " beta") == 0);
+
+        /* IME composition is drawn but is not part of the text yet. */
+        uiTextEditSetText(&edit, "abc");
+        uiTextEditSetComposition(&edit, "zhong");
+        uiCheck("textedit-composition",
+                edit.comp_len == 5 && edit.len == 3 && edit.caret == 3);
+
+        textList = uiPaintBegin(&chrome.theme, 200, 30);
+        uiTextEditPaint(&edit, textList, &chrome.theme,
+                        chrome.theme.font_address, uiRectMake(0, 0, 120, 24),
+                        "Search or enter address", chrome.theme.text,
+                        chrome.theme.text_faint);
+        /* clip + text + composition + underline + caret + clip reset */
+        uiCheck("textedit-composition-paints", uiPaintCommandCount(textList) == 6);
+        uiPaintFree(textList);
+
+        uiTextEditSetComposition(&edit, NULL);
+        uiCheck("textedit-composition-clears", edit.comp_len == 0);
+
         before = edit.len;
         uiTextEditInit(&edit);
         uiCheck("textedit-init-empty",

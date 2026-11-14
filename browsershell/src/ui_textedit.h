@@ -17,6 +17,7 @@
 #include "ui_widgets.h"
 
 #define UI_TEXTEDIT_CAP 4096   /* bytes, NUL included */
+#define UI_TEXTEDIT_COMP 256   /* IME composition string, bytes */
 
 typedef struct {
     char text[UI_TEXTEDIT_CAP];
@@ -24,6 +25,13 @@ typedef struct {
     int  caret;        /* byte offset, 0..len */
     int  anchor;       /* selection anchor; equal to caret when nothing is selected */
     int  scroll_x;     /* DIPs the text is scrolled left (caret stays visible) */
+
+    /* IME composition: what the IME is still building at the caret. The shell
+     * fills it from WM_IME_COMPOSITION and clears it when the result is
+     * committed (or cancelled); it is drawn underlined and is never part of
+     * `text` until then. */
+    char comp[UI_TEXTEDIT_COMP];
+    int  comp_len;
 } UiTextEdit;
 
 void uiTextEditInit(UiTextEdit* edit);
@@ -40,6 +48,14 @@ void uiTextEditClearSelection(UiTextEdit* edit);
 int uiTextEditInsert(UiTextEdit* edit, const char* utf8);
 int uiTextEditBackspace(UiTextEdit* edit);
 int uiTextEditDelete(UiTextEdit* edit);
+/* Ctrl+Backspace / Ctrl+Delete: drop the selection, or the word next to the
+ * caret. `dir` is -1 (before) or +1 (after). */
+int uiTextEditDeleteWord(UiTextEdit* edit, int dir);
+
+/* The IME composition at the caret: drawn after the caret, underlined, and not
+ * part of the text until the shell commits it (insert + clear). An empty or
+ * NULL string clears it. */
+void uiTextEditSetComposition(UiTextEdit* edit, const char* utf8);
 
 /* Caret movement. `dir` is -1/+1; `word` jumps to the next/previous word start;
  * `extend` keeps the anchor so the selection grows/shrinks. */

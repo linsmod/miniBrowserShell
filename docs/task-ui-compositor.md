@@ -30,7 +30,7 @@
 | B0.2 | 显示列表：`UiPainter` 变成命令缓冲，GDI+ 执行器独立成 `ui_paint_gdiplus.c` | 完成（2026-11-14） |
 | B0.3 | record 后端：命令序列可断言，几何测试迁过去 | 完成（2026-11-14，文本 dump + `--ui-cmdlist`） |
 | B1 | 组件拆分（tabstrip / toolbar / findbar / statusbar / windowctrl） | 完成（2026-11-14：五个组件的布局/绘制/命中/输入/dirty 全归位，焦点环收进 `ui_ring`） |
-| B2 | `UiTextEdit`：offscreen 可编辑模式，替换原生 EDIT | 进行中（模型 + 绘制 + headless 断言完成，2026-11-14；尚未接到地址栏/查找框） |
+| B2 | `UiTextEdit`：offscreen 可编辑模式，替换原生 EDIT | 进行中（模型/绘制/词删除/IME 合成串完成，2026-11-14；尚未接到地址栏/查找框） |
 | B3 | 输入路由收归 UI 层（surface hit-test），Win32 后端压平事件 | 未开始 |
 | B4 | surface + FocusManager + ring（纯逻辑，headless 可测） | 进行中（S1–S3 完成，S4a 菜单登记；S4b 去模态待专项，2026-11-14） |
 | B5 | 加速器表 + 键事件管线 | 未开始 |
@@ -731,6 +731,21 @@ B1 到此收口：接下来是 B2 `UiTextEdit`（offscreen 可编辑模式，替
 
 验收标准：地址栏/查找框的文字、光标、选择、滚动、合成串全部由 UI 层绘制；Tab 环、Home/End、
 剪贴板、拖选可用；`--ui-shot` 与 probe 都能断言；无原生 EDIT 时头less 仍能跑通现有脚本。
+
+## 已完成：B2 第二步 — 词删除与 IME 合成串（2026-11-14）
+
+- `uiTextEditDeleteWord(edit, dir)`：Ctrl+Backspace / Ctrl+Delete，有选区先删选区，否则按
+  "跳过空格 + 跳过词" 的规则删一侧；CJK 汉字按非空格处理，整段算一个词。
+- `uiTextEditSetComposition(edit, utf8)`：IME 正在拼的串。它不是 `text` 的一部分，绘制在 caret
+  之后并带下划线，`caret` 仍停在插入点；提交时外壳先 `Insert()` 再清掉合成串。
+  `SetText()` 会同时清空合成串（换页/换标签时不会残留）。
+- 绘制/滚动把合成串宽度算进去，所以打字到框边时是"文字+合成串"一起滚，不会把合成串顶出框。
+- 新增断言：`textedit-delete-word`、`textedit-delete-word-forward`、`textedit-composition`、
+  `textedit-composition-paints`（clip + 文本 + 合成串 + 下划线 + caret + clip reset = 6 条命令，
+  锁住绘制顺序）、`textedit-composition-clears`。`--ui-shot` 全量 `checks=182 fails=0`，
+  chrome 帧 PNG 不变。
+
+接下来才是接线：B2.3 让地址栏用这个模型 + 由 shell 转发按键/鼠标（原生 EDIT 先保留回退开关）。
 
 ## 恢复指引
 - surface 模型（菜单/标签搜索/对话框）的设计和待确认的行为变化见
