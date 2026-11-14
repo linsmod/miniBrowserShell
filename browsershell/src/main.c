@@ -10773,6 +10773,7 @@ static int uiShotMain(void)
                 int right_x;
                 int chip_x;
                 int chip_y;
+                int close_w0;
 
                 chrome.animate = 1;
                 uiChromeSettle(&chrome);
@@ -10790,6 +10791,7 @@ static int uiShotMain(void)
                 uiChromeStamp(&chrome, 9000);
                 uiChromeBeginCloseTab(&chrome, 1, 2);
                 uiChromeLayout(&chrome, width, height);
+                close_w0 = chrome.tabstrip.tab[1].w;
 
                 /* Only the right-hand side re-flows: the tab left of the hole
                  * keeps its geometry, the one after it moves into the slot. */
@@ -10810,6 +10812,15 @@ static int uiShotMain(void)
                         chrome.tabstrip.closing.value < 1.0f &&
                         chrome.tabstrip.tab[1].w > 0 &&
                         uiChromeCloseFinished(&chrome) == 0);
+
+                /* It only ever shrinks: the closing tab must not get the
+                 * "appearing" transition (width 0 -> full before collapsing). */
+                uiCheck("close-shrinks-only",
+                        chrome.tabstrip.anim_ready[1] == 0);
+                uiCheck("close-shrinks-monotonic",
+                        close_w0 > 0 &&
+                        chrome.tabstrip.tab[1].w > 0 &&
+                        chrome.tabstrip.tab[1].w < close_w0);
 
                 /* While it is in motion the strip takes no clicks: a rapid
                  * second click must not hit a tab that is still travelling. */

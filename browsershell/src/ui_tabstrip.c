@@ -471,6 +471,13 @@ void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
         strip->layout_w = area.w;
 
         for (i = 0; i < UI_MAX_TABS; ++i) {
+            if (i == strip->closing_index) {
+                /* The closing tab is painted from tab[] with the width the tick
+                 * shrinks; it must never get an "appearing" transition. */
+                strip->anim_ready[i] = 0;
+                continue;
+            }
+
             if (strip->tab[i].w <= 0) {
                 strip->anim_ready[i] = 0;
                 continue;
@@ -1159,7 +1166,7 @@ void uiTabStripSettle(UiTabStrip* strip)
         fadeSnap(&strip->fade_tab[i], strip->hover_tab == i);
         fadeSnap(&strip->fade_close[i], strip->hover_close == i);
 
-        if (strip->tab[i].w > 0) {
+        if (strip->tab[i].w > 0 && i != strip->closing_index) {
             uiAnimRectInit(&strip->anim[i], (float)strip->tab[i].x,
                            (float)strip->tab[i].y, (float)strip->tab[i].w,
                            (float)strip->tab[i].h);
