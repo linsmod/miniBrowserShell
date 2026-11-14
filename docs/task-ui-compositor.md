@@ -29,7 +29,7 @@
 | B0.1 | 绘制接口去 GDI+：`UiPainter` 不透明、`UiFont` 不透明、三处 overlay 绘制入口收 `UiPainter*`、clip API | 完成（2026-11-14） |
 | B0.2 | 显示列表：`UiPainter` 变成命令缓冲，GDI+ 执行器独立成 `ui_paint_gdiplus.c` | 完成（2026-11-14） |
 | B0.3 | record 后端：命令序列可断言，几何测试迁过去 | 完成（2026-11-14，文本 dump + `--ui-cmdlist`） |
-| B1 | 组件拆分（tabstrip / toolbar / findbar / statusbar / windowctrl） | 进行中（五个组件的布局+绘制+命中都已归位；剩 window ctrl 的输入/dirty、焦点环，2026-11-14） |
+| B1 | 组件拆分（tabstrip / toolbar / findbar / statusbar / windowctrl） | 进行中（五个组件的布局+绘制+命中+windowctrl 的输入/dirty 都已归位；剩焦点环，2026-11-14） |
 | B2 | `UiTextEdit`：offscreen 可编辑模式，替换原生 EDIT | 未开始 |
 | B3 | 输入路由收归 UI 层（surface hit-test），Win32 后端压平事件 | 未开始 |
 | B4 | surface + FocusManager + ring（纯逻辑，headless 可测） | 进行中（S1–S3 完成，S4a 菜单登记；S4b 去模态待专项，2026-11-14） |
@@ -665,6 +665,22 @@ slot 索引可能指向已经不存在的标签。现在由 `syncChrome()`（本
 验证：`--ui-shot` `checks=166 fails=0`（`hit-back` / `hit-menu` / `hit-address` / `hit-tab*` /
 `hit-find-prev` / `hit-win-*` 都是走新的组合路径），chrome 帧 PNG 与基线 **SHA-256 相同**，
 `--ui-cmdlist` 逐字节相同；`tab-close-slide-check.ps1` PASS。
+
+## 已完成：B1 切片 8 — window controls 的输入与 dirty 收口（2026-11-14）
+
+`ui_chrome.c` 里最后三处内联的窗口按钮代码搬进组件：
+
+- `uiWindowCtrlMouse()`：三个按钮走 `uiButtonMouse`，完成的点击以 `*command` 返回
+  `UI_CMD_MINIMIZE/MAXIMIZE/CLOSE_WINDOW`，chrome 只负责 `emitCommand`。
+- `uiWindowCtrlTick(ctrl, now, &dirty)`：推进三个 hover 淡入，把需要重绘的矩形并进
+  `*dirty`（含“淡入刚落地那一帧”也要重绘的语义），chrome 只做一次 `chromeMarkDirty`。
+- `uiWindowCtrlSync / SyncHover / Snap / Leave`：enabled + 最大化/还原图标、指针状态同步、
+  无动画时的 snap、以及指针离开 chrome 时的 leave（红色关闭键不再卡住）。
+- 顺手把 `rectUnion` 提成公共的 `uiRectUnion()`（`ui_theme.h/.c`），组件和 chrome 共用。
+
+验证：`--ui-shot` `checks=166 fails=0`（含 `hit-win-*`、`pixel-address-hover`、`hover-fade-*`
+和窗口按钮的点击事件断言），chrome 帧 PNG 与基线 **SHA-256 相同**，`--ui-cmdlist` 逐字节相同；
+`tab-close-slide-check.ps1` PASS。
 
 ## 恢复指引
 - surface 模型（菜单/标签搜索/对话框）的设计和待确认的行为变化见

@@ -39,4 +39,23 @@ void uiWindowCtrlPaint(UiWindowCtrl* ctrl, const UiTheme* theme,
 /* UI_PART_WINDOW_MIN/MAX/CLOSE over the buttons, UI_PART_NONE elsewhere. */
 UiPart uiWindowCtrlHit(const UiWindowCtrl* ctrl, int x, int y);
 
+/* Enabled state + the maximize/restore icon, from the chrome model. */
+void uiWindowCtrlSync(UiWindowCtrl* ctrl, int maximized);
+
+/* Re-evaluates each button's hover from the pointer state (after a tab switch
+ * or layout that moved the buttons under a still pointer). */
+void uiWindowCtrlSyncHover(UiWindowCtrl* ctrl, unsigned now_ms);
+
+/* Advances the hover fades; 1 while a frame still changes. Every rect that
+ * needs repainting is unioned into *dirty (never cleared here). */
+int uiWindowCtrlTick(UiWindowCtrl* ctrl, unsigned now_ms, UiRect* dirty);
+
+/* 1 = the event belonged to a caption button; *command gets the UI_CMD_* of a
+ * completed click, 0 when only hover/press changed. */
+int uiWindowCtrlMouse(UiWindowCtrl* ctrl, const UiMouseEvent* event,
+                      unsigned now_ms, int* command);
+
+void uiWindowCtrlSnap(UiWindowCtrl* ctrl);
+void uiWindowCtrlLeave(UiWindowCtrl* ctrl, unsigned now_ms);
+
 #endif /* AGAVE_UI_WINDOWCTRL_H */

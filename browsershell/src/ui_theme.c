@@ -502,6 +502,26 @@ UiRect uiRectInset(UiRect r, int dx, int dy)
     return r;
 }
 
+UiRect uiRectUnion(UiRect a, UiRect b)
+{
+    int left;
+    int top;
+    int right;
+    int bottom;
+
+    if (a.w <= 0 || a.h <= 0)
+        return b;
+    if (b.w <= 0 || b.h <= 0)
+        return a;
+
+    left = a.x < b.x ? a.x : b.x;
+    top = a.y < b.y ? a.y : b.y;
+    right = (a.x + a.w) > (b.x + b.w) ? (a.x + a.w) : (b.x + b.w);
+    bottom = (a.y + a.h) > (b.y + b.h) ? (a.y + a.h) : (b.y + b.h);
+
+    return uiRectMake(left, top, right - left, bottom - top);
+}
+
 /* ------------------------------------------------------------------------- */
 /* text measurement                                                          */
 /* ------------------------------------------------------------------------- */

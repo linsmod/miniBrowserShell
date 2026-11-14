@@ -708,9 +708,16 @@ int uiChromeTick(UiChrome* chrome, unsigned now_ms)
     active |= tickButton(chrome, &chrome->toolbar.reload, now_ms);
     active |= tickButton(chrome, &chrome->toolbar.go, now_ms);
     active |= tickButton(chrome, &chrome->toolbar.menu, now_ms);
-    active |= tickButton(chrome, &chrome->windowctrl.min, now_ms);
-    active |= tickButton(chrome, &chrome->windowctrl.max, now_ms);
-    active |= tickButton(chrome, &chrome->windowctrl.close, now_ms);
+    {
+        /* The caption buttons report the rects that need repainting; they are
+         * all in the strip, so one union is enough for the dirty pass. */
+        UiRect hot = emptyRect();
+
+        if (uiWindowCtrlTick(&chrome->windowctrl, now_ms, &hot)) {
+            chromeMarkDirty(chrome, hot);
+            active = 1;
+        }
+    }
     active |= tickButton(chrome, &chrome->findbar.prev, now_ms);
     active |= tickButton(chrome, &chrome->findbar.next, now_ms);
     active |= tickButton(chrome, &chrome->findbar.close, now_ms);
@@ -735,9 +742,7 @@ void uiChromeSettle(UiChrome* chrome)
     uiButtonSnapHover(&chrome->toolbar.reload);
     uiButtonSnapHover(&chrome->toolbar.go);
     uiButtonSnapHover(&chrome->toolbar.menu);
-    uiButtonSnapHover(&chrome->windowctrl.min);
-    uiButtonSnapHover(&chrome->windowctrl.max);
-    uiButtonSnapHover(&chrome->windowctrl.close);
+    uiWindowCtrlSnap(&chrome->windowctrl);
     uiButtonSnapHover(&chrome->findbar.prev);
     uiButtonSnapHover(&chrome->findbar.next);
     uiButtonSnapHover(&chrome->findbar.close);
@@ -860,17 +865,14 @@ static int feedButtons(UiChrome* chrome, const UiMouseEvent* event, unsigned now
         handled = 1;
     }
 
-    if (uiButtonMouse(&chrome->windowctrl.min, event, now, &fire)) {
-        if (fire) emitCommand(chrome, UI_CMD_MINIMIZE);
-        handled = 1;
-    }
-    if (uiButtonMouse(&chrome->windowctrl.max, event, now, &fire)) {
-        if (fire) emitCommand(chrome, UI_CMD_MAXIMIZE);
-        handled = 1;
-    }
-    if (uiButtonMouse(&chrome->windowctrl.close, event, now, &fire)) {
-        if (fire) emitCommand(chrome, UI_CMD_CLOSE_WINDOW);
-        handled = 1;
+    {
+        int command = 0;
+
+        if (uiWindowCtrlMouse(&chrome->windowctrl, event, now, &command)) {
+            if (command)
+                emitCommand(chrome, command);
+            handled = 1;
+        }
     }
 
     return handled;
@@ -909,10 +911,7 @@ static void updateToolbarModel(UiChrome* chrome)
     chrome->toolbar.go.enabled = 1;
     chrome->toolbar.reload.enabled = 1;
 
-    chrome->windowctrl.min.enabled = 1;
-    chrome->windowctrl.max.enabled = 1;
-    chrome->windowctrl.max.icon = chrome->model.maximized ? UI_ICON_RESTORE : UI_ICON_MAXIMIZE;
-    chrome->windowctrl.close.enabled = 1;
+    uiWindowCtrlSync(&chrome->windowctrl, chrome->model.maximized);
 
     /* A model change can disable a button under the pointer: that is a state
      * change, so retarget the fades at the chrome's clock. */
@@ -921,9 +920,7 @@ static void updateToolbarModel(UiChrome* chrome)
     uiButtonSyncHover(&chrome->toolbar.reload, chrome->anim_now);
     uiButtonSyncHover(&chrome->toolbar.go, chrome->anim_now);
     uiButtonSyncHover(&chrome->toolbar.menu, chrome->anim_now);
-    uiButtonSyncHover(&chrome->windowctrl.min, chrome->anim_now);
-    uiButtonSyncHover(&chrome->windowctrl.max, chrome->anim_now);
-    uiButtonSyncHover(&chrome->windowctrl.close, chrome->anim_now);
+    uiWindowCtrlSyncHover(&chrome->windowctrl, chrome->anim_now);
     uiButtonSyncHover(&chrome->findbar.prev, chrome->anim_now);
     uiButtonSyncHover(&chrome->findbar.next, chrome->anim_now);
     uiButtonSyncHover(&chrome->findbar.close, chrome->anim_now);
@@ -982,9 +979,7 @@ int uiChromeMouse(UiChrome* chrome, const UiMouseEvent* event)
         uiButtonLeave(&chrome->findbar.close, now);
         /* The window buttons never fire a LEAVE of their own; without this a
          * red close button stayed red after the pointer went into the page. */
-        uiButtonLeave(&chrome->windowctrl.min, now);
-        uiButtonLeave(&chrome->windowctrl.max, now);
-        uiButtonLeave(&chrome->windowctrl.close, now);
+        uiWindowCtrlLeave(&chrome->windowctrl, now);
         chromeMarkDirty(chrome, uiRectMake(0, 0, chrome->width, chrome->height));
         return 0;
 

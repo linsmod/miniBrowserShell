@@ -145,6 +145,8 @@ int uiThemeScale(const UiTheme* theme, int value);
 int  uiRectContains(UiRect r, int x, int y);
 UiRect uiRectInset(UiRect r, int dx, int dy);
 UiRect uiRectMake(int x, int y, int w, int h);
+/* Smallest rect covering both; an empty rect (w or h <= 0) is ignored. */
+UiRect uiRectUnion(UiRect a, UiRect b);
 
 /* Text extents for layout (menu width, shortcut column). Returns 1 on
  * success; widths are ceil'ed device pixels. */
