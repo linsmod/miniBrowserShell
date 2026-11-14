@@ -37,6 +37,7 @@
 #include "ui_menu.h"
 #include "ui_menu_host.h"
 #include "ui_tabsearch.h"
+#include "ui_textedit.h"
 
 #define MAX_TABS        UI_MAX_TABS
 #define MAX_PATH_CHARS  1024
@@ -9846,6 +9847,79 @@ static int uiShotMain(void)
                 uiPaintCommandAt(list, 2)->text[2] == 0);
 
         uiPaintFree(list);
+    }
+
+    /* --- offscreen text field (B2) --------------------------------------- */
+    {
+        UiTextEdit edit;
+        UiPainter* textList;
+        int before;
+
+        uiTextEditInit(&edit);
+        uiTextEditSetText(&edit, "ab\xE4\xB8\xAD\xE6\x96\x87" "cd");
+        uiCheck("textedit-caret-end", edit.caret == edit.len);
+
+        /* One backspace removes a whole CJK codepoint (3 bytes), not a byte. */
+        uiTextEditBackspace(&edit);
+        uiCheck("textedit-backspace-codepoint",
+                edit.len == (int)strlen("ab\xE4\xB8\xAD\xE6\x96\x87" "c"));
+
+        /* Last codepoint dropped: "ab中文c", caret sits where it was removed. */
+        uiCheck("textedit-backspace-caret", edit.caret == 9);
+
+        uiTextEditEnd(&edit, 0);
+        uiTextEditMove(&edit, -1, 0, 0);
+        uiTextEditMove(&edit, -1, 0, 0);
+        uiCheck("textedit-move-codepoint",
+                edit.caret == (int)strlen("ab\xE4\xB8\xAD"));
+
+        uiTextEditInsert(&edit, "X");
+        uiCheck("textedit-insert",
+                strcmp(edit.text, "ab\xE4\xB8\xAD" "X" "\xE6\x96\x87" "c") == 0);
+
+        uiTextEditSelectAll(&edit);
+        uiCheck("textedit-select-all",
+                uiTextEditHasSelection(&edit) && edit.anchor == 0);
+        uiTextEditInsert(&edit, "z");
+        uiCheck("textedit-replace-selection",
+                strcmp(edit.text, "z") == 0 && edit.len == 1 &&
+                !uiTextEditHasSelection(&edit));
+
+        /* Click maps through the measured text: the left edge is 0, anything
+         * past the text is the end. */
+        uiTextEditSetText(&edit, "abc");
+        uiCheck("textedit-click-left",
+                uiTextEditIndexAtX(&edit, &chrome.theme,
+                                   chrome.theme.font_address, 0) == 0);
+        uiCheck("textedit-click-right",
+                uiTextEditIndexAtX(&edit, &chrome.theme,
+                                   chrome.theme.font_address, 1000) == 3);
+
+        /* A long line scrolls so the caret stays inside the box. */
+        {
+            char longText[300];
+            int i;
+
+            for (i = 0; i < (int)sizeof(longText) - 1; ++i)
+                longText[i] = 'm';
+
+            longText[sizeof(longText) - 1] = 0;
+            uiTextEditSetText(&edit, longText);
+        }
+
+        textList = uiPaintBegin(&chrome.theme, 200, 30);
+        uiTextEditPaint(&edit, textList, &chrome.theme,
+                        chrome.theme.font_address, uiRectMake(0, 0, 120, 24),
+                        "Search or enter address", chrome.theme.text,
+                        chrome.theme.text_faint);
+        uiCheck("textedit-scrolls-to-caret", edit.scroll_x > 0);
+        uiCheck("textedit-paint-commands", uiPaintCommandCount(textList) > 0);
+        uiPaintFree(textList);
+
+        before = edit.len;
+        uiTextEditInit(&edit);
+        uiCheck("textedit-init-empty",
+                edit.len == 0 && edit.caret == 0 && before > 0);
     }
 
     memset(&info, 0, sizeof(info));

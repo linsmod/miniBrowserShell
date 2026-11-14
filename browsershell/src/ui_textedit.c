@@ -1,0 +1,405 @@
+/*
+ * ui_textedit.c - offscreen single-line text field: buffer, caret, selection,
+ * horizontal scroll and paint.
+ *
+ * No HWND and no native caret: B2 moves the address bar and find box onto this.
+ * Everything is UTF-8 and every caret offset is a codepoint boundary.
+ */
+
+#include "ui_textedit.h"
+
+#include <string.h>
+
+static int clampi(int v, int lo, int hi)
+{
+    if (v < lo)
+        return lo;
+    if (v > hi)
+        return hi;
+    return v;
+}
+
+/* Next codepoint boundary after `i` (>= the old one, <= len). */
+static int utf8Next(const char* text, int len, int i)
+{
+    unsigned char c;
+
+    if (i >= len)
+        return len;
+
+    c = (unsigned char)text[i];
+    i += (c < 0x80) ? 1 : (c < 0xE0) ? 2 : (c < 0xF0) ? 3 : 4;
+
+    return i > len ? len : i;
+}
+
+/* Previous codepoint boundary before `i`. */
+static int utf8Prev(const char* text, int i)
+{
+    if (i <= 0)
+        return 0;
+
+    --i;
+
+    while (i > 0 && ((unsigned char)text[i] & 0xC0) == 0x80)
+        --i;
+
+    return i;
+}
+
+/* ASCII spaces and the CJK/Unicode spaces we care about stay byte-level: a
+ * non-ASCII byte is part of a word (so double-click-less word jumps keep a CJK
+ * run together instead of walking it codepoint by codepoint). */
+static int isSpaceAt(const char* text, int i)
+{
+    unsigned char c = (unsigned char)text[i];
+
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+static int measurePrefix(const UiTheme* theme, const UiFont* font,
+                         const char* text, int bytes)
+{
+    char tmp[UI_TEXTEDIT_CAP];
+    int w = 0;
+    int h = 0;
+
+    if (bytes <= 0)
+        return 0;
+
+    if (bytes >= (int)sizeof(tmp))
+        bytes = (int)sizeof(tmp) - 1;
+
+    memcpy(tmp, text, (size_t)bytes);
+    tmp[bytes] = 0;
+
+    if (!uiMeasureText(theme, font, tmp, &w, &h))
+        w = bytes * 8;
+
+    return w;
+}
+
+static void selectionRange(const UiTextEdit* edit, int* from, int* to)
+{
+    *from = edit->caret < edit->anchor ? edit->caret : edit->anchor;
+    *to = edit->caret < edit->anchor ? edit->anchor : edit->caret;
+}
+
+static void deleteRange(UiTextEdit* edit, int from, int to)
+{
+    if (from < 0 || to > edit->len || from >= to)
+        return;
+
+    memmove(edit->text + from, edit->text + to, (size_t)(edit->len - to + 1));
+    edit->len -= to - from;
+    edit->caret = from;
+    edit->anchor = from;
+}
+
+void uiTextEditInit(UiTextEdit* edit)
+{
+    if (!edit)
+        return;
+
+    memset(edit, 0, sizeof(*edit));
+}
+
+void uiTextEditSetText(UiTextEdit* edit, const char* utf8)
+{
+    int len;
+
+    if (!edit)
+        return;
+
+    len = utf8 ? (int)strlen(utf8) : 0;
+
+    if (len > UI_TEXTEDIT_CAP - 1)
+        len = UI_TEXTEDIT_CAP - 1;
+
+    if (len > 0)
+        memcpy(edit->text, utf8, (size_t)len);
+
+    edit->text[len] = 0;
+    edit->len = len;
+    edit->caret = len;
+    edit->anchor = len;
+    edit->scroll_x = 0;
+}
+
+int uiTextEditHasSelection(const UiTextEdit* edit)
+{
+    return edit && edit->caret != edit->anchor;
+}
+
+void uiTextEditSelectAll(UiTextEdit* edit)
+{
+    if (!edit)
+        return;
+
+    edit->anchor = 0;
+    edit->caret = edit->len;
+}
+
+void uiTextEditClearSelection(UiTextEdit* edit)
+{
+    if (edit)
+        edit->anchor = edit->caret;
+}
+
+int uiTextEditInsert(UiTextEdit* edit, const char* utf8)
+{
+    int len;
+    int from;
+    int to;
+
+    if (!edit || !utf8 || !utf8[0])
+        return 0;
+
+    len = (int)strlen(utf8);
+
+    if (uiTextEditHasSelection(edit)) {
+        selectionRange(edit, &from, &to);
+        deleteRange(edit, from, to);
+    }
+
+    if (edit->len + len > UI_TEXTEDIT_CAP - 1)
+        len = UI_TEXTEDIT_CAP - 1 - edit->len;
+
+    if (len <= 0)
+        return 0;
+
+    memmove(edit->text + edit->caret + len, edit->text + edit->caret,
+            (size_t)(edit->len - edit->caret + 1));
+    memcpy(edit->text + edit->caret, utf8, (size_t)len);
+
+    edit->len += len;
+    edit->caret += len;
+    edit->anchor = edit->caret;
+
+    return 1;
+}
+
+int uiTextEditBackspace(UiTextEdit* edit)
+{
+    int from;
+    int to;
+
+    if (!edit)
+        return 0;
+
+    if (uiTextEditHasSelection(edit)) {
+        selectionRange(edit, &from, &to);
+        deleteRange(edit, from, to);
+        return 1;
+    }
+
+    if (edit->caret <= 0)
+        return 0;
+
+    deleteRange(edit, utf8Prev(edit->text, edit->caret), edit->caret);
+
+    return 1;
+}
+
+int uiTextEditDelete(UiTextEdit* edit)
+{
+    int from;
+    int to;
+
+    if (!edit)
+        return 0;
+
+    if (uiTextEditHasSelection(edit)) {
+        selectionRange(edit, &from, &to);
+        deleteRange(edit, from, to);
+        return 1;
+    }
+
+    if (edit->caret >= edit->len)
+        return 0;
+
+    deleteRange(edit, edit->caret, utf8Next(edit->text, edit->len, edit->caret));
+
+    return 1;
+}
+
+void uiTextEditMove(UiTextEdit* edit, int dir, int word, int extend)
+{
+    int i;
+
+    if (!edit)
+        return;
+
+    i = edit->caret;
+
+    if (!extend && uiTextEditHasSelection(edit)) {
+        /* A plain arrow collapses the selection instead of stepping past it. */
+        int from;
+        int to;
+
+        selectionRange(edit, &from, &to);
+        i = dir < 0 ? from : to;
+        edit->caret = i;
+        edit->anchor = i;
+        return;
+    }
+
+    if (word) {
+        /* Skip the run we are in, then the spaces, so a stop lands on a word
+         * start in both directions. */
+        while (dir < 0 && i > 0 && isSpaceAt(edit->text, utf8Prev(edit->text, i)))
+            i = utf8Prev(edit->text, i);
+        while (dir < 0 && i > 0 && !isSpaceAt(edit->text, utf8Prev(edit->text, i)))
+            i = utf8Prev(edit->text, i);
+        while (dir > 0 && i < edit->len && !isSpaceAt(edit->text, i))
+            i = utf8Next(edit->text, edit->len, i);
+        while (dir > 0 && i < edit->len && isSpaceAt(edit->text, i))
+            i = utf8Next(edit->text, edit->len, i);
+    } else if (dir < 0) {
+        i = utf8Prev(edit->text, i);
+    } else {
+        i = utf8Next(edit->text, edit->len, i);
+    }
+
+    edit->caret = clampi(i, 0, edit->len);
+
+    if (!extend)
+        edit->anchor = edit->caret;
+}
+
+void uiTextEditHome(UiTextEdit* edit, int extend)
+{
+    if (!edit)
+        return;
+
+    edit->caret = 0;
+
+    if (!extend)
+        edit->anchor = 0;
+}
+
+void uiTextEditEnd(UiTextEdit* edit, int extend)
+{
+    if (!edit)
+        return;
+
+    edit->caret = edit->len;
+
+    if (!extend)
+        edit->anchor = edit->len;
+}
+
+int uiTextEditIndexAtX(const UiTextEdit* edit, const UiTheme* theme,
+                       const UiFont* font, int x)
+{
+    int i = 0;
+    int prev_w = 0;
+
+    if (!edit)
+        return 0;
+
+    if (x <= 0)
+        return 0;
+
+    while (i < edit->len) {
+        int next = utf8Next(edit->text, edit->len, i);
+        int w = measurePrefix(theme, font, edit->text, next);
+
+        if (w > x)
+            return (x - prev_w < w - x) ? i : next;
+
+        prev_w = w;
+        i = next;
+    }
+
+    return edit->len;
+}
+
+void uiTextEditClick(UiTextEdit* edit, const UiTheme* theme, const UiFont* font,
+                     int x, int shift)
+{
+    if (!edit)
+        return;
+
+    edit->caret = uiTextEditIndexAtX(edit, theme, font, x);
+
+    if (!shift)
+        edit->anchor = edit->caret;
+}
+
+void uiTextEditDrag(UiTextEdit* edit, const UiTheme* theme, const UiFont* font,
+                    int x)
+{
+    if (!edit)
+        return;
+
+    edit->caret = uiTextEditIndexAtX(edit, theme, font, x);
+}
+
+void uiTextEditPaint(UiTextEdit* edit, UiPainter* painter, const UiTheme* theme,
+                     const UiFont* font, UiRect box, const char* placeholder,
+                     unsigned text_argb, unsigned placeholder_argb)
+{
+    int caret_x;
+    int total_w;
+    int pad;
+    int from;
+    int to;
+
+    if (!edit || !painter || !theme || !font || box.w <= 0 || box.h <= 0)
+        return;
+
+    pad = uiThemeScale(theme, 2);
+    total_w = measurePrefix(theme, font, edit->text, edit->len);
+    caret_x = measurePrefix(theme, font, edit->text, edit->caret);
+
+    /* Keep the caret inside the box: scroll in when it runs past either edge,
+     * and never leave empty space on the left. */
+    if (caret_x - edit->scroll_x > box.w - pad)
+        edit->scroll_x = caret_x - box.w + pad;
+    if (caret_x - edit->scroll_x < 0)
+        edit->scroll_x = caret_x;
+    if (edit->scroll_x < 0)
+        edit->scroll_x = 0;
+
+    uiPainterClipRect(painter, box);
+
+    if (uiTextEditHasSelection(edit)) {
+        int x0;
+        int x1;
+
+        selectionRange(edit, &from, &to);
+        x0 = measurePrefix(theme, font, edit->text, from);
+        x1 = measurePrefix(theme, font, edit->text, to);
+
+        uiFillRect(painter,
+                   uiRectMake(box.x + x0 - edit->scroll_x, box.y, x1 - x0,
+                              box.h),
+                   uiColorMix(theme->field, theme->accent, 0.30f));
+    }
+
+    if (edit->len > 0) {
+        uiText(painter, edit->text,
+               uiRectMake(box.x - edit->scroll_x, box.y,
+                          total_w + box.w + pad, box.h),
+               font, text_argb, UI_ALIGN_LEFT);
+    } else if (placeholder && placeholder[0]) {
+        int pw = 0;
+        int ph = 0;
+
+        if (!uiMeasureText(theme, font, placeholder, &pw, &ph))
+            pw = box.w;
+
+        uiText(painter, placeholder,
+               uiRectMake(box.x, box.y, pw + pad, box.h), font,
+               placeholder_argb, UI_ALIGN_LEFT);
+    }
+
+    uiFillRect(painter,
+               uiRectMake(box.x + caret_x - edit->scroll_x,
+                          box.y + uiThemeScale(theme, 1),
+                          uiThemeScale(theme, 1), box.h - uiThemeScale(theme, 2)),
+               theme->text);
+
+    uiPainterClipReset(painter);
+}

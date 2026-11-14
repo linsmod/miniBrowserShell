@@ -30,7 +30,7 @@
 | B0.2 | 显示列表：`UiPainter` 变成命令缓冲，GDI+ 执行器独立成 `ui_paint_gdiplus.c` | 完成（2026-11-14） |
 | B0.3 | record 后端：命令序列可断言，几何测试迁过去 | 完成（2026-11-14，文本 dump + `--ui-cmdlist`） |
 | B1 | 组件拆分（tabstrip / toolbar / findbar / statusbar / windowctrl） | 完成（2026-11-14：五个组件的布局/绘制/命中/输入/dirty 全归位，焦点环收进 `ui_ring`） |
-| B2 | `UiTextEdit`：offscreen 可编辑模式，替换原生 EDIT | 未开始 |
+| B2 | `UiTextEdit`：offscreen 可编辑模式，替换原生 EDIT | 进行中（模型 + 绘制 + headless 断言完成，2026-11-14；尚未接到地址栏/查找框） |
 | B3 | 输入路由收归 UI 层（surface hit-test），Win32 后端压平事件 | 未开始 |
 | B4 | surface + FocusManager + ring（纯逻辑，headless 可测） | 进行中（S1–S3 完成，S4a 菜单登记；S4b 去模态待专项，2026-11-14） |
 | B5 | 加速器表 + 键事件管线 | 未开始 |
@@ -699,6 +699,38 @@ slot 索引可能指向已经不存在的标签。现在由 `syncChrome()`（本
 `--ui-cmdlist` 逐字节相同。
 
 B1 到此收口：接下来是 B2 `UiTextEdit`（offscreen 可编辑模式，替换原生 EDIT）。
+
+## 已完成：B2 第一步 — 文本模型与绘制（2026-11-14）
+
+新增 `src/ui_textedit.h/.c`：单行、offscreen、UTF-8 的文本字段。
+
+- 状态：`char text[4096]`（UTF-8）+ `len`、`caret`、`anchor`（选择锚点）、`scroll_x`。
+  **所有 caret 偏移都是字节偏移且永远落在码点边界上**，移动/删除按码点走，
+  CJK 不会被切成半个字节。
+- 编辑：`SetText`、`Insert`（替换选区）、`Backspace` / `Delete`（有选区删选区，否则删相邻码点）。
+- 移动：`Move(dir, word, extend)`、`Home` / `End`（`extend` 保留锚点，普通方向键先折叠选区）。
+- 鼠标：`IndexAtX` 用 `uiMeasureText` 量前缀宽度并取最近边界，`Click` / `Drag` 直接映射；
+  滚动只在绘制时按 caret 位置调整（caret 跑出框才滚，左侧不留空）。
+- 绘制：选区（field 与 accent 混合的浅色）→ 文本（或 placeholder）→ caret 竖线，
+  统一 clip 在 box 内；不依赖原生 caret/HWND。
+
+验证（`--ui-shot`，新增 12 条）：`textedit-caret-end`、`textedit-backspace-codepoint`
+（删一个中文字符是 3 字节）、`textedit-backspace-caret`、`textedit-move-codepoint`
+（左右按码点）、`textedit-insert`、`textedit-select-all`、`textedit-replace-selection`、
+`textedit-click-left/right`、`textedit-scrolls-to-caret`、`textedit-paint-commands`、
+`textedit-init-empty`。全量 `checks=178 fails=0`，chrome 帧 PNG 与 `--ui-cmdlist` 未受影响。
+
+### B2 后续切片（计划）
+
+- **B2.2 地址栏**：`UiToolbar` 的地址文本改由 `UiTextEdit` 绘制（`native_address = 0` 路径先把
+  文本/选区/光标画对），键与鼠标先由 chrome 转发；原生 EDIT 用 `AGB_SHELL_NATIVE_EDIT=1`
+  保留为回退开关，等 B2.3 之后再删。
+- **B2.3 输入**：IME 合成串（`WM_IME_COMPOSITION`）画在字段内、候选窗定位用 caret 屏幕坐标；
+  剪贴板 Ctrl+A/C/V/X、双击选词、拖选滚动。
+- **B2.4 查找框**：同一组件替换 `g_findEdit`，删掉最后一处 `WM_CTLCOLOREDIT` 依赖。
+
+验收标准：地址栏/查找框的文字、光标、选择、滚动、合成串全部由 UI 层绘制；Tab 环、Home/End、
+剪贴板、拖选可用；`--ui-shot` 与 probe 都能断言；无原生 EDIT 时头less 仍能跑通现有脚本。
 
 ## 恢复指引
 - surface 模型（菜单/标签搜索/对话框）的设计和待确认的行为变化见
