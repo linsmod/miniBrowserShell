@@ -28,7 +28,7 @@
 |---|---|---|
 | B0.1 | 绘制接口去 GDI+：`UiPainter` 不透明、`UiFont` 不透明、三处 overlay 绘制入口收 `UiPainter*`、clip API | 完成（2026-11-14） |
 | B0.2 | 显示列表：`UiPainter` 变成命令缓冲，GDI+ 执行器独立成 `ui_paint_gdiplus.c` | 完成（2026-11-14） |
-| B0.3 | record 后端：命令序列可断言，几何测试迁过去 | 未开始 |
+| B0.3 | record 后端：命令序列可断言，几何测试迁过去 | 完成（2026-11-14，文本 dump + `--ui-cmdlist`） |
 | B1 | 组件拆分（tabstrip / toolbar / findbar / statusbar / windowctrl） | 未开始 |
 | B2 | `UiTextEdit`：offscreen 可编辑模式，替换原生 EDIT | 未开始 |
 | B3 | 输入路由收归 UI 层（surface hit-test），Win32 后端压平事件 | 未开始 |
@@ -105,6 +105,22 @@
 - `tools/favicon-check.ps1` PASS（走 `uiPaintImage` 命令 → GDI+ 执行）；`tab-close-slide` PASS；
   `tabsearch-check` PASS（layered graphics 路径）；`inspect-check` PASS。
 - 像素结果与 B0.1 一致：原有 134 条 UI 检查全部仍然通过。
+
+## 已完成：B0.3（2026-11-14）
+
+`ui_paint_cmd.h` 增加 `UiPaintDump`：把命令表写成一行一条的稳定文本
+（`rect 0,0,1000,600 FF3C3C3C`、`text … font=ui "…"`、`clip …`、`icon back …`）。
+字体输出的是 `ui` / `small` / `address`，不输出指针或字体族名，所以同一台机器上两次构建可直接 diff。
+
+用途不是“再写一个后端”，而是给 B1 组件拆分一个严格判据：**代码可以搬文件，命令序列不能变**。
+
+命令行：`minishell.exe --ui-shot out.png --ui-cmdlist dump.txt [--ui-size WxH]`，
+dump 与同一帧的 DIB 一一对应（示例菜单不在里面，它是单独画的）。
+
+`--ui-shot` 新增 4 条断言：`cmdlist-nonempty` / `cmdlist-has-text` /
+`cmdlist-deterministic`（同一帧画两遍，文本必须完全一致）/ `cmdlist-written`。
+
+验证：`--ui-shot --ui-cmdlist` → `checks=115 fails=0`，dump 51 条命令。
 
 ## 恢复指引
 

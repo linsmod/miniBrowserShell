@@ -90,4 +90,26 @@ UiPaintCmd* uiPaintPush(UiPainter* p, int op);
  * (NULL for empty text or allocation failure). */
 const wchar_t* uiPaintCopyText(UiPainter* p, const wchar_t* text);
 
+/* -------------------------------------------------------------------------
+ * Text dump: a second "backend" that draws nothing.
+ *
+ * One canonical line per command, no pointers (fonts are named ui/small/
+ * address), so two builds can be diffed: a refactor that is supposed to keep
+ * the drawing identical must keep the dump identical. Use it as the golden for
+ * component splits and as a debugging tool when a pixel check says "something
+ * moved".
+ * ---------------------------------------------------------------------- */
+
+typedef struct {
+    char* text;
+    int   len;
+    int   cap;
+    int   failed;
+} UiPaintDump;
+
+void        uiPaintDumpBegin(UiPaintDump* d);
+void        uiPaintDumpFree(UiPaintDump* d);
+/* Append the whole list; returns d->text ("" when the list is empty/NULL). */
+const char* uiPaintDumpWrite(const UiPainter* p, UiPaintDump* d);
+
 #endif /* AGAVE_UI_PAINT_CMD_H */

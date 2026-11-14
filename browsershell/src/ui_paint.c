@@ -10,6 +10,7 @@
 #include "ui_paint_cmd.h"
 
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 #include <wchar.h>
 
@@ -360,4 +361,228 @@ void uiPaintImage(UiPainter* p, const UiImage* image, UiRect r)
         cmd->rect = r;
         cmd->image = image;
     }
+}
+
+/* ------------------------------------------------------------------------- */
+/* text dump                                                                 */
+/* ------------------------------------------------------------------------- */
+
+static const char* const kIconNames[] = {
+    "none", "back", "forward", "reload", "stop", "menu", "plus", "close",
+    "search", "chevron-up", "chevron-down", "globe", "lock", "arrow-right",
+    "download", "minus", "maximize", "restore"
+};
+
+static const char* iconName(int icon)
+{
+    int count = (int)(sizeof(kIconNames) / sizeof(kIconNames[0]));
+
+    return (icon >= 0 && icon < count) ? kIconNames[icon] : "?";
+}
+
+static const char* fontName(const UiPainter* p, const UiFont* font)
+{
+    if (!p || !p->theme || !font)
+        return "-";
+
+    if (font == p->theme->font_ui)
+        return "ui";
+    if (font == p->theme->font_small)
+        return "small";
+    if (font == p->theme->font_address)
+        return "address";
+
+    return "?";
+}
+
+static void dumpReserve(UiPaintDump* d, int extra)
+{
+    char* grown;
+    int need;
+    int cap;
+
+    if (!d || d->failed)
+        return;
+
+    need = d->len + extra + 1;
+
+    if (need <= d->cap)
+        return;
+
+    cap = d->cap ? d->cap : 4096;
+
+    while (cap < need) {
+        if (cap > 1 << 22) {
+            d->failed = 1;
+            return;
+        }
+
+        cap *= 2;
+    }
+
+    grown = (char*)realloc(d->text, (size_t)cap);
+
+    if (!grown) {
+        d->failed = 1;
+        return;
+    }
+
+    d->text = grown;
+    d->cap = cap;
+}
+
+static void dumpPuts(UiPaintDump* d, const char* s, int len)
+{
+    if (!d || d->failed || !s || len <= 0)
+        return;
+
+    dumpReserve(d, len);
+
+    if (d->failed)
+        return;
+
+    memcpy(d->text + d->len, s, (size_t)len);
+    d->len += len;
+    d->text[d->len] = 0;
+}
+
+static void dumpTextUtf8(UiPaintDump* d, const wchar_t* text)
+{
+    char utf8[512];
+    int len;
+
+    if (!text)
+        return;
+
+    len = WideCharToMultiByte(CP_UTF8, 0, text, -1, utf8, (int)sizeof(utf8),
+                              NULL, NULL);
+
+    if (len > 0)
+        dumpPuts(d, utf8, len - 1);   /* drop the trailing NUL */
+}
+
+void uiPaintDumpBegin(UiPaintDump* d)
+{
+    if (!d)
+        return;
+
+    memset(d, 0, sizeof(*d));
+}
+
+void uiPaintDumpFree(UiPaintDump* d)
+{
+    if (!d)
+        return;
+
+    free(d->text);
+    memset(d, 0, sizeof(*d));
+}
+
+const char* uiPaintDumpWrite(const UiPainter* p, UiPaintDump* d)
+{
+    static const char* const kAlign[] = { "left", "center", "right" };
+    static char empty[1];
+    int i;
+
+    if (!d)
+        return empty;
+
+    if (!p)
+        return d->text ? d->text : empty;
+
+    for (i = 0; i < p->count; ++i) {
+        const UiPaintCmd* cmd = &p->cmds[i];
+        char line[512];
+        const char* align = (cmd->align >= 0 && cmd->align <= 2)
+                          ? kAlign[cmd->align] : "?";
+        int n = 0;
+
+        switch ((UiPaintOp)cmd->op) {
+        case UI_OP_RECT:
+            n = snprintf(line, sizeof(line), "rect %d,%d,%d,%d %08X\n",
+                         cmd->rect.x, cmd->rect.y, cmd->rect.w, cmd->rect.h, cmd->argb);
+            break;
+        case UI_OP_ROUND_RECT:
+            n = snprintf(line, sizeof(line), "round %d,%d,%d,%d r=%d %08X\n",
+                         cmd->rect.x, cmd->rect.y, cmd->rect.w, cmd->rect.h,
+                         cmd->radius, cmd->argb);
+            break;
+        case UI_OP_STROKE_ROUND_RECT:
+            n = snprintf(line, sizeof(line), "stroke-round %d,%d,%d,%d r=%d w=%.2f %08X\n",
+                         cmd->rect.x, cmd->rect.y, cmd->rect.w, cmd->rect.h,
+                         cmd->radius, cmd->stroke, cmd->argb);
+            break;
+        case UI_OP_CIRCLE:
+            n = snprintf(line, sizeof(line), "circle %d,%d,%d,%d %08X\n",
+                         cmd->rect.x, cmd->rect.y, cmd->rect.w, cmd->rect.h, cmd->argb);
+            break;
+        case UI_OP_STROKE_CIRCLE:
+            n = snprintf(line, sizeof(line), "stroke-circle %d,%d,%d,%d w=%.2f %08X\n",
+                         cmd->rect.x, cmd->rect.y, cmd->rect.w, cmd->rect.h,
+                         cmd->stroke, cmd->argb);
+            break;
+        case UI_OP_TAB_SHAPE:
+            n = snprintf(line, sizeof(line), "tab %d,%d,%d,%d t=%d b=%d %08X\n",
+                         cmd->rect.x, cmd->rect.y, cmd->rect.w, cmd->rect.h,
+                         cmd->top_radius, cmd->bottom_radius, cmd->argb);
+            break;
+        case UI_OP_PIE:
+            n = snprintf(line, sizeof(line), "pie %d,%d,%d,%d start=%.1f sweep=%.1f %08X\n",
+                         cmd->rect.x, cmd->rect.y, cmd->rect.w, cmd->rect.h,
+                         cmd->start_angle, cmd->sweep, cmd->argb);
+            break;
+        case UI_OP_LINE:
+            n = snprintf(line, sizeof(line), "line %d,%d -> %d,%d w=%.2f %08X\n",
+                         cmd->rect.x, cmd->rect.y, cmd->x2, cmd->y2,
+                         cmd->stroke, cmd->argb);
+            break;
+        case UI_OP_SHADOW:
+            n = snprintf(line, sizeof(line), "shadow %d,%d,%d,%d r=%d spread=%d %08X\n",
+                         cmd->rect.x, cmd->rect.y, cmd->rect.w, cmd->rect.h,
+                         cmd->radius, (int)cmd->stroke, cmd->argb);
+            break;
+        case UI_OP_TEXT:
+            n = snprintf(line, sizeof(line), "text %d,%d,%d,%d %s font=%s %08X \"",
+                         cmd->rect.x, cmd->rect.y, cmd->rect.w, cmd->rect.h,
+                         align, fontName(p, cmd->font), cmd->argb);
+            break;
+        case UI_OP_ICON:
+            n = snprintf(line, sizeof(line), "icon %s %d,%d,%d,%d w=%.2f %08X\n",
+                         iconName(cmd->icon), cmd->rect.x, cmd->rect.y,
+                         cmd->rect.w, cmd->rect.h, cmd->stroke, cmd->argb);
+            break;
+        case UI_OP_IMAGE:
+            n = snprintf(line, sizeof(line), "image %d,%d,%d,%d\n",
+                         cmd->rect.x, cmd->rect.y, cmd->rect.w, cmd->rect.h);
+            break;
+        case UI_OP_CLIP_RECT:
+            n = snprintf(line, sizeof(line), "clip %d,%d,%d,%d\n",
+                         cmd->rect.x, cmd->rect.y, cmd->rect.w, cmd->rect.h);
+            break;
+        case UI_OP_CLIP_RESET:
+            n = snprintf(line, sizeof(line), "clip-reset\n");
+            break;
+        default:
+            n = snprintf(line, sizeof(line), "?\n");
+            break;
+        }
+
+        if (n < 0)
+            break;
+
+        if (n >= (int)sizeof(line))
+            n = (int)sizeof(line) - 1;
+
+        dumpPuts(d, line, n);
+
+        if ((UiPaintOp)cmd->op == UI_OP_TEXT) {
+            dumpTextUtf8(d, cmd->text);
+            dumpPuts(d, "\"\n", 2);
+        }
+    }
+
+    if (d->failed)
+        return "";
+
+    return d->text ? d->text : empty;
 }

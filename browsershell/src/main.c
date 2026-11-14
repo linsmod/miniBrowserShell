@@ -7750,6 +7750,7 @@ static int  g_uiShotMenu;          /* --ui-menu: paint the sample app menu */
 static int  g_uiShotFocus;         /* --ui-focus: address pill owns focus */
 static int  g_uiShotSlide;         /* --ui-close-slide: close-slide geometry checks */
 static char g_uiShotFaviconPath[MAX_PATH_CHARS];  /* --ui-favicon: tab icon fixture */
+static char g_uiShotCmdListPath[MAX_PATH_CHARS];  /* --ui-cmdlist: dump the frame's commands */
 
 static void probePrint(const char* tag, const char* text)
 {
@@ -9684,6 +9685,58 @@ static int uiShotMain(void)
 
     GdiFlush();
 
+    /* The same chrome frame as a command dump. This is the golden a component
+     * split has to keep identical: painting may move between files, the list
+     * must not change (docs/task-ui-compositor.md, B0.3). The sample menu is
+     * painted into the DIB separately and is not part of this list. */
+    {
+        UiPainter* list = uiPaintBegin(&chrome.theme, width, height);
+        UiPaintDump dump;
+        const char* text;
+
+        uiChromePaint(&chrome, list);
+
+        uiPaintDumpBegin(&dump);
+        text = uiPaintDumpWrite(list, &dump);
+
+        uiCheck("cmdlist-nonempty", uiPaintCommandCount(list) > 20);
+        uiCheck("cmdlist-has-text", text && strstr(text, "text ") != NULL);
+
+        /* Two paints of the same frame must produce the same list: a stable
+         * order is what makes the dump usable as a refactor golden. */
+        {
+            UiPainter* again = uiPaintBegin(&chrome.theme, width, height);
+            UiPaintDump second;
+
+            uiChromePaint(&chrome, again);
+            uiPaintDumpBegin(&second);
+            uiCheck("cmdlist-deterministic",
+                    text && text[0] &&
+                    strcmp(text, uiPaintDumpWrite(again, &second)) == 0);
+            uiPaintDumpFree(&second);
+            uiPaintFree(again);
+        }
+
+        if (g_uiShotCmdListPath[0]) {
+            FILE* file = fopen(g_uiShotCmdListPath, "wb");
+            int written = 0;
+
+            if (file) {
+                size_t len = strlen(text);
+
+                written = fwrite(text, 1, len, file) == len;
+                fclose(file);
+            }
+
+            uiCheck("cmdlist-written", written);
+            printf("ui-cmdlist file=%s commands=%d\n", g_uiShotCmdListPath,
+                   uiPaintCommandCount(list));
+        }
+
+        uiPaintDumpFree(&dump);
+        uiPaintFree(list);
+    }
+
     /* Enabled vs disabled glyphs: the enabled arrow must be painted with
      * theme->icon, the disabled one must not (it uses text_faint). This is the
      * "can I go back?" cue the light theme used to lose. */
@@ -11187,6 +11240,8 @@ static void parseShellArgv(void)
             }
         } else if (!strcmp(argv[i], "--ui-menu")) {
             g_uiShotMenu = 1;
+        } else if (!strcmp(argv[i], "--ui-cmdlist") && i + 1 < argc) {
+            strncpy(g_uiShotCmdListPath, argv[++i], sizeof(g_uiShotCmdListPath) - 1);
         } else if (!strcmp(argv[i], "--ui-favicon") && i + 1 < argc) {
             strncpy(g_uiShotFaviconPath, argv[++i], sizeof(g_uiShotFaviconPath) - 1);
             g_uiShotFaviconPath[sizeof(g_uiShotFaviconPath) - 1] = 0;
