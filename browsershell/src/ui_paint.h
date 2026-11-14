@@ -58,6 +58,9 @@ typedef enum {
  * a settled animation paints exactly the untinted colour. */
 unsigned uiColorScaleAlpha(unsigned argb, float factor);
 
+/* Linear mix a->b by t in 0..1 (per channel, alpha included). */
+unsigned uiColorMix(unsigned a, unsigned b, float t);
+
 /* Clip: every draw after this call is limited to `r` (painter device pixels),
  * until uiPainterClipReset() (or the next uiPainterClipRect()). One level is
  * enough for the current browser chrome; nesting arrives with the display

@@ -34,6 +34,29 @@ unsigned uiColorScaleAlpha(unsigned argb, float factor)
     return (argb & 0x00FFFFFFu) | (scaled << 24);
 }
 
+unsigned uiColorMix(unsigned a, unsigned b, float t)
+{
+    unsigned out = 0;
+    int shift;
+
+    if (t <= 0.0f)
+        return a;
+    if (t >= 1.0f)
+        return b;
+
+    for (shift = 0; shift <= 24; shift += 8) {
+        unsigned ca = (a >> shift) & 0xFFu;
+        unsigned cb = (b >> shift) & 0xFFu;
+        unsigned c = (unsigned)((float)ca + ((float)cb - (float)ca) * t + 0.5f);
+
+        if (c > 255u)
+            c = 255u;
+        out |= c << shift;
+    }
+
+    return out;
+}
+
 #define UI_CMD_INITIAL_CAPACITY 256
 
 UiPainter* uiPaintBegin(const UiTheme* theme, int width, int height)

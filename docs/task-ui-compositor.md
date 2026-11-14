@@ -34,7 +34,7 @@
 | B3 | 输入路由收归 UI 层（surface hit-test），Win32 后端压平事件 | 未开始 |
 | B4 | surface + FocusManager + ring（纯逻辑，headless 可测） | 进行中（S1–S3 完成，S4a 菜单登记；S4b 去模态待专项，2026-11-14） |
 | B5 | 加速器表 + 键事件管线 | 未开始 |
-| B6 | 动效：`UiAnim` + 单时钟，接到 ring/surface | 进行中（原语 + 按钮 hover 淡入，2026-11-14） |
+| B6 | 动效：`UiAnim` + 单时钟，接到 ring/surface | 进行中（原语 + 按钮/tab pill hover 淡入，2026-11-14） |
 | B7 | 合成器最小闭环（页面纹理 + chrome 列表 + 一个 overlay 层） | 未开始 |
 | B8 | 第二后端（SDL/GL）只是换执行器 | 未开始 |
 
@@ -369,6 +369,22 @@ headless 测试只覆盖菜单的几何与模型（`--ui-shot --ui-menu`），**
 - `tools/tab-close-slide-check.ps1` PASS（真实窗口 + 定时器路径的冒烟）。
 
 已知限制：标签条上的 tab hover/pill 还是瞬变（它不走 `UiButton`），下一步再动画化。
+
+## 已完成：B6 第三步 — tab pill hover 淡入（2026-11-14）
+
+- `UiTabStrip` 增加 `fade_tab[128]` / `fade_close[128]` / `fade_new` / `fade_search`。
+- `uiTabStripTick(strip, now)` 推进这些 fade（首次使用时补 150ms 时长，因为
+  chrome 是 memset 出来的零值）；`uiTabStripSettle` 给离屏路径。
+- 绘制：pill 用 `uiColorScaleAlpha(tab_hover, fade)`；关闭 chip 的圆和图标颜色分别用
+  scaleAlpha / `uiColorMix(text_muted, text, fade)`；`+`/`v` 两个按钮同理。
+- `uiChromeTick` 里一并 tick：有条目在动就把整条 tab strip 标进 dirty 并集。
+- 新增 `uiColorMix`（逐通道线性混合）。
+
+验证：`--ui-shot` `checks=141 fails=0`（新增 `tab-hover-fade-mid` /
+`tab-hover-fade-settles`）；PNG 与基线逐字节相同；`tab-close-slide-check` PASS。
+
+残留：tab 标题颜色仍是二值切换（fade>0 就变亮），没有逐帧插值；hover 关闭 chip 时
+标题和图标的变化节奏略不一致，后续可以一起插值。
 
 ## 恢复指引
 

@@ -701,6 +701,11 @@ int uiChromeTick(UiChrome* chrome, unsigned now_ms)
     active |= tickButton(chrome, &chrome->findbar.next, now_ms);
     active |= tickButton(chrome, &chrome->findbar.close, now_ms);
 
+    if (uiTabStripTick(&chrome->tabstrip, now_ms)) {
+        chromeMarkDirty(chrome, chrome->tabstrip.rect);
+        active = 1;
+    }
+
     chrome->animating = active;
 
     return active;
@@ -722,6 +727,8 @@ void uiChromeSettle(UiChrome* chrome)
     uiButtonSnapHover(&chrome->findbar.prev);
     uiButtonSnapHover(&chrome->findbar.next);
     uiButtonSnapHover(&chrome->findbar.close);
+
+    uiTabStripSettle(&chrome->tabstrip);
 
     chrome->animating = 0;
 }

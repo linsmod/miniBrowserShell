@@ -43,6 +43,13 @@ typedef struct {
     int    slide_closed_w;          /* width of the closed tab (inherited by fill) */
     int    slide_closed_right;      /* right edge of the closed tab (grow target) */
     int    slide_w[UI_MAX_TABS];    /* tab width per model index before the close */
+
+    /* Hover fades: per-tab pill and close chip, plus the two strip buttons.
+     * Zero-initialised is a valid idle state; the tick sets the duration. */
+    UiAnimValue fade_tab[UI_MAX_TABS];
+    UiAnimValue fade_close[UI_MAX_TABS];
+    UiAnimValue fade_new;
+    UiAnimValue fade_search;
 } UiTabStrip;
 
 typedef struct {
@@ -77,6 +84,11 @@ UiPart  uiTabStripHit(UiTabStrip* strip, int x, int y, int* model_index);
 void    uiTabStripMouse(UiTabStrip* strip, const UiChromeModel* model,
                         const UiMouseEvent* event, UiTabAction* action);
 void    uiTabStripLeave(UiTabStrip* strip);
+
+/* Advance the hover fades; 1 while any still needs frames. */
+int     uiTabStripTick(UiTabStrip* strip, unsigned now_ms);
+/* Jump every fade to its target (animation disabled / offscreen shots). */
+void    uiTabStripSettle(UiTabStrip* strip);
 
 /* Freeze the strip's widths for the close slide: call right before the tab at
  * `closed` is removed from the model (the model still has it). `fill` is the

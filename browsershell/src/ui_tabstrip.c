@@ -82,7 +82,7 @@ static void fillTabPill(UiPainter* painter, const UiTheme* theme, UiRect rect,
     uiFillRoundRect(painter, pill, radius, color);
 }
 static void paintTabClose(UiPainter* painter, const UiTheme* theme,
-                          UiRect hit, int hovered, int pressed)
+                          UiRect hit, float fade, int pressed)
 {
     /* 20 px chip with the full 16 px glyph box inside it. The old code used a
      * 16 px chip *and* inset the icon by another 4 px on each side, so the
@@ -92,7 +92,8 @@ static void paintTabClose(UiPainter* painter, const UiTheme* theme,
     int glyph = uiThemeScale(theme, 16);
     int cx = hit.x + hit.w / 2;
     int cy = hit.y + hit.h / 2;
-    unsigned color = (hovered || pressed) ? theme->text : theme->text_muted;
+    unsigned color = pressed ? theme->text
+                             : uiColorMix(theme->text_muted, theme->text, fade);
     UiRect icon;
 
     if (glyph > hit.w)
@@ -100,15 +101,17 @@ static void paintTabClose(UiPainter* painter, const UiTheme* theme,
 
     icon = uiRectMake(cx - glyph / 2, cy - glyph / 2, glyph, glyph);
 
-    if (hovered || pressed) {
+    if (pressed) {
         /* Chrome's tab close is a neutral chip; only the title-bar X turns
          * red. */
+        uiFillCircle(painter, cx, cy, chip, theme->tab_close_pressed);
+    } else if (fade > 0.0f) {
         uiFillCircle(painter, cx, cy, chip,
-                     pressed ? theme->tab_close_pressed : theme->tab_close_hover);
+                     uiColorScaleAlpha(theme->tab_close_hover, fade));
     }
 
     uiIcon(painter, UI_ICON_CLOSE, icon, color,
-           ((hovered || pressed) ? 1.5f : 1.4f) * theme->scale);
+           ((fade > 0.0f || pressed) ? 1.5f : 1.4f) * theme->scale);
 }
 void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
                       const UiChromeModel* model, UiRect area)
@@ -511,7 +514,7 @@ UiPart uiTabStripHit(UiTabStrip* strip, int x, int y, int* model_index)
 
 static void paintTab(UiPainter* painter, const UiTheme* theme,
                      const UiChromeModel* model, UiTabStrip* strip,
-                     int index, int active, int hovered, int close_hovered,
+                     int index, int active, float fade, float close_fade,
                      int pressed, int close_pressed)
 {
     UiRect rect = strip->tab[index];
@@ -537,8 +540,9 @@ static void paintTab(UiPainter* painter, const UiTheme* theme,
         fillTabShape(painter, theme, rect, theme->surface);
     else if (pressed)
         fillTabPill(painter, theme, rect, theme->tab_radius, theme->tab_pressed);
-    else if (hovered)
-        fillTabPill(painter, theme, rect, theme->tab_radius, theme->tab_hover);
+    else if (fade > 0.0f)
+        fillTabPill(painter, theme, rect, theme->tab_radius,
+                    uiColorScaleAlpha(theme->tab_hover, fade));
 
     /* Shrinking order: title, then padding. The icon never shrinks - it is
      * already its minimum size (16 px), and a background tab's 16 px minimum
@@ -608,13 +612,13 @@ static void paintTab(UiPainter* painter, const UiTheme* theme,
     if (title.w >= title_min) {
         const char* label = model->tabs[index].title[0] ? model->tabs[index].title : "New tab";
         unsigned color = active ? theme->text
-                                : (hovered ? theme->text : theme->text_muted);
+                                : (fade > 0.0f ? theme->text : theme->text_muted);
 
         uiText(painter, label, title, theme->font_ui, color, UI_ALIGN_LEFT);
     }
 
     if (show_close)
-        paintTabClose(painter, theme, strip->close[index], close_hovered,
+        paintTabClose(painter, theme, strip->close[index], close_fade,
                       close_pressed);
 }
 
@@ -728,13 +732,13 @@ void uiTabStripPaint(UiTabStrip* strip, const UiTheme* theme,
             continue;
 
         paintTab(painter, theme, model, strip, index, 0,
-                 strip->hover_tab == index, strip->hover_close == index,
+                 strip->fade_tab[index].value, strip->fade_close[index].value,
                  strip->pressed_tab == index, strip->pressed_close == index);
     }
 
     if (tabVisible(model, active) && strip->tab[active].w > 0) {
         paintTab(painter, theme, model, strip, active, 1,
-                 strip->hover_tab == active, strip->hover_close == active,
+                 strip->fade_tab[active].value, strip->fade_close[active].value,
                  strip->pressed_tab == active, strip->pressed_close == active);
     }
 
@@ -742,22 +746,30 @@ void uiTabStripPaint(UiTabStrip* strip, const UiTheme* theme,
     {
         int radius = uiThemeScale(theme, 12);
 
-        if (strip->hover_new_tab || strip->pressed_new_tab)
+        if (strip->pressed_new_tab)
             uiFillCircle(painter, strip->new_tab.x + strip->new_tab.w / 2,
                          strip->new_tab.y + strip->new_tab.h / 2,
-                         radius, strip->pressed_new_tab ? theme->button_pressed
-                                                        : theme->button_hover);
+                         radius, theme->button_pressed);
+        else if (strip->fade_new.value > 0.0f)
+            uiFillCircle(painter, strip->new_tab.x + strip->new_tab.w / 2,
+                         strip->new_tab.y + strip->new_tab.h / 2,
+                         radius, uiColorScaleAlpha(theme->button_hover,
+                                                   strip->fade_new.value));
 
         uiIcon(painter, UI_ICON_PLUS,
                uiRectInset(strip->new_tab, uiThemeScale(theme, 9),
                            uiThemeScale(theme, 9)),
                theme->icon, (1.7f * theme->scale));
 
-        if (strip->hover_search || strip->pressed_search)
+        if (strip->pressed_search)
             uiFillCircle(painter, strip->search.x + strip->search.w / 2,
                          strip->search.y + strip->search.h / 2,
-                         radius, strip->pressed_search ? theme->button_pressed
-                                                       : theme->button_hover);
+                         radius, theme->button_pressed);
+        else if (strip->fade_search.value > 0.0f)
+            uiFillCircle(painter, strip->search.x + strip->search.w / 2,
+                         strip->search.y + strip->search.h / 2,
+                         radius, uiColorScaleAlpha(theme->button_hover,
+                                                   strip->fade_search.value));
 
         uiIcon(painter, UI_ICON_CHEVRON_DOWN,
                uiRectInset(strip->search, uiThemeScale(theme, 9),
@@ -867,4 +879,64 @@ void uiTabStripLeave(UiTabStrip* strip)
     strip->pressed_close = -1;
     strip->pressed_new_tab = 0;
     strip->pressed_search = 0;
+}
+
+/* Hover fades. A strip built by calloc/memset has duration 0, which the anim
+ * math treats as "already done"; set the real length on first use. */
+#define TAB_FADE_MS 150
+
+static void fadeTick(UiAnimValue* a, int on, unsigned now_ms, int* active)
+{
+    float want = on ? 1.0f : 0.0f;
+
+    if (a->duration_ms == 0)
+        a->duration_ms = TAB_FADE_MS;
+    if (a->target != want)
+        uiAnimTarget(a, want, now_ms);
+
+    if (uiAnimTick(a, now_ms))
+        *active = 1;
+}
+
+static void fadeSnap(UiAnimValue* a, int on)
+{
+    a->value = on ? 1.0f : 0.0f;
+    a->from = a->value;
+    a->target = a->value;
+    a->active = 0;
+}
+
+int uiTabStripTick(UiTabStrip* strip, unsigned now_ms)
+{
+    int active = 0;
+    int i;
+
+    if (!strip)
+        return 0;
+
+    for (i = 0; i < UI_MAX_TABS; ++i) {
+        fadeTick(&strip->fade_tab[i], strip->hover_tab == i, now_ms, &active);
+        fadeTick(&strip->fade_close[i], strip->hover_close == i, now_ms, &active);
+    }
+
+    fadeTick(&strip->fade_new, strip->hover_new_tab, now_ms, &active);
+    fadeTick(&strip->fade_search, strip->hover_search, now_ms, &active);
+
+    return active;
+}
+
+void uiTabStripSettle(UiTabStrip* strip)
+{
+    int i;
+
+    if (!strip)
+        return;
+
+    for (i = 0; i < UI_MAX_TABS; ++i) {
+        fadeSnap(&strip->fade_tab[i], strip->hover_tab == i);
+        fadeSnap(&strip->fade_close[i], strip->hover_close == i);
+    }
+
+    fadeSnap(&strip->fade_new, strip->hover_new_tab);
+    fadeSnap(&strip->fade_search, strip->hover_search);
 }

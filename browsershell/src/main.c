@@ -10681,6 +10681,22 @@ static int uiShotMain(void)
                         uiChromeTick(&chrome, 4200) == 0 &&
                         chrome.toolbar.reload.hover_fade.value == 1.0f);
 
+                /* The tab pill uses the same clock (its fade lives in UiTabStrip). */
+                move.x = chrome.tabstrip.tab[0].x + chrome.tabstrip.tab[0].w / 2;
+                move.y = chrome.tabstrip.tab[0].y + chrome.tabstrip.tab[0].h / 2;
+                uiChromeMouse(&chrome, &move);
+
+                uiChromeTick(&chrome, 5000);
+                at_start = chrome.tabstrip.fade_tab[0].value;
+                uiChromeTick(&chrome, 5060);
+                at_mid = chrome.tabstrip.fade_tab[0].value;
+
+                uiCheck("tab-hover-fade-mid",
+                        at_start < at_mid && at_mid > 0.0f && at_mid < 1.0f);
+                uiCheck("tab-hover-fade-settles",
+                        uiChromeTick(&chrome, 5200) == 0 &&
+                        chrome.tabstrip.fade_tab[0].value == 1.0f);
+
                 move.x = chrome.tabstrip.rect.x + 2;
                 move.y = chrome.tabstrip.rect.y + 2;
                 uiChromeMouse(&chrome, &move);
