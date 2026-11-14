@@ -10960,6 +10960,47 @@ static int uiShotMain(void)
                             abs(chrome.tabstrip.close[n - 2].y - chip_y) <= 1);
                 }
 
+            /* A tab appearing grows in from zero width at its slot. */
+            {
+                int n = 4;
+                int added = 4;      /* the next model index */
+                int i;
+                int target_w;
+
+                shotFillModel(&chrome.model);
+                for (i = 0; i < UI_MAX_TABS; ++i)
+                    chrome.model.tabs[i].used = i < n;
+                chrome.model.active = 0;
+
+                chrome.animate = 0;
+                uiChromeEndCloseSlide(&chrome);
+                uiChromeEndCloseTab(&chrome);
+                uiChromeLayout(&chrome, width, height);
+                uiChromeSettle(&chrome);
+
+                chrome.model.tabs[added].used = 1;
+                chrome.model.active = added;
+                uiChromeStamp(&chrome, 12000);
+                uiChromeLayout(&chrome, width, height);
+
+                target_w = chrome.tabstrip.tab[added].w;
+                uiCheck("tab-open-anim-starts",
+                        chrome.tabstrip.anim_ready[added] &&
+                        chrome.tabstrip.anim[added].w < (float)target_w);
+
+                uiChromeTick(&chrome, 12060);
+                uiCheck("tab-open-anim-mid",
+                        chrome.tabstrip.anim[added].w > 0.0f &&
+                        chrome.tabstrip.anim[added].w < (float)target_w);
+                uiCheck("tab-open-anim-settles",
+                        uiChromeTick(&chrome, 12250) == 0 &&
+                        chrome.tabstrip.anim[added].w == (float)target_w);
+
+                shotFillModel(&chrome.model);
+                uiChromeLayout(&chrome, width, height);
+                uiChromeSettle(&chrome);
+            }
+
                 chrome.animate = 0;
                 uiChromeEndCloseSlide(&chrome);
                 uiChromeEndCloseTab(&chrome);

@@ -97,6 +97,7 @@ void uiChromeInit(UiChrome* chrome, UiThemeKind kind, unsigned dpi,
     chrome->tabstrip.pressed_tab = -1;
     chrome->tabstrip.pressed_close = -1;
     chrome->tabstrip.closing_index = -1;
+    chrome->tabstrip.seen_total = -1;
 
     if (callbacks)
         chrome->cb = *callbacks;

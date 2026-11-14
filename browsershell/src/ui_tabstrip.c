@@ -457,13 +457,16 @@ void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
 
         /* Only the close slide mutates the layout geometry. Excluding the
          * closing tab from the row is itself a state change, so its neighbours
-         * animate from where they were to the row without it; and the unfreeze
-         * after the pointer leaves animates back to the natural row. Switching
-         * the active tab and adding one still land instantly. */
+         * animate from where they were to the row without it; the unfreeze
+         * after the pointer leaves animates back; and a tab appearing grows in
+         * from zero width. Switching the active tab and resizing still land
+         * instantly. */
+        int opened = (strip->seen_total >= 0 && total > strip->seen_total);
         int animate = strip->slide != 0 || strip->closing_index >= 0 ||
-                      strip->animate_next;
+                      strip->animate_next || opened;
 
         strip->animate_next = 0;
+        strip->seen_total = total;
 
         strip->layout_w = area.w;
 
@@ -473,7 +476,16 @@ void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
                 continue;
             }
 
-            if (resize || !animate || !strip->anim_ready[i]) {
+            if (!strip->anim_ready[i] && animate && !resize) {
+                /* A tab appearing: grow it in from zero width at its slot. */
+                uiAnimRectInit(&strip->anim[i], (float)strip->tab[i].x,
+                               (float)strip->tab[i].y, 0.0f,
+                               (float)strip->tab[i].h);
+                uiAnimRectTarget(&strip->anim[i], (float)strip->tab[i].x,
+                                 (float)strip->tab[i].y, (float)strip->tab[i].w,
+                                 (float)strip->tab[i].h, now_ms);
+                strip->anim_ready[i] = 1;
+            } else if (resize || !animate || !strip->anim_ready[i]) {
                 uiAnimRectInit(&strip->anim[i], (float)strip->tab[i].x,
                                (float)strip->tab[i].y, (float)strip->tab[i].w,
                                (float)strip->tab[i].h);
