@@ -14,6 +14,26 @@
 #include <string.h>
 #include <wchar.h>
 
+unsigned uiColorScaleAlpha(unsigned argb, float factor)
+{
+    unsigned alpha;
+    unsigned scaled;
+
+    if (factor >= 1.0f)
+        return argb;
+
+    if (factor <= 0.0f)
+        return argb & 0x00FFFFFFu;
+
+    alpha = (argb >> 24) & 0xFFu;
+    scaled = (unsigned)((float)alpha * factor + 0.5f);
+
+    if (scaled > 255u)
+        scaled = 255u;
+
+    return (argb & 0x00FFFFFFu) | (scaled << 24);
+}
+
 #define UI_CMD_INITIAL_CAPACITY 256
 
 UiPainter* uiPaintBegin(const UiTheme* theme, int width, int height)

@@ -4494,6 +4494,9 @@ static void createTab(const char* url)
  * timers are handled with the other WM_TIMER cases below. */
 #define TEST_CLOSE_TAB_TIMER   3
 #define TEST_SLIDE_END_TIMER   4
+/* One frame clock for the chrome's hover fades; armed on mouse activity and
+ * killed by uiChromeTick() when nothing is left to animate. */
+#define CHROME_ANIM_TIMER      5
 #define NAV_GUARD_POLL_MS      250
 #define NAV_GUARD_DEFAULT_MS   4000
 #define NAV_GUARD_MAX_RESPAWNS 2
@@ -5743,6 +5746,15 @@ static void invalidateChromeDirty(HWND hwnd)
         InvalidateRect(g_cur->statusBar, NULL, FALSE);
 }
 
+/* One frame clock for the chrome's hover fades: arm it whenever the pointer may
+ * have changed a button's hover; uiChromeTick() kills it once everything has
+ * settled. */
+static void armChromeAnimation(HWND hwnd)
+{
+    if (hwnd && g_cur && g_cur->chrome.animate)
+        SetTimer(hwnd, CHROME_ANIM_TIMER, 16, NULL);
+}
+
 /* The find bar's keyboard ring (field / prev / next / close). It is separate
  * from the chrome ring so Tab cannot walk from one into the other; the native
  * EDIT is the field stop and the three buttons are painted, so the shell takes
@@ -6532,6 +6544,18 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
         return 0;
 
     case WM_TIMER:
+        if (wParam == CHROME_ANIM_TIMER) {
+            UiRect dirty;
+
+            if (!uiChromeTick(CHROME, (unsigned)GetTickCount64()))
+                KillTimer(hwnd, CHROME_ANIM_TIMER);
+
+            if (uiChromeTakeDirty(CHROME, &dirty))
+                invalidateChromeDirty(hwnd);
+
+            return 0;
+        }
+
         /* A cold tab switch is waiting for its warm-up frame (see
          * switchTabWarm): finish as soon as it lands, or give up after the
          * timeout so a hung page cannot swallow the click. */
@@ -6673,6 +6697,7 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
         event.x = (short)LOWORD(lParam);
         event.y = (short)HIWORD(lParam);
         uiChromeMouse(CHROME, &event);
+        armChromeAnimation(hwnd);
         invalidateChromeDirty(hwnd);
 
         memset(&track, 0, sizeof(track));
@@ -6703,6 +6728,7 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
         }
 
         uiChromeMouse(CHROME, &event);
+        armChromeAnimation(hwnd);
         invalidateChromeDirty(hwnd);
         /* Leaving the window clears the hover; the native field keeps its own
          * background, so it needs the repaint even when the dirty region does
@@ -6721,6 +6747,7 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
         event.x = point.x;
         event.y = point.y;
         uiChromeMouse(CHROME, &event);
+        armChromeAnimation(hwnd);
         invalidateChromeDirty(hwnd);
 
         memset(&track, 0, sizeof(track));
@@ -6751,6 +6778,7 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
         }
 
         uiChromeMouse(CHROME, &event);
+        armChromeAnimation(hwnd);
         invalidateChromeDirty(hwnd);
         return 0;
     }
@@ -6775,6 +6803,7 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
             event.x = point.x;
             event.y = point.y;
             uiChromeMouse(CHROME, &event);
+        armChromeAnimation(hwnd);
 
             SetCapture(hwnd);
             SetFocus(hwnd);
@@ -6805,6 +6834,7 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
         event.y = (short)HIWORD(lParam);
 
         if (uiChromeMouse(CHROME, &event)) {
+            armChromeAnimation(hwnd);
             invalidateChromeDirty(hwnd);
             SetCapture(hwnd);
             return 0;
@@ -6823,6 +6853,7 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
             ReleaseCapture();
 
         uiChromeMouse(CHROME, &event);
+        armChromeAnimation(hwnd);
         invalidateChromeDirty(hwnd);
         return 0;
     }
@@ -10624,6 +10655,39 @@ static int uiShotMain(void)
             uiCheck("field-close-restores-surface",
                     uiFocusActive(&chrome.focus) == UI_FOCUS_SURFACE_CHROME);
 
+            /* The animated path: with `animate` on, a hover fades over the
+             * chrome clock and then reports "no more frames". */
+            {
+                UiMouseEvent move;
+                float at_start;
+                float at_mid;
+
+                chrome.animate = 1;
+                uiChromeSettle(&chrome);
+
+                move.type = UI_MOUSE_MOVE;
+                move.x = chrome.toolbar.reload.rect.x + 2;
+                move.y = chrome.toolbar.reload.rect.y + 2;
+                uiChromeMouse(&chrome, &move);
+
+                uiChromeTick(&chrome, 4000);
+                at_start = chrome.toolbar.reload.hover_fade.value;
+                uiChromeTick(&chrome, 4060);
+                at_mid = chrome.toolbar.reload.hover_fade.value;
+
+                uiCheck("hover-fade-mid",
+                        at_start < at_mid && at_mid > 0.0f && at_mid < 1.0f);
+                uiCheck("hover-fade-settles",
+                        uiChromeTick(&chrome, 4200) == 0 &&
+                        chrome.toolbar.reload.hover_fade.value == 1.0f);
+
+                move.x = chrome.tabstrip.rect.x + 2;
+                move.y = chrome.tabstrip.rect.y + 2;
+                uiChromeMouse(&chrome, &move);
+                uiChromeSettle(&chrome);
+                chrome.animate = 0;
+            }
+
             /* The card is painted into its own window, not into the chrome. */
             {
                 BITMAPINFO cardInfo;
@@ -11850,6 +11914,8 @@ static void findBarMouse(HWND hwnd, ShellWindow* win, UiMouseEvent* event)
     if (uiChromeTakeDirty(&win->chrome, &dirty))
         InvalidateRect(hwnd, NULL, FALSE);
 
+    armChromeAnimation(hwnd);
+
     g_cur = previous;
 }
 
@@ -12438,6 +12504,9 @@ static ShellWindow* createShellWindow(const char* title)
 
         uiChromeInit(&win->chrome, shellThemeKind(),
                      shellOps()->dpi_for_window(NULL, NULL), 0, &callbacks);
+
+        /* The real window animates hover fades; offscreen paints settle. */
+        win->chrome.animate = 1;
     }
 
     /* AGB_SHELL_FIND=1 opens the find bar with the first layout: the bar is an

@@ -77,6 +77,12 @@ typedef struct UiChrome {
     UiRect dirty;
     int    dirty_pending;
 
+    /* Hover fades. `animate` is 0 for offscreen/headless paints, which then
+     * snap to the target (so a shot shows the settled state). */
+    int      animate;
+    int      animating;
+    unsigned anim_now;
+
     UiTabStrip tabstrip;
     UiToolbar toolbar;
     UiFindBar findbar;
@@ -107,6 +113,11 @@ int uiChromePopupOpen(UiChrome* chrome, int surface);
 int uiChromePopupClose(UiChrome* chrome, int surface);
 int uiChromePopupIsOpen(const UiChrome* chrome, int surface);
 int uiChromePopupTop(const UiChrome* chrome);
+
+/* Hover fades are time based: tick while animating, settle when not. The shell
+ * runs one 16 ms timer, feeds it the clock, and stops when the tick returns 0. */
+int  uiChromeTick(UiChrome* chrome, unsigned now_ms);
+void uiChromeSettle(UiChrome* chrome);
 
 /* Reference geometry for the shell (device px). The shell also fills
  * address_edit / find_edit so it can move its two native controls. */

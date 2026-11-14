@@ -54,6 +54,10 @@ typedef enum {
     (((unsigned)(a) << 24) | ((unsigned)(r) << 16) | ((unsigned)(g) << 8) | (unsigned)(b))
 #define UI_RGB(r, g, b) UI_ARGB(255, r, g, b)
 
+/* Scale the alpha channel (0..1). factor >= 1 returns the colour unchanged, so
+ * a settled animation paints exactly the untinted colour. */
+unsigned uiColorScaleAlpha(unsigned argb, float factor);
+
 /* Clip: every draw after this call is limited to `r` (painter device pixels),
  * until uiPainterClipReset() (or the next uiPainterClipRect()). One level is
  * enough for the current browser chrome; nesting arrives with the display

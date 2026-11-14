@@ -99,6 +99,7 @@ void uiButtonInit(UiButton* button, int id, UiIcon icon)
     button->icon = icon;
     button->enabled = 1;
     button->visible = 1;
+    uiAnimInit(&button->hover_fade, 0.0f);
 }
 
 void uiButtonReset(UiButton* button)
@@ -108,6 +109,33 @@ void uiButtonReset(UiButton* button)
 
     button->hover = 0;
     button->pressed = 0;
+    uiAnimInit(&button->hover_fade, 0.0f);
+}
+
+int uiButtonTick(UiButton* button, unsigned now_ms)
+{
+    float want;
+
+    if (!button)
+        return 0;
+
+    want = (button->hover && button->enabled) ? 1.0f : 0.0f;
+
+    if (button->hover_fade.target != want)
+        uiAnimTarget(&button->hover_fade, want, now_ms);
+
+    return uiAnimTick(&button->hover_fade, now_ms);
+}
+
+void uiButtonSnapHover(UiButton* button)
+{
+    if (!button)
+        return;
+
+    button->hover_fade.value = (button->hover && button->enabled) ? 1.0f : 0.0f;
+    button->hover_fade.from = button->hover_fade.value;
+    button->hover_fade.target = button->hover_fade.value;
+    button->hover_fade.active = 0;
 }
 
 void uiButtonPaint(UiButton* button, const UiTheme* theme, UiPainter* painter)
@@ -116,25 +144,30 @@ void uiButtonPaint(UiButton* button, const UiTheme* theme, UiPainter* painter)
     unsigned background = 0;
     unsigned color;
     int hovered;
+    float fade;
 
     if (!button || !button->visible || button->rect.w <= 0 || button->rect.h <= 0)
         return;
 
     hovered = button->hover && button->enabled;
+    fade = button->hover_fade.value;
 
     if (button->window_control) {
+        unsigned hover_bg = button->danger ? theme->window_close_hover
+                                          : theme->button_hover;
+
         /* Title-bar buttons run the full tab-strip height, like Chrome's. */
         if (button->danger && (button->pressed || hovered))
             background = theme->window_close_hover;
         else if (button->pressed && button->enabled)
             background = theme->button_pressed;
-        else if (hovered)
-            background = theme->button_hover;
+        else if (fade > 0.0f)
+            background = uiColorScaleAlpha(hover_bg, fade);
 
         if (background)
             uiFillRect(painter, button->rect, background);
 
-        if (button->danger && background == theme->window_close_hover)
+        if (button->danger && (button->pressed || hovered))
             color = 0xFFFFFFFFu;
         else if (!button->enabled)
             color = theme->text_faint;
@@ -160,8 +193,8 @@ void uiButtonPaint(UiButton* button, const UiTheme* theme, UiPainter* painter)
         background = theme->button_pressed;
     else if (button->toggled)
         background = theme->button_pressed;
-    else if (hovered)
-        background = theme->button_hover;
+    else if (fade > 0.0f)
+        background = uiColorScaleAlpha(theme->button_hover, fade);
 
     if (background) {
         int cx = button->rect.x + button->rect.w / 2;

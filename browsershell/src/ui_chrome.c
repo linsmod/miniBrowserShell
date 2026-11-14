@@ -383,6 +383,11 @@ void uiChromePaint(UiChrome* chrome, UiPainter* painter)
     if (!chrome || !painter)
         return;
 
+    /* Offscreen/headless paints show the settled state. The window sets
+     * `animate` and drives uiChromeTick from its own timer instead. */
+    if (!chrome->animate)
+        uiChromeSettle(chrome);
+
     theme = &chrome->theme;
 
     uiFillRect(painter, uiRectMake(0, 0, chrome->width, chrome->height), theme->window);
@@ -648,6 +653,77 @@ int uiChromeActivateFocus(UiChrome* chrome)
     case UI_PART_FIND_CLOSE: emitCommand(chrome, UI_CMD_FIND_CLOSE); return 1;
     default:                return 0;
     }
+}
+
+/* ------------------------------------------------------------------------- */
+/* hover animation                                                           */
+/* ------------------------------------------------------------------------- */
+
+static int tickButton(UiChrome* chrome, UiButton* button, unsigned now_ms)
+{
+    int was;
+
+    if (!button || !button->visible)
+        return 0;
+
+    was = uiAnimActive(&button->hover_fade);
+
+    if (uiButtonTick(button, now_ms)) {
+        chromeMarkDirty(chrome, button->rect);
+        return 1;
+    }
+
+    /* The frame that lands on the target still has to be painted. */
+    if (was)
+        chromeMarkDirty(chrome, button->rect);
+
+    return 0;
+}
+
+int uiChromeTick(UiChrome* chrome, unsigned now_ms)
+{
+    int active = 0;
+
+    if (!chrome)
+        return 0;
+
+    chrome->anim_now = now_ms;
+
+    active |= tickButton(chrome, &chrome->toolbar.back, now_ms);
+    active |= tickButton(chrome, &chrome->toolbar.forward, now_ms);
+    active |= tickButton(chrome, &chrome->toolbar.reload, now_ms);
+    active |= tickButton(chrome, &chrome->toolbar.go, now_ms);
+    active |= tickButton(chrome, &chrome->toolbar.menu, now_ms);
+    active |= tickButton(chrome, &chrome->win_min, now_ms);
+    active |= tickButton(chrome, &chrome->win_max, now_ms);
+    active |= tickButton(chrome, &chrome->win_close, now_ms);
+    active |= tickButton(chrome, &chrome->findbar.prev, now_ms);
+    active |= tickButton(chrome, &chrome->findbar.next, now_ms);
+    active |= tickButton(chrome, &chrome->findbar.close, now_ms);
+
+    chrome->animating = active;
+
+    return active;
+}
+
+void uiChromeSettle(UiChrome* chrome)
+{
+    if (!chrome)
+        return;
+
+    uiButtonSnapHover(&chrome->toolbar.back);
+    uiButtonSnapHover(&chrome->toolbar.forward);
+    uiButtonSnapHover(&chrome->toolbar.reload);
+    uiButtonSnapHover(&chrome->toolbar.go);
+    uiButtonSnapHover(&chrome->toolbar.menu);
+    uiButtonSnapHover(&chrome->win_min);
+    uiButtonSnapHover(&chrome->win_max);
+    uiButtonSnapHover(&chrome->win_close);
+    uiButtonSnapHover(&chrome->findbar.prev);
+    uiButtonSnapHover(&chrome->findbar.next);
+    uiButtonSnapHover(&chrome->findbar.close);
+
+    chrome->animating = 0;
 }
 
 int uiChromeTakeDirty(UiChrome* chrome, UiRect* dirty)

@@ -34,7 +34,7 @@
 | B3 | 输入路由收归 UI 层（surface hit-test），Win32 后端压平事件 | 未开始 |
 | B4 | surface + FocusManager + ring（纯逻辑，headless 可测） | 进行中（S1–S3 完成，S4a 菜单登记；S4b 去模态待专项，2026-11-14） |
 | B5 | 加速器表 + 键事件管线 | 未开始 |
-| B6 | 动效：`UiAnim` + 单时钟，接到 ring/surface | 进行中（原语完成，2026-11-14） |
+| B6 | 动效：`UiAnim` + 单时钟，接到 ring/surface | 进行中（原语 + 按钮 hover 淡入，2026-11-14） |
 | B7 | 合成器最小闭环（页面纹理 + chrome 列表 + 一个 overlay 层） | 未开始 |
 | B8 | 第二后端（SDL/GL）只是换执行器 | 未开始 |
 
@@ -346,6 +346,29 @@ headless 测试只覆盖菜单的几何与模型（`--ui-shot --ui-menu`），**
    这条不成立，撤回。
 2. **合适的第一个消费者是 hover 淡入**（按钮/标签 pill 的颜色插值，不动布局），
    或查找栏的滑入淡出（覆盖层，需要 UpdateLayeredWindow 逐帧）。
+
+## 已完成：B6 第二步 — hover 淡入（2026-11-14）
+
+链路的完整闭环，第一个真实消费者：
+
+- `UiButton` 带 `hover_fade`（`UiAnimValue`）；`uiButtonTick` 只在目标变化时重新起段，
+  `uiButtonSnapHover` 用于非动画路径。
+- `uiButtonPaint` 用 `uiColorScaleAlpha(button_hover, fade)` 画淡入；`fade >= 1` 时
+  返回原色，所以**静止帧与改动前逐字节一致**。
+- `uiChromeTick(now)` 推进所有按钮（工具栏 5 个、窗口控制 3 个、查找栏 3 个），
+  返回“还要不要下一帧”，并把变化的按钮标进既有 dirty 并集。
+- `uiChromePaint` 在 `chrome->animate == 0` 时先 `uiChromeSettle`（离屏/测试看到静止态）。
+- `main.c`：真实窗口 `chrome.animate = 1`；鼠标事件后 arm 一个 16ms 的
+  `CHROME_ANIM_TIMER`，`uiChromeTick` 返回 0 时自己 KillTimer。
+
+验证：
+
+- `--ui-shot` `checks=139 fails=0`，新增 `hover-fade-mid`（0 < 中间值 < 1）和
+  `hover-fade-settles`（150ms 后回到 1 且不再要帧）。
+- `--ui-shot` 的 PNG 与基线**逐字节相同**（离屏走 settle 路径）。
+- `tools/tab-close-slide-check.ps1` PASS（真实窗口 + 定时器路径的冒烟）。
+
+已知限制：标签条上的 tab hover/pill 还是瞬变（它不走 `UiButton`），下一步再动画化。
 
 ## 恢复指引
 

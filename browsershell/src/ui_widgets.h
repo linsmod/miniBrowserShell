@@ -11,6 +11,7 @@
 
 #include "ui_theme.h"
 #include "ui_favicon.h"
+#include "ui_anim.h"
 
 /* Chrome keeps all tabs in the strip (it scrolls); we keep all of them too and
  * reach the ones that no longer fit through the tab-search popup. */
@@ -95,6 +96,7 @@ typedef struct {
     int    pressed;
     int    window_control;  /* full-height title-bar button, no rounding */
     int    danger;          /* close: red hover */
+    UiAnimValue hover_fade; /* 0..1, so the tint fades instead of popping */
 } UiButton;
 
 void uiButtonInit(UiButton* button, int id, UiIcon icon);
@@ -103,6 +105,11 @@ int  uiButtonHit(const UiButton* button, int x, int y);
 /* 1 = the event belonged to the button; *fire = 1 on a completed click. */
 int  uiButtonMouse(UiButton* button, const UiMouseEvent* event, int* fire);
 void uiButtonReset(UiButton* button);
+
+/* Advance the hover fade; 1 while it still needs frames. */
+int  uiButtonTick(UiButton* button, unsigned now_ms);
+/* Jump the fade to its target (animation disabled / offscreen shots). */
+void uiButtonSnapHover(UiButton* button);
 
 /* The letter chip used for favicons (url determines the colour, title the
  * letter) - the tab-search popup lists tabs that are not in the strip. */
