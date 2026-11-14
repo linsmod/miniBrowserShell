@@ -430,104 +430,23 @@ static void paintToolbar(UiChrome* chrome, UiPainter* painter)
     uiToolbarPaint(&ctx, painter);
 }
 
-/* Chrome's find bar: a white rounded card holding a grey query pill, the match
- * counter, a hairline, and the three icon buttons. It is painted into the
- * shell's overlay child window (see uiChromePaintFindOverlay), not into the
- * chrome, so the (dx, dy) offset maps its shell-client rects onto that window's
- * origin. */
-static void paintFindBar(UiChrome* chrome, UiPainter* painter, int dx, int dy)
-{
-    UiTheme* theme = &chrome->theme;
-    UiFindBar* bar = &chrome->findbar;
-    UiButton prev = bar->prev;
-    UiButton next = bar->next;
-    UiButton close = bar->close;
-    int state = uiChromeFieldState(chrome, 2);
-    int focused = state == 2;
-    int hovered = state == 1;
-    int radius;
-    int field_radius;
-    UiRect card;
-    UiRect field;
-    UiRect count;
-    char label[32];
-
-    if (!chrome->model.find_visible || bar->rect.w <= 0 || bar->rect.h <= 0)
-        return;
-
-    card = uiRectMake(bar->rect.x + dx, bar->rect.y + dy, bar->rect.w, bar->rect.h);
-    field = uiRectMake(bar->field.x + dx, bar->field.y + dy, bar->field.w, bar->field.h);
-    count = uiRectMake(bar->count.x + dx, bar->count.y + dy, bar->count.w, bar->count.h);
-    radius = scale(theme, 8);
-    field_radius = scale(theme, 4);
-
-    /* The card follows the active tab's surface, like the status bubble. */
-    uiFillRoundRect(painter, card, radius, theme->surface);
-    uiStrokeRoundRect(painter, card, radius, theme->border, 1.0f);
-
-    uiFillRoundRect(painter, field, field_radius,
-                    focused ? theme->field_focus
-                            : (hovered ? theme->field_hover : theme->field));
-
-    /* Same stroke logic as the address pill: a hairline when idle, the stronger
-     * border on hover, the focus ring when the native EDIT owns the keyboard.
-     * Without it a focused field turned white on a white card and read as a
-     * hole rather than an input. */
-    if (focused)
-        uiStrokeRoundRect(painter, field, field_radius, theme->focus_ring,
-                          (float)scale(theme, 2));
-    else
-        uiStrokeRoundRect(painter, field, field_radius,
-                          hovered ? theme->border_strong : theme->border, 1.0f);
-
-    if (chrome->offscreen || !chrome->find_hwnd) {
-        const char* text = chrome->model.find_text[0] ? chrome->model.find_text
-                                                     : "Find in page";
-        UiRect text_rect = uiRectMake(field.x + scale(theme, 8), field.y,
-                                      field.w - scale(theme, 16), field.h);
-
-        uiText(painter, text, text_rect, theme->font_ui,
-               chrome->model.find_text[0] ? theme->text : theme->text_faint,
-               UI_ALIGN_LEFT);
-    }
-
-    /* "3/12", or "0/0" while nothing matches - the same shape Chrome shows. */
-    if (chrome->model.find_total > 0) {
-        int index = chrome->model.find_index;
-
-        if (index < 1)
-            index = 1;
-        if (index > chrome->model.find_total)
-            index = chrome->model.find_total;
-
-        _snprintf(label, sizeof(label), "%d/%d", index, chrome->model.find_total);
-    } else {
-        _snprintf(label, sizeof(label), "0/0");
-    }
-    label[sizeof(label) - 1] = 0;
-
-    uiText(painter, label, count, theme->font_ui, theme->text_muted, UI_ALIGN_CENTER);
-
-    if (bar->sep.w > 0)
-        uiFillRect(painter, uiRectMake(bar->sep.x + dx, bar->sep.y + dy,
-                                       bar->sep.w, bar->sep.h), theme->border);
-
-    prev.rect.x += dx;  prev.rect.y += dy;
-    next.rect.x += dx;  next.rect.y += dy;
-    close.rect.x += dx; close.rect.y += dy;
-
-    uiButtonPaint(&prev, theme, painter);
-    uiButtonPaint(&next, theme, painter);
-    uiButtonPaint(&close, theme, painter);
-}
-
 void uiChromePaintFindOverlay(UiChrome* chrome, UiPainter* painter)
 {
+    UiFindBarPaint ctx;
+
     if (!chrome || !painter)
         return;
 
-    paintFindBar(chrome, painter, -chrome->findbar.rect.x, -chrome->findbar.rect.y);
-    paintKeyboardFocus(chrome, painter, -chrome->findbar.rect.x, -chrome->findbar.rect.y);
+    ctx.bar = &chrome->findbar;
+    ctx.theme = &chrome->theme;
+    ctx.model = &chrome->model;
+    ctx.field_state = uiChromeFieldState(chrome, 2);
+    ctx.native_edit = !(chrome->offscreen || !chrome->find_hwnd);
+    ctx.dx = -chrome->findbar.rect.x;
+    ctx.dy = -chrome->findbar.rect.y;
+
+    uiFindBarPaint(&ctx, painter);
+    paintKeyboardFocus(chrome, painter, ctx.dx, ctx.dy);
 }
 
 /* The status bubble is painted into its own overlay window (like the find bar):

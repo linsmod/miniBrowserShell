@@ -22,6 +22,7 @@ set(SHELL_SOURCES
     src/ui_tabsearch.c
     src/ui_theme.c
     src/ui_toolbar.c
+    src/ui_findbar.c
     src/ui_paint.c
     src/ui_paint_gdiplus.c
     src/ui_widgets.c

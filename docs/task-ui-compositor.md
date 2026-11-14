@@ -29,7 +29,7 @@
 | B0.1 | 绘制接口去 GDI+：`UiPainter` 不透明、`UiFont` 不透明、三处 overlay 绘制入口收 `UiPainter*`、clip API | 完成（2026-11-14） |
 | B0.2 | 显示列表：`UiPainter` 变成命令缓冲，GDI+ 执行器独立成 `ui_paint_gdiplus.c` | 完成（2026-11-14） |
 | B0.3 | record 后端：命令序列可断言，几何测试迁过去 | 完成（2026-11-14，文本 dump + `--ui-cmdlist`） |
-| B1 | 组件拆分（tabstrip / toolbar / findbar / statusbar / windowctrl） | 进行中（toolbar 绘制+几何已拆，2026-11-14） |
+| B1 | 组件拆分（tabstrip / toolbar / findbar / statusbar / windowctrl） | 进行中（toolbar、findbar 已拆，2026-11-14） |
 | B2 | `UiTextEdit`：offscreen 可编辑模式，替换原生 EDIT | 未开始 |
 | B3 | 输入路由收归 UI 层（surface hit-test），Win32 后端压平事件 | 未开始 |
 | B4 | surface + FocusManager + ring（纯逻辑，headless 可测） | 未开始 |
@@ -136,8 +136,21 @@ dump 与同一帧的 DIB 一一对应（示例菜单不在里面，它是单独�
 验证：`--ui-shot --ui-cmdlist` → `checks=115 fails=0`，且命令 dump 与拆分前**逐字节相同**
 （`Compare-Object` 返回 IDENTICAL）。这正是 B0.3 那个 golden 的用途。
 
-下一步切片顺序：findbar（`uiChromePaintFindOverlay` + `paintFindBar`）→ statusbubble →
-tabstrip 布局 → window controls。
+下一步切片顺序：statusbubble → tabstrip 布局 → window controls。
+
+## 已完成：B1 切片 2 — find bar（2026-11-14）
+
+新增 `src/ui_findbar.h/.c`：`UiFindBar` 搬过去，`paintFindBar` 改成
+`uiFindBarPaint(const UiFindBarPaint*, UiPainter*)`（bar / theme / model / field_state /
+native_edit / dx / dy）。`uiChromePaintFindOverlay` 只剩填 ctx + 调用组件 + 焦点环，
+dx/dy 也由组件自己用。
+
+验证：
+
+- `--ui-shot --ui-cmdlist`：`checks=115 fails=0`，chrome 帧 dump 与拆分前逐字节相同。
+- 覆盖层像素：`b03.png-find.png`（拆分前）与 `b1b.png-find.png`（拆分后）**SHA-256 相同**，
+  chrome 帧 PNG 也相同。find bar 是单独画的，所以这条比 dump 更有说服力。
+- 未跑其他脚本：绘制路径未变，且上述两个产物已经逐字节比对。
 
 ## 恢复指引
 
