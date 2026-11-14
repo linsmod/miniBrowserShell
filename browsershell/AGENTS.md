@@ -52,8 +52,7 @@ MiniShell 是 miniblink 132 的桌面浏览器外壳（`src/` 下的 `agave_webv
 | `tools/startup-check.ps1` | 启动时设置：新标签页 / 继续上次会话 / 打开指定网页（多个），以及旧 `restore=`/`home=` 的迁移：每个 case 独立 profile，隐藏壳断言 `tab create` 的 URL |
 | `tools/last-tab-close-check.ps1` | 关掉最后一个标签会关闭窗口（单窗口即退出）：隐藏壳 + `AGB_TEST_CLOSE_TAB_MS`，断言进程 0 退出、日志有 close 路径、无崩溃报告 |
 | `tools/newtab-slot-check.ps1` | 新标签页落在最右侧：关掉最左标签留下空槽后，`Ctrl+T` / `+` 走的 `createTab` 必须建在最右槽位 +1 而不是填空洞（满槽时退回旧规则）；`AGB_TEST_CLOSE_TAB_MS` + `AGB_TEST_NEW_TAB_MS` 驱动，隐藏壳 |
-| `tools/offline-mode-check.ps1` | 视图后端开关（`src/view_backend.h`）：`AGB_SHELL_OFFLINE=1`、保存的 `engine=offline`、保存的 `engine=engine` 三种情况，断言隐藏壳存活、offline view 数量、无崩溃；离线模式下每个标签是普通子窗口（UI 开发用，不加载页面） |
-| `tools/address-uiedit-check.ps1` | offscreen 文本字段（`AGB_SHELL_UI_EDIT=1` + 离线模式）：四个 case——地址栏输入替换并 `navigate (enter)`；点 pill 右端再输入 `Z`（点击换算 caret）；`AGB_TEST_UI_EDIT_COMPOSE=abc` 走 IME 合成提交；查找框 `AGB_SHELL_FIND=1` + `AGB_TEST_FIND_TEXT=alpha` 边打边搜并 `find text='alpha' forward=1`。真引擎下仍会卡死，见 `issues/ui-edit-focus-deadlock.md` |
+| `tools/offline-mode-check.ps1` | 视图后端开关（`src/view_backend.h`）：`AGB_SHELL_OFFLINE=1`、保存的 `engine=offline`、保存的 `engine=engine` 三种情况，断言隐藏壳存活、offline view 数量、无崩溃；离线模式下每个标签是普通子窗口（UI 开发用，不加载页面） || `tools/address-uiedit-check.ps1` | offscreen 文本字段（`AGB_SHELL_UI_EDIT=1` + 离线模式）：四个 case——地址栏输入替换并 `navigate (enter)`；点 pill 右端再输入 `Z`（点击换算 caret）；`AGB_TEST_UI_EDIT_COMPOSE=abc` 走 IME 合成提交；查找框 `AGB_SHELL_FIND=1` + `AGB_TEST_FIND_TEXT=alpha` 边打边搜并 `find text='alpha' forward=1`。真引擎下仍会卡死，见 `issues/ui-edit-focus-deadlock.md` |
 | `tools/tab-close-slide-check.ps1` | 点 X 关闭后宽度冻结、右侧左移（下一个 X 落到鼠标下），指针离开 tab 条后重新压缩：`AGB_TEST_CLOSE_CHIP` 合成鼠标位置，`--ui-shot --ui-close-slide` 锁几何 |
 | `tools/window-frame-check.ps1` | 页面只让出 1-2px 的外壳条（控件跨线程，不能把命中测试交回）：隐藏壳里断言页面四周内缩 1..6px、外壳边缘 `WM_NCHITTEST` 返回 `HTLEFT/HTBOTTOM`、内容区 `HTCLIENT`，页面自身边缘仍回 `HTTRANSPARENT` |
 | `tools/gen-shell-version.ps1` | 构建前生成 `build-msvc/generated/shell_version.h`（tag 或 6 位 commit，脏树加 `-dirty`） |
@@ -67,6 +66,11 @@ MiniShell 是 miniblink 132 的桌面浏览器外壳（`src/` 下的 `agave_webv
 （模块名/偏移，不要路径和 URL）；崩溃页是独立进程，因为它可能正是坏掉的那部分。
 
 ## 引擎侧已知坑（会静默失败）
+
+- **视图默认是 framebuffer 模式**：引擎用 `mbCreateWebView()`（不建窗口），帧在
+  `mbOnPaintUpdated` 里拷进宿主的 DIB，`WM_PAINT` 再贴到 `MiniShellViewHost`；输入由宿主窗口
+  翻译成 `mbFire*`。`AGB_SHELL_VIEW=windowed` 是迁移期的旧控件窗口回退，改窗口/输入/绘制相关
+  代码时先确认走的是哪条路；`AGB_TEST_FB_DUMP=<png>` 可把宿主 DIB 存图核对像素。
 
 - `mbSetContextMenuEnabled(FALSE)` 时引擎**吞掉**右键，`WM_CONTEXTMENU` 不会送到宿主；
   右键菜单从控件自己的 `WM_RBUTTONUP` 触发（`mb_view.c`）。

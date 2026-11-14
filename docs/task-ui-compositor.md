@@ -881,6 +881,43 @@ WM_CHAR/WM_KEYDOWN 转发给 `uiTextEditKey`）已经实现并跑到"按键注�
 `AGB_TEST_FIND_TEXT=alpha`）：日志依次出现边打边搜，最后 `find text='alpha' forward=1`；
 其余三个 case 与 `--ui-shot` 194/194、`offline-mode-check`、`tabsearch-live-check` 均通过。
 
+## 视图后端：framebuffer（2026-11-15，迁移进行中）
+
+目标形态只有一种：**引擎不创建控件窗口**，帧以像素交给宿主（`docs/arch-mb-offscreen.md`）。
+`mb_view.c` 已经改成这条路，并且是默认：
+
+- 创建：`mbCreateWebView()` + 宿主自己的子窗口 `MiniShellViewHost`（WndProc 仍是
+  `mbvViewProc`，`originalProc` 为空）；`mbSetAutoDrawToHwnd(FALSE)`，引擎只回调不直接上屏。
+- 绘制：`mbOnPaintUpdated` 里 `BitBlt` 到每个 view 自己的 DIB（`fbDc`），`WM_PAINT` 再从 DIB
+  贴到窗口；`WM_ERASEBKGND` 返回 1 防闪。首次布局按文档 §6 在加载前 `mbSetZoomFactor(1.0f)`
+  并做一次真实 `mbResize`。
+- 尺寸：`agave_webview_set_rect` 同时 `mbResize`（引擎内部）和 `viewFramebufferResize`（宿主 DIB）；
+  `SetWindowPos` 只移动宿主窗口。
+- 输入：宿主窗口收到 `WM_MOUSE*` / `WM_KEY*` / `WM_CHAR` 后转 `mbFireMouseEvent` /
+  `mbFireKeyDownEvent` / `mbFireKeyPressEvent`，滚轮转 `mbFireMouseWheelEvent`；
+  IME 相关消息走 `mbFireWindowsMessage`。鼠标消息转完后仍继续走原来的处理（`mbSetFocus`、
+  右键菜单），不会吞掉它们。
+- 解耦：`view_backend.h` 决定 backend（`engine` / `offline`）；以后其它引擎只换 backend 实现，
+  外壳与 `AgaveWebView` 接口不变（下一步是把 45 个入口收进 vtable，见下）。
+- 过渡开关：`AGB_SHELL_VIEW=windowed` 可回到旧的“引擎控件窗口”路径，用来对照/救急；
+  迁移完成后删除。
+
+验证：
+
+- 隐藏壳 + 本地页面：日志 `view mode: framebuffer`、`framebuffer: first frame 1369x892`；
+  `AGB_TEST_FB_DUMP=<png>` 把宿主 DIB 存成 PNG，图里就是页面内容（实测）。
+- `--probe --shot`（`tools/screenshot.ps1`）在 framebuffer 下正常出图。
+- `newtab-check` / `settings-check` / `tabsearch-live-check` / `window-frame-check` /
+  `--ui-shot` 194/194 全过。
+
+尚未验证（如实记录）：
+
+- 真实鼠标/键盘：headless 没有桌面输入，`mbFire*` 翻译只做了代码审查，需要可见窗口人工确认。
+- 右键菜单与引擎的上下文状态、`mbGetCaretRect` 的 caret 圆圈、`mbGetCursorInfoType`（离屏下恒 -1，
+  光标形状需要宿主自己判断）。
+- IME 端到端（`mbFireWindowsMessage` 转发 `WM_IME_*`）、硬件加速 `mbOnAcceleratedPaint`。
+- 持续帧率/视频（文档 §8 的口径：先压测再谈生产）。
+
 ## 恢复指引
 - surface 模型（菜单/标签搜索/对话框）的设计和待确认的行为变化见
   `docs/design-surface-manager.md`；实现前先读它。

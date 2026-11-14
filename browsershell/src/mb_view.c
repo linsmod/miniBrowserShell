@@ -9,6 +9,7 @@
 
 #include "agave_webview.h"
 #include "agb_log.h"
+#include "shot_png.h"
 #include "view_backend.h"
 
 #include <windows.h>
@@ -105,6 +106,16 @@ struct MbView {
     WNDPROC              originalProc;
     AgaveWebViewCallback cb;
     void*                user;
+
+    /* Framebuffer mode: the engine has no window of its own. Its frames are
+     * blitted into this DIB and the host window (hwnd) paints from it. */
+    int                  framebuffer;
+    HDC                  fbDc;
+    HBITMAP              fbBitmap;
+    HGDIOBJ              fbOldBitmap;
+    void*                fbBits;
+    int                  fbW, fbH;
+    int                  fbPainted;
 
     char                 url[4096];
     char                 title[1024];
@@ -421,6 +432,214 @@ static void ensureSystemProxy(void)
  *
  * The decision is the shell's (view_backend.h): this adapter only asks whether
  * it is the backend in use. */
+static LRESULT CALLBACK mbvViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+
+/* Framebuffer mode is the target: the engine runs without a control window and
+ * hands frames over as pixels (docs/arch-mb-offscreen.md). AGB_SHELL_VIEW=windowed
+ * keeps the old control-window path while the migration is finished. */
+static int viewUseFramebuffer(void)
+{
+    static int use = -1;
+
+    if (use < 0) {
+        const char* env = getenv("AGB_SHELL_VIEW");
+
+        use = (env && env[0] && !strcmp(env, "windowed")) ? 0 : 1;
+
+        agbLog(AGB_LOG_SHELL, "view mode: %s", use ? "framebuffer" : "windowed");
+    }
+
+    return use;
+}
+
+/* The engine's frame callback: BGRA pixels are only valid during the call, so
+ * copy them straight into the host DIB. Runs on the UI thread (the one that
+ * called mbInit), so the WM_PAINT blit needs no lock. */
+static void MB_CALL_TYPE mbvOnPaintUpdated(mbWebView wv, void* param,
+                                           const HDC hdc, int x, int y,
+                                           int cx, int cy)
+{
+    MbView* v = (MbView*)param;
+
+    (void)wv;
+
+    if (!v || !v->framebuffer || !v->fbDc || cx <= 0 || cy <= 0)
+        return;
+
+    BitBlt(v->fbDc, x, y, cx, cy, hdc, x, y, SRCCOPY);
+
+    if (!v->fbPainted && cx > 1 && cy > 1) {
+        const char* dump = getenv("AGB_TEST_FB_DUMP");
+
+        v->fbPainted = 1;
+        agbLog(AGB_LOG_SHELL, "framebuffer: first frame %dx%d (pid=%lu)", cx, cy,
+               (unsigned long)GetCurrentProcessId());
+
+        /* Headless proof that the engine's pixels reached the host DIB. */
+        if (dump && dump[0] && v->fbBits && v->fbW > 0 && v->fbH > 0) {
+            if (shotWritePng(dump, (const unsigned char*)v->fbBits, v->fbW,
+                             v->fbH, v->fbW * 4) == 1)
+                agbLog(AGB_LOG_SHELL, "framebuffer: dumped %dx%d -> %s", v->fbW,
+                       v->fbH, dump);
+        }
+    }
+
+    if (v->hwnd) {
+        RECT rect;
+
+        rect.left = x;
+        rect.top = y;
+        rect.right = x + cx;
+        rect.bottom = y + cy;
+        InvalidateRect(v->hwnd, &rect, FALSE);
+    }
+}
+
+/* Resizes the host DIB the engine frames land in. */
+static void viewFramebufferResize(MbView* v, int width, int height)
+{
+    BITMAPINFO info;
+    HDC screen;
+    void* bits = NULL;
+
+    if (!v)
+        return;
+
+    if (width < 1)
+        width = 1;
+    if (height < 1)
+        height = 1;
+
+    if (v->fbDc && v->fbW == width && v->fbH == height)
+        return;
+
+    if (v->fbDc) {
+        SelectObject(v->fbDc, v->fbOldBitmap);
+        DeleteObject(v->fbBitmap);
+        DeleteDC(v->fbDc);
+    }
+
+    v->fbDc = NULL;
+    v->fbBitmap = NULL;
+    v->fbOldBitmap = NULL;
+
+    screen = GetDC(NULL);
+    v->fbDc = CreateCompatibleDC(screen);
+    ReleaseDC(NULL, screen);
+
+    if (!v->fbDc)
+        return;
+
+    memset(&info, 0, sizeof(info));
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = width;
+    info.bmiHeader.biHeight = -height;   /* top-down */
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+
+    v->fbBitmap = CreateDIBSection(v->fbDc, &info, DIB_RGB_COLORS, &bits, NULL, 0);
+
+    if (!v->fbBitmap || !bits) {
+        DeleteDC(v->fbDc);
+        v->fbDc = NULL;
+        return;
+    }
+
+    v->fbOldBitmap = SelectObject(v->fbDc, v->fbBitmap);
+    v->fbBits = bits;
+
+    /* Opaque canvas until the first frame arrives. */
+    {
+        RECT all;
+        HBRUSH white;
+
+        all.left = 0;
+        all.top = 0;
+        all.right = width;
+        all.bottom = height;
+        white = CreateSolidBrush(RGB(255, 255, 255));
+        FillRect(v->fbDc, &all, white);
+        DeleteObject(white);
+    }
+
+    v->fbW = width;
+    v->fbH = height;
+}
+
+static void viewFramebufferFree(MbView* v)
+{
+    if (!v)
+        return;
+
+    if (v->fbDc) {
+        SelectObject(v->fbDc, v->fbOldBitmap);
+        DeleteDC(v->fbDc);
+    }
+    if (v->fbBitmap)
+        DeleteObject(v->fbBitmap);
+
+    v->fbDc = NULL;
+    v->fbBitmap = NULL;
+    v->fbOldBitmap = NULL;
+    v->fbW = 0;
+    v->fbH = 0;
+}
+
+static void viewFramebufferPaint(MbView* v, HDC hdc)
+{
+    RECT client;
+
+    if (!v || !v->fbDc || !hdc)
+        return;
+
+    if (!GetClientRect(v->hwnd, &client))
+        return;
+
+    BitBlt(hdc, 0, 0, client.right, client.bottom, v->fbDc, 0, 0, SRCCOPY);
+}
+
+/* WM_* -> mbFire* translation for the framebuffer host window. */
+static unsigned viewMouseFlags(WPARAM wp)
+{
+    unsigned flags = 0;
+
+    if (wp & MK_LBUTTON) flags |= MB_LBUTTON;
+    if (wp & MK_RBUTTON) flags |= MB_RBUTTON;
+    if (wp & MK_MBUTTON) flags |= MB_MBUTTON;
+    if (GetKeyState(VK_SHIFT) & 0x8000) flags |= MB_SHIFT;
+    if (GetKeyState(VK_CONTROL) & 0x8000) flags |= MB_CONTROL;
+
+    return flags;
+}
+
+static int viewFireMouse(MbView* v, unsigned message, WPARAM wp, LPARAM lp)
+{
+    if (!v || !v->wv)
+        return 0;
+
+    return mbFireMouseEvent(v->wv, message, (int)(short)LOWORD(lp),
+                            (int)(short)HIWORD(lp), viewMouseFlags(wp)) ? 1 : 0;
+}
+
+static void registerHostViewClass(void)
+{
+    static int registered;
+    WNDCLASSEXW wc;
+
+    if (registered)
+        return;
+
+    memset(&wc, 0, sizeof(wc));
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = mbvViewProc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
+    wc.lpszClassName = L"MiniShellViewHost";
+    RegisterClassExW(&wc);
+    registered = 1;
+}
+
 static int engineDisabled(void)
 {
     return viewBackendIsOffline();
@@ -1798,6 +2017,98 @@ static LRESULT CALLBACK mbvViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
     }
 
+    /* Framebuffer mode: the host window is the page's window. Paint the last
+     * frame the engine handed over, and translate input into mbFire* events -
+     * there is no engine window to receive Win32 messages. */
+    if (v && v->framebuffer && !v->destroying) {
+        switch (msg) {
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+
+            BeginPaint(hwnd, &ps);
+            viewFramebufferPaint(v, ps.hdc);
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+
+        case WM_ERASEBKGND:
+            return 1;
+
+        case WM_MOUSEMOVE:
+        case WM_LBUTTONDOWN:
+        case WM_LBUTTONUP:
+        case WM_LBUTTONDBLCLK:
+        case WM_RBUTTONDOWN:
+        case WM_RBUTTONUP:
+        case WM_RBUTTONDBLCLK:
+        case WM_MBUTTONDOWN:
+        case WM_MBUTTONUP:
+        case WM_MBUTTONDBLCLK:
+            /* Fire into the engine, then let the message continue: the handlers
+             * below still do focus (mbSetFocus) and the shell's own context
+             * menu on WM_RBUTTONUP. */
+            viewFireMouse(v, (unsigned)msg, wp, lp);
+            break;
+
+        case WM_MOUSEWHEEL: {
+            POINT point;
+
+            point.x = GET_X_LPARAM(lp);
+            point.y = GET_Y_LPARAM(lp);
+            ScreenToClient(hwnd, &point);
+
+            if (v->wv)
+                mbFireMouseWheelEvent(v->wv, point.x, point.y,
+                                      GET_WHEEL_DELTA_WPARAM(wp),
+                                      viewMouseFlags(LOWORD(wp)));
+            return 0;
+        }
+
+        case WM_KEYDOWN:
+        case WM_SYSKEYDOWN:
+            if (v->wv) {
+                mbFireKeyDownEvent(v->wv, (unsigned)wp, 0,
+                                   msg == WM_SYSKEYDOWN);
+                return 0;
+            }
+            break;
+
+        case WM_KEYUP:
+        case WM_SYSKEYUP:
+            if (v->wv) {
+                mbFireKeyUpEvent(v->wv, (unsigned)wp, 0, msg == WM_SYSKEYUP);
+                return 0;
+            }
+            break;
+
+        case WM_CHAR:
+        case WM_SYSCHAR:
+            if (v->wv) {
+                mbFireKeyPressEvent(v->wv, (unsigned)wp, 0, msg == WM_SYSCHAR);
+                return 0;
+            }
+            break;
+
+        /* IME, cursor queries and anything else that has no mbFire* shortcut:
+         * the engine's own translation still knows how to read them. */
+        case WM_IME_STARTCOMPOSITION:
+        case WM_IME_COMPOSITION:
+        case WM_IME_ENDCOMPOSITION:
+        case WM_IME_SETCONTEXT:
+        case WM_IME_NOTIFY:
+        case WM_IME_CHAR:
+            if (v->wv) {
+                LRESULT result = 0;
+
+                mbFireWindowsMessage(v->wv, hwnd, msg, wp, lp, &result);
+            }
+            break;
+
+        default:
+            break;
+        }
+    }
+
     switch (msg) {
     /* The page covers the whole content area (including the window's resize
      * border). Report the border strip as HTTRANSPARENT so the hit test falls
@@ -2070,7 +2381,21 @@ AgaveWebView* agave_webview_create(void* parent, int x, int y, int width, int he
         return (AgaveWebView*)v;
     }
 
-    {
+    if (viewUseFramebuffer()) {
+        /* No engine window: the host window owns the pixels, the engine renders
+         * into its internal surface and the paint callback copies the frames
+         * into our DIB (docs/arch-mb-offscreen.md). */
+        v->framebuffer = 1;
+        v->wv = mbCreateWebView();
+
+        if (v->wv) {
+            registerHostViewClass();
+            v->hwnd = CreateWindowExW(0, L"MiniShellViewHost", L"",
+                                      WS_CHILD | WS_CLIPSIBLINGS | WS_VISIBLE,
+                                      x, y, width, height, v->parent, NULL,
+                                      GetModuleHandleW(NULL), NULL);
+        }
+    } else {
         mbViewSettings settings;
 
         memset(&settings, 0, sizeof(settings));
@@ -2081,16 +2406,46 @@ AgaveWebView* agave_webview_create(void* parent, int x, int y, int width, int he
                                     x, y, width, height, &settings);
     }
     if (!v->wv) {
-        agbLog(AGB_LOG_SHELL, "mbCreateWebWindow(CONTROL) failed: %lu",
-               (unsigned long)GetLastError());
+        agbLog(AGB_LOG_SHELL, "view create failed (framebuffer=%d): %lu",
+               v->framebuffer, (unsigned long)GetLastError());
         if (v->backdrop)
             DestroyWindow(v->backdrop);
         free(v);
         return NULL;
     }
 
-    v->hwnd = mbGetHostHWND(v->wv);
-    trace("create: control wv=%p hwnd=%p (bg=white)", (void*)v->wv, (void*)v->hwnd);
+    if (v->framebuffer) {
+        if (!v->hwnd) {
+            agbLog(AGB_LOG_SHELL, "framebuffer host window failed: %lu",
+                   (unsigned long)GetLastError());
+            mbDestroyWebView(v->wv);
+            if (v->backdrop)
+                DestroyWindow(v->backdrop);
+            free(v);
+            return NULL;
+        }
+
+        v->rect.left = x;
+        v->rect.top = y;
+        v->rect.right = x + width;
+        v->rect.bottom = y + height;
+
+        /* The host paints; the engine must not blit anything itself. */
+        mbSetAutoDrawToHwnd(v->wv, FALSE);
+        viewFramebufferResize(v, width, height);
+        mbOnPaintUpdated(v->wv, mbvOnPaintUpdated, v);
+
+        /* Initial layout: without one size change the first document lays out
+         * at the DIB width while drawing at the display scale
+         * (docs/arch-mb-offscreen.md §6). This call is the documented
+         * workaround. */
+        mbSetZoomFactor(v->wv, 1.0f);
+        mbResize(v->wv, width, height);
+    } else {
+        v->hwnd = mbGetHostHWND(v->wv);
+    }
+    trace("create: view wv=%p hwnd=%p (framebuffer=%d)", (void*)v->wv,
+          (void*)v->hwnd, v->framebuffer);
 
     /* Explicit: the hole in the shell's surface must be filled by the engine,
      * not composited away. */
@@ -2104,8 +2459,10 @@ AgaveWebView* agave_webview_create(void* parent, int x, int y, int width, int he
     v->rect.bottom = y + height;
 
     SetPropW(v->hwnd, L"mbshell_view", (HANDLE)v);
-    v->originalProc = (WNDPROC)SetWindowLongPtrW(v->hwnd, GWLP_WNDPROC,
-                                                 (LONG_PTR)mbvViewProc);
+
+    if (!v->framebuffer)
+        v->originalProc = (WNDPROC)SetWindowLongPtrW(v->hwnd, GWLP_WNDPROC,
+                                                     (LONG_PTR)mbvViewProc);
 
     mbOnTitleChanged(v->wv, mbvOnTitle, v);
     mbOnURLChanged(v->wv, mbvOnUrl, v);
@@ -2182,6 +2539,8 @@ static void viewFinishDestroy(MbView* v)
         RemovePropW(v->hwnd, L"mbshell_view");
         v->originalProc = NULL;
     }
+
+    viewFramebufferFree(v);
 
     if (v->wv) {
         mbStopLoading(v->wv);
@@ -2274,11 +2633,14 @@ void agave_webview_set_rect(AgaveWebView* view, int x, int y, int width, int hei
         SetWindowPos(v->backdrop, NULL, x, y, width, height,
                      SWP_NOZORDER | SWP_NOACTIVATE);
 
-    /* mbResize handles miniblink's internal size; MoveWindow places the real
-     * child window (mbResize on a window-mode view only changes w/h). */
+    if (v->framebuffer)
+        viewFramebufferResize(v, width, height);
+
+    /* mbResize handles miniblink's internal size; MoveWindow places the host
+     * window. In framebuffer mode mbResize is what resizes the frame buffer. */
     SetWindowPos(v->hwnd, NULL, x, y, width, height,
                  SWP_NOZORDER | SWP_NOACTIVATE);
-    /* mbResize(v->wv, width, height); */
+    mbResize(v->wv, width, height);
 }
 
 void* agave_webview_hwnd(AgaveWebView* view)
