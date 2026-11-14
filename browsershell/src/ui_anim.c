@@ -4,9 +4,31 @@
 
 #include "ui_anim.h"
 
+#include <stdlib.h>
+
 /* Default length for the shell's chrome animations: long enough to read as
  * motion, short enough not to sit in front of the user's click. */
 #define UI_ANIM_MS 150
+
+/* Test hook: AGB_ANIM_SLOW=10 stretches every animation ten times so a human
+ * can watch a 150 ms fade in slow motion. Read once, process wide. */
+static int animScale(void)
+{
+    static int scale;
+    static int read;
+
+    if (!read) {
+        const char* value = getenv("AGB_ANIM_SLOW");
+
+        scale = value ? atoi(value) : 1;
+        if (scale <= 0)
+            scale = 1;
+
+        read = 1;
+    }
+
+    return scale;
+}
 
 static float easeOutCubic(float t)
 {
@@ -24,13 +46,15 @@ static float lerp(float a, float b, float t)
 static float progress(unsigned t0, int duration, unsigned now)
 {
     unsigned elapsed;
+    float span;
     float t;
 
     if (duration <= 0)
         return 1.0f;
 
     elapsed = (now > t0) ? now - t0 : 0;
-    t = (float)elapsed / (float)duration;
+    span = (float)duration * (float)animScale();
+    t = (float)elapsed / span;
 
     if (t > 1.0f)
         t = 1.0f;

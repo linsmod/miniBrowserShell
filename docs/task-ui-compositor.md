@@ -435,6 +435,18 @@ headless 测试只覆盖菜单的几何与模型（`--ui-shot --ui-menu`），**
 新增断言 `anim-tick-marks-dirty`：tick 必须让 `uiChromeTakeDirty` 返回非空。
 真实窗口的观感需要人工确认（本任务不移动真实鼠标）。
 
+## 测试钩子：AGB_ANIM_SLOW
+
+`AGB_ANIM_SLOW=10` 把所有动画放慢 10 倍（`ui_anim.c` 在 `progress()` 里乘系数，进程内读一次）。
+用法（PowerShell）：
+
+```powershell
+$env:AGB_ANIM_SLOW=10; .\build-msvc\Release\minishell.exe
+```
+
+不设或设 1 时行为与之前完全一致；不要带着这个变量跑 `--ui-shot` 的动画断言
+（它们按 150ms 的绝对时间写死，会被拉长后失效）。
+
 ## 恢复指引
 
 - surface 模型（菜单/标签搜索/对话框）的设计和待确认的行为变化见
