@@ -388,12 +388,6 @@ AGW_API void agave_webview_set_log(const char* path_or_null);
  * The miniblink backend applies it per view at create time. */
 AGW_API void agave_webview_set_profile_dir(const char* utf8_dir);
 
-/* Fake-engine switch (default: the AGB_SHELL_NO_ENGINE environment). When
- * enabled, create() returns a view backed by a plain window - no miniblink,
- * nothing loads. The shell sets this from its persisted settings before the
- * first tab; it is a development seam, not a browsing mode. */
-AGW_API void agave_webview_set_engine_disabled(int disabled);
-
 /* Ordered engine teardown (mbUninit). Call after every view is destroyed and
  * the message loop has ended, on the thread that called create. */
 AGW_API void agave_webview_shutdown(void);

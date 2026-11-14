@@ -39,6 +39,7 @@
 #include "ui_menu_host.h"
 #include "ui_tabsearch.h"
 #include "ui_textedit.h"
+#include "view_backend.h"
 
 #define MAX_TABS        UI_MAX_TABS
 #define MAX_PATH_CHARS  1024
@@ -682,7 +683,7 @@ typedef struct {
     int startup;   /* 0 new tab page, 1 continue where you left off,
                     * 2 open the pages below (Chrome's "On startup") */
     int anim_speed; /* animation speed percent: 10..1000, 100 = normal */
-    int engine_fake; /* 1 = fake page engine (no miniblink): UI development */
+    int engine;      /* ViewBackend: 0 engine, 1 offline (no pages) */
     char pages[8][512];
     int pageCount;
 } ShellPreferences;
@@ -784,7 +785,7 @@ static void prefsSave(void)
     fprintf(file, "search=%s\nzoom=%d\nstartup=%d\nanim_speed=%d\nrestore=%d\nengine=%s\n",
             kEngineNames[g_prefs.search], g_prefs.zoom, g_prefs.startup,
             g_prefs.anim_speed, g_prefs.startup == 1 ? 1 : 0,
-            g_prefs.engine_fake ? "fake" : "miniblink");
+            viewBackendName((ViewBackend)g_prefs.engine));
 
     for (i = 0; i < g_prefs.pageCount; ++i)
         fprintf(file, "page=%s\n", g_prefs.pages[i]);
@@ -853,7 +854,7 @@ static void prefsLoad(void)
             if (v >= 10 && v <= 1000)
                 g_prefs.anim_speed = v;
         } else if (!strcmp(line, "engine")) {
-            g_prefs.engine_fake = !_stricmp(value, "fake") ? 1 : 0;
+            { int backend = viewBackendFromName(value); if (backend >= 0) g_prefs.engine = backend; }
         } else if (!strcmp(line, "restore")) {
             /* Previous release: a plain restore flag. Applied below only when
              * the file has no "startup" line. */
@@ -882,7 +883,7 @@ static void prefsLoad(void)
 
     agbLog(AGB_LOG_SHELL, "prefs: search=%s zoom=%d startup=%d pages=%d engine=%s",
            kEngineNames[g_prefs.search], g_prefs.zoom, g_prefs.startup,
-           g_prefs.pageCount, g_prefs.engine_fake ? "fake" : "miniblink");
+           g_prefs.pageCount, viewBackendName((ViewBackend)g_prefs.engine));
 }
 
 /* Profile-backed shell state. Both the GUI and the probe need it: the probe
@@ -895,11 +896,12 @@ static void shellStateInit(void)
     prefsLoad();
     uiAnimSetSpeed((float)g_prefs.anim_speed / 100.0f);
 
-    /* The persisted engine choice has to reach the adapter before the first
-     * tab is created. A saved "fake" wins; otherwise the AGB_SHELL_NO_ENGINE
-     * developer switch keeps working (the settings page can also set fake). */
-    if (g_prefs.engine_fake)
-        agave_webview_set_engine_disabled(1);
+    /* The persisted backend choice has to reach the view layer before the first
+     * tab is created. Only an explicit "offline" overrides the environment;
+     * with the default (engine) AGB_SHELL_OFFLINE still applies, which is what
+     * the developer scripts rely on. */
+    if (g_prefs.engine == VIEW_BACKEND_OFFLINE)
+        viewBackendSelect(VIEW_BACKEND_OFFLINE);
     loadBookmarks();
     loadHistory();
 }
@@ -5652,7 +5654,7 @@ static void settingsSendAll(AgaveWebView* view)
     _snprintf(number, sizeof(number), "%d", g_prefs.anim_speed);
     settingsSend(view, "anim_speed", number);
 
-    settingsSend(view, "shellengine", g_prefs.engine_fake ? "fake" : "miniblink");
+    settingsSend(view, "shellengine", viewBackendName((ViewBackend)g_prefs.engine));
 
     _snprintf(number, sizeof(number), "%d", g_prefs.pageCount);
     settingsSend(view, "pages", number);
@@ -5750,16 +5752,16 @@ static void settingsApply(const char* key, const char* value)
             prefsSave();
         }
     } else if (!strcmp(key, "shellengine")) {
-        /* The page engine for the next start: miniblink or the fake one (no
+        /* The view backend for the next start: the engine, or offline (no
          * pages). Rebuilding the running tabs is a restart, so only the
          * preference changes here. */
-        int fake = !_stricmp(value, "fake") ? 1 : 0;
+        int backend = viewBackendFromName(value);
 
-        if (g_prefs.engine_fake != fake) {
-            g_prefs.engine_fake = fake;
+        if (backend >= 0 && g_prefs.engine != backend) {
+            g_prefs.engine = backend;
             prefsSave();
             agbLog(AGB_LOG_SHELL, "settings: engine -> %s (restart to apply)",
-                   fake ? "fake" : "miniblink");
+                   viewBackendName((ViewBackend)backend));
         }
     } else if (!strcmp(key, "search")) {
         int i;
@@ -5917,13 +5919,13 @@ static void showMainMenu(void)
 
     /* Page engine for the next start: the real one, or the fake one that makes
      * every tab a plain window (UI development, nothing loads). The settings
-     * page writes the same preference; the menu is the only way back when the
-     * fake engine is running (there are no pages to show settings). */
+     * page writes the same preference; the menu is the only way back when
+     * offline mode is running (there are no pages to show settings). */
     uiMenuInit(&engine);
-    uiMenuAdd(&engine, "Miniblink", NULL, 23, 0,
-              !g_prefs.engine_fake ? UI_MENU_ICON_CHECK : UI_MENU_ICON_NONE, NULL);
-    uiMenuAdd(&engine, "Fake (no pages)", NULL, 24, 0,
-              g_prefs.engine_fake ? UI_MENU_ICON_CHECK : UI_MENU_ICON_NONE, NULL);
+    uiMenuAdd(&engine, "Built-in engine", NULL, 23, 0,
+              g_prefs.engine == VIEW_BACKEND_ENGINE ? UI_MENU_ICON_CHECK : UI_MENU_ICON_NONE, NULL);
+    uiMenuAdd(&engine, "Offline (no pages)", NULL, 24, 0,
+              g_prefs.engine == VIEW_BACKEND_OFFLINE ? UI_MENU_ICON_CHECK : UI_MENU_ICON_NONE, NULL);
 
     uiMenuInit(&root);
     uiMenuAdd(&root, "Add bookmark", "Ctrl+D", 1, 0, UI_MENU_ICON_NONE, NULL);    uiMenuAdd(&root, "Bookmarks", NULL, 0, 0, UI_MENU_ICON_NONE, &bookmarks);
@@ -5945,7 +5947,7 @@ static void showMainMenu(void)
      * submenu itself is one click away and the check mark is only visible after
      * opening it. */
     uiMenuAdd(&root, "Theme", themePrefLabel(g_themePref), 0, 0, UI_MENU_ICON_NONE, &theme);
-    uiMenuAdd(&root, "Engine", g_prefs.engine_fake ? "Fake" : "Miniblink", 0, 0,
+    uiMenuAdd(&root, "Engine", g_prefs.engine == VIEW_BACKEND_OFFLINE ? "Offline" : "Engine", 0, 0,
               UI_MENU_ICON_NONE, &engine);
     /* Settings is a real page now (minishell://settings). */
     uiMenuAdd(&root, "Settings", NULL, 11, 0, UI_MENU_ICON_NONE, NULL);
@@ -6023,10 +6025,10 @@ static void showMainMenu(void)
     case 23:
     case 24:
         /* Takes effect on the next start: the running tabs keep their views. */
-        g_prefs.engine_fake = (choice == 24) ? 1 : 0;
+        g_prefs.engine = (choice == 24) ? VIEW_BACKEND_OFFLINE : VIEW_BACKEND_ENGINE;
         prefsSave();
         agbLog(AGB_LOG_SHELL, "menu: engine -> %s (restart to apply)",
-               g_prefs.engine_fake ? "fake" : "miniblink");
+               viewBackendName((ViewBackend)g_prefs.engine));
         break;
     default: break;
     }

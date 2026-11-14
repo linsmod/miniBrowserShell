@@ -772,38 +772,48 @@ B1 到此收口：接下来是 B2 `UiTextEdit`（offscreen 可编辑模式，替
 
 下一步 B2.4：把这个模型接到地址栏（开关 `AGB_SHELL_UI_EDIT=1`，原生 EDIT 先保留）。
 
-## 开发模式：无引擎（`AGB_SHELL_NO_ENGINE=1`，2026-11-14）
+## 离线模式（offline backend，2026-11-15）
 
-`mb_view.c` 在该环境下不创建 miniblink 控件：每个标签是一个普通子窗口（`MiniShellFakeView`），
-`wv` 为空，所有引擎入口在 `view == NULL / wv == NULL` 时直接返回。外壳的标签、chrome、
-焦点、地址栏、键鼠路径完全照常运行，所以可以在**没有引擎**的前提下开发 UI。
+页面后端由 `src/view_backend.h/.c` 决定，**外壳不再直接问引擎**：
+
+- `VIEW_BACKEND_ENGINE`（默认）：适配层的真实引擎控件（`mb_view.c`，窗口模式）。
+- `VIEW_BACKEND_OFFLINE`：不创建任何引擎。每个标签是一个普通子窗口
+  （`MiniShellOfflineView`），`wv` 为空，所有引擎入口在 `view == NULL / wv == NULL`
+  时直接返回；标签、chrome、焦点、地址/查找字段、键鼠路径完全照常运行。
+- 选择来源与优先级：`viewBackendSelect()`（来自保存的偏好）> `AGB_SHELL_OFFLINE` >
+  旧名 `AGB_SHELL_NO_ENGINE` > engine。只在创建第一个视图前生效。
 
 ```powershell
-$env:AGB_SHELL_HIDDEN='1'; $env:AGB_SHELL_NO_ENGINE='1'
+$env:AGB_SHELL_HIDDEN='1'; $env:AGB_SHELL_OFFLINE='1'
 build-msvc\Release\minishell.exe --userdata <临时目录> file:///<任意页面>
-pwsh -File tools\fake-engine-check.ps1        # 断言存活 + fake view + 无崩溃
+pwsh -File tools\offline-mode-check.ps1     # env / 保存 offline / 保存 engine 三个 case
 ```
 
+**解耦点**：`view_backend.c` 不 include `mb.h`、不认识 miniblink；适配层只问
+`viewBackendIsOffline()`。以后接其它引擎（或真正的离屏渲染器，见
+`docs/arch-mb-offscreen.md`：`mbCreateWebView` 不建窗口、`mbOnPaintBitUpdated` 收帧）
+时，在这个模块里加 backend id 与创建路径即可；下一步是把 `AgaveWebView` 的 45 个函数
+收进一张 vtable，让每个 backend 只实现一张表。目前仍是"一个 `MbView` 结构 + 跳过引擎句柄"。
+
 为什么需要它：把 `UiTextEdit` 接到地址栏时，真实控件在隐藏壳里的 focus 交接会把进程卡死
-（见 `issues/ui-edit-focus-deadlock.md`）。假控件把引擎从等式里拿掉，UI 侧可以先跑通。
+（见 `issues/ui-edit-focus-deadlock.md`）。离线模式把引擎从等式里拿掉，UI 侧可以先跑通。
 注意这个模式**不能浏览**：页面不会加载，`agave_webview_*` 的加载类调用都是空实现。
 
-## 设置：页面引擎（2026-11-14）
+## 设置：页面后端（2026-11-15）
 
-`engine=miniblink|fake` 存进 profile 的 `prefs.txt`，启动时由
-`agave_webview_set_engine_disabled()` 送到适配层（保存的 `fake` 优先；没有保存值时
-`AGB_SHELL_NO_ENGINE` 这个开发者开关仍然生效）。
+`engine=engine|offline` 存进 profile 的 `prefs.txt`，启动时由 `viewBackendSelect()` 生效
+（保存的 `offline` 优先；默认值 `engine` 时 `AGB_SHELL_OFFLINE` 开发者开关仍然生效）。
 
-- 设置页新加 **Page engine** 一节（下拉：Miniblink / Fake (no pages)），文案明确写着
+- 设置页 **Page engine** 一节（下拉：Built-in engine / Offline (no pages)），写明
   “Applies after restart”；选完只写偏好，不改当前标签的控件。
-- 应用菜单里加了 **Engine** 子菜单（当前值显示在右侧），用来在 fake 模式下切回去——
-  fake 模式没有页面，设置页打不开。
-- 切换只影响下一次启动：正在运行的标签保留各自的控件。
+- 应用菜单 **Engine** 子菜单（当前值显示在右侧），用来在离线模式下切回去——
+  离线模式没有页面，设置页打不开。
+- 切换只影响下一次启动：正在运行的标签保留各自的视图。
 
-验证：`tools/settings-check.ps1` 断言页面显示 `miniblink`、点选 `fake` 后页面值与宿主日志
-都更新；`tools/fake-engine-check.ps1` 覆盖 env / 保存的 fake / 保存的 miniblink 三种启动。
+验证：`tools/settings-check.ps1` 断言页面显示 `engine`、点选 `offline` 后页面值与宿主日志
+都更新；`tools/offline-mode-check.ps1` 覆盖 env / 保存的 offline / 保存的 engine 三种启动。
 
-## 已完成：B2.4 — 地址栏 offscreen 编辑（fake 引擎下验证，2026-11-14）
+## 已完成：B2.4 — 地址栏 offscreen 编辑（离线模式下验证，2026-11-14）
 
 `AGB_SHELL_UI_EDIT=1` 时地址栏改由 `UiTextEdit` 驱动：
 
@@ -830,12 +840,12 @@ pwsh -File tools\fake-engine-check.ps1        # 断言存活 + fake view + 无�
   `addressFieldComposition()` 路径。
 - 还没做：双指手势/触控选择、地址栏自动补全（历史/书签）。
 
-验证：`tools/address-uiedit-check.ps1`（fake 引擎 + 隐藏壳）三个 case：输入 URL 替换选中内容并
+验证：`tools/address-uiedit-check.ps1`（离线模式 + 隐藏壳）三个 case：输入 URL 替换选中内容并
 `navigate (enter)`；先点 pill 右端再输入 `Z`，提交文本为 `<原 URL>Z`；合成串 `abc` 提交后
 提交文本为 `abc`。`--ui-shot` 192/192 不受影响。
 
 真引擎下仍然会在激活后卡死，原因与后续见 `issues/ui-edit-focus-deadlock.md`，
-所以这个模式默认关闭、只在 fake 引擎下验证过。
+所以这个模式默认关闭、只在离线模式下验证过。
 
 ## 阻塞：B2.4 地址栏接线（2026-11-14）
 
@@ -852,7 +862,7 @@ WM_CHAR/WM_KEYDOWN 转发给 `uiTextEditKey`）已经实现并跑到"按键注�
 
 模型/绘制/按键映射（B2.1–B2.3）不受影响，`--ui-shot` 仍全绿。
 
-## 已完成：B2.5 — 查找框切到同一组件（fake 引擎下验证，2026-11-14/15）
+## 已完成：B2.5 — 查找框切到同一组件（离线模式下验证，2026-11-14/15）
 
 `AGB_SHELL_UI_EDIT=1` 时查找框和地址栏共用 `UiTextEdit`：
 
@@ -869,7 +879,7 @@ WM_CHAR/WM_KEYDOWN 转发给 `uiTextEditKey`）已经实现并跑到"按键注�
 
 验证：`tools/address-uiedit-check.ps1` 新增 find case（`AGB_SHELL_FIND=1` +
 `AGB_TEST_FIND_TEXT=alpha`）：日志依次出现边打边搜，最后 `find text='alpha' forward=1`；
-其余三个 case 与 `--ui-shot` 194/194、`fake-engine-check`、`tabsearch-live-check` 均通过。
+其余三个 case 与 `--ui-shot` 194/194、`offline-mode-check`、`tabsearch-live-check` 均通过。
 
 ## 恢复指引
 - surface 模型（菜单/标签搜索/对话框）的设计和待确认的行为变化见

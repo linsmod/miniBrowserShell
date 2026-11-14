@@ -9,6 +9,7 @@
 
 #include "agave_webview.h"
 #include "agb_log.h"
+#include "view_backend.h"
 
 #include <windows.h>
 #include <windowsx.h>
@@ -412,41 +413,20 @@ static void ensureSystemProxy(void)
         GlobalFree(config.lpszAutoConfigUrl);
 }
 
-/* AGB_SHELL_NO_ENGINE=1: create a plain child window instead of a miniblink
- * control. The shell's tab / chrome / focus / address-field path runs exactly as
+/* AGB_SHELL_OFFLINE=1 (or the saved offline backend): create a plain child
+ * window instead of a miniblink control. The shell's tab / chrome / focus / address-field path runs exactly as
  * in a real build, which is how the offscreen address bar is developed: the real
  * control's focus handover deadlocks with a hidden shell
  * (issues/ui-edit-focus-deadlock.md). Nothing loads - this is not for browsing.
  *
- * The shell overrides the environment with the persisted "engine" setting
- * (agave_webview_set_engine_disabled), so the choice survives a restart. */
-static int g_engineOverride = -1;
-
+ * The decision is the shell's (view_backend.h): this adapter only asks whether
+ * it is the backend in use. */
 static int engineDisabled(void)
 {
-    static int off = -1;
-
-    if (g_engineOverride >= 0)
-        return g_engineOverride;
-
-    if (off < 0) {
-        const char* env = getenv("AGB_SHELL_NO_ENGINE");
-
-        off = (env && env[0] && !(env[0] == '0' && env[1] == 0)) ? 1 : 0;
-
-        if (off)
-            agbLog(AGB_LOG_SHELL, "engine disabled: fake views only");
-    }
-
-    return off;
+    return viewBackendIsOffline();
 }
 
-void agave_webview_set_engine_disabled(int disabled)
-{
-    g_engineOverride = disabled ? 1 : 0;
-}
-
-static void registerFakeViewClass(void)
+static void registerOfflineViewClass(void)
 {
     static int registered;
     WNDCLASSEXW wc;
@@ -459,7 +439,7 @@ static void registerFakeViewClass(void)
     wc.lpfnWndProc = DefWindowProcW;
     wc.hInstance = GetModuleHandleW(NULL);
     wc.hbrBackground = CreateSolidBrush(RGB(245, 246, 247));
-    wc.lpszClassName = L"MiniShellFakeView";
+    wc.lpszClassName = L"MiniShellOfflineView";
     RegisterClassExW(&wc);
     registered = 1;
 }
@@ -2065,8 +2045,8 @@ AgaveWebView* agave_webview_create(void* parent, int x, int y, int width, int he
      * placeholder: mbViewSettings.bgColor is what the view shows before any
      * document pixels exist, and it is also the page canvas afterwards. */
     if (engineDisabled()) {
-        registerFakeViewClass();
-        v->hwnd = CreateWindowExW(0, L"MiniShellFakeView", L"",
+        registerOfflineViewClass();
+        v->hwnd = CreateWindowExW(0, L"MiniShellOfflineView", L"",
                                   WS_CHILD | WS_CLIPSIBLINGS, x, y, width, height,
                                   v->parent, NULL, GetModuleHandleW(NULL), NULL);
 
@@ -2085,7 +2065,7 @@ AgaveWebView* agave_webview_create(void* parent, int x, int y, int width, int he
         v->rect.right = x + width;
         v->rect.bottom = y + height;
 
-        agbLog(AGB_LOG_SHELL, "fake view hwnd=%p (no engine, pid=%lu)",
+        agbLog(AGB_LOG_SHELL, "offline view hwnd=%p (no engine, pid=%lu)",
                (void*)v->hwnd, (unsigned long)GetCurrentProcessId());
         return (AgaveWebView*)v;
     }
@@ -2209,7 +2189,7 @@ static void viewFinishDestroy(MbView* v)
         v->wv = NULL;
         v->hwnd = NULL;
     } else if (v->hwnd) {
-        /* Fake view (AGB_SHELL_NO_ENGINE): no engine teardown, just the window. */
+        /* Offline view (no engine): no engine teardown, just the window. */
         DestroyWindow(v->hwnd);
         v->hwnd = NULL;
     }
@@ -2504,13 +2484,13 @@ static const char kSettingsHtml[] =
 "<div class=\"dd-item\" data-value=\"200\">200</div>"
 "</div></div></div></section>"
 
-"<section><h2>Page engine</h2><div class=\"row\"><div>Engine used for pages<br>"
+"<section><h2>Page engine</h2><div class=\"row\"><div>How pages are rendered<br>"
 "<code>Applies after restart</code></div>"
-"<div class=\"dd\" id=\"engineDD\" data-value=\"miniblink\">"
-"<button type=\"button\" class=\"dd-btn\">Miniblink</button>"
+"<div class=\"dd\" id=\"engineDD\" data-value=\"engine\">"
+"<button type=\"button\" class=\"dd-btn\">Built-in engine</button>"
 "<div class=\"dd-menu\">"
-"<div class=\"dd-item\" data-value=\"miniblink\">Miniblink</div>"
-"<div class=\"dd-item\" data-value=\"fake\">Fake (no pages)</div>"
+"<div class=\"dd-item\" data-value=\"engine\">Built-in engine</div>"
+"<div class=\"dd-item\" data-value=\"offline\">Offline (no pages)</div>"
 "</div></div></div></section>"
 
 "<section><h2>Display</h2>"

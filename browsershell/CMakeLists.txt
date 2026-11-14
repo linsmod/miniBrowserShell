@@ -27,6 +27,7 @@ set(SHELL_SOURCES
     src/ui_tabstrip.c
 src/ui_windowctrl.c
 src/ui_textedit.c
+src/view_backend.c
     src/ui_ring.c
     src/ui_focus.c
     src/ui_surface.c

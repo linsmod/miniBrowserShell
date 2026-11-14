@@ -1,11 +1,11 @@
-# tools/address-uiedit-check.ps1 - the offscreen address field (B2.4), fake engine.
+# tools/address-uiedit-check.ps1 - the offscreen address field (B2.4), offline backend.
 #
 # AGB_SHELL_UI_EDIT=1 moves the address pill onto UiTextEdit: the native EDIT is
 # hidden, the shell keeps the keyboard, and WM_CHAR/WM_KEYDOWN are forwarded into
 # the field (typing, arrows, Enter = submit, Esc = cancel); clicking the pill
 # places the caret and dragging selects. With the real engine that focus handover
 # still wedges a hidden shell (issues/ui-edit-focus-deadlock.md), so this check
-# runs on the fake engine: the UI path is identical, nothing loads.
+# runs on the offline backend: the UI path is identical, nothing loads.
 #
 # Cases:
 #   1. type a URL (the activation selected the old one) + Enter -> it replaces
@@ -41,7 +41,7 @@ function Run-Case([string]$name, [string]$typed, [switch]$click, [string]$compos
     $before = if (Test-Path $log) { (Get-Content $log).Count } else { 0 }
 
     $env:AGB_SHELL_HIDDEN = '1'
-    $env:AGB_SHELL_NO_ENGINE = '1'
+    $env:AGB_SHELL_OFFLINE = '1'
     $env:AGB_SHELL_UI_EDIT = '1'
     if ($typed) { $env:AGB_TEST_UI_EDIT = $typed }
     if ($compose) { $env:AGB_TEST_UI_EDIT_COMPOSE = $compose }
@@ -78,7 +78,7 @@ function Run-Case([string]$name, [string]$typed, [switch]$click, [string]$compos
         }
     } finally {
         if (-not $shell.HasExited) { Stop-Process -Id $shell.Id -Force -ErrorAction SilentlyContinue }
-        Remove-Item Env:AGB_SHELL_HIDDEN, Env:AGB_SHELL_NO_ENGINE, Env:AGB_SHELL_UI_EDIT, Env:AGB_TEST_UI_EDIT, Env:AGB_TEST_UI_EDIT_CLICK, Env:AGB_TEST_UI_EDIT_COMPOSE -ErrorAction SilentlyContinue
+        Remove-Item Env:AGB_SHELL_HIDDEN, Env:AGB_SHELL_OFFLINE, Env:AGB_SHELL_UI_EDIT, Env:AGB_TEST_UI_EDIT, Env:AGB_TEST_UI_EDIT_CLICK, Env:AGB_TEST_UI_EDIT_COMPOSE -ErrorAction SilentlyContinue
         Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
     }
 }
@@ -133,7 +133,7 @@ $findPage = Join-Path $findWork 'page.html'
 $findBefore = if (Test-Path $log) { (Get-Content $log).Count } else { 0 }
 
 $env:AGB_SHELL_HIDDEN = '1'
-$env:AGB_SHELL_NO_ENGINE = '1'
+$env:AGB_SHELL_OFFLINE = '1'
 $env:AGB_SHELL_UI_EDIT = '1'
 $env:AGB_SHELL_FIND = '1'
 $env:AGB_TEST_FIND_TEXT = 'alpha'
@@ -155,7 +155,7 @@ try {
     "find:  $($searched.Count) search(es)"
 } finally {
     if (-not $findShell.HasExited) { Stop-Process -Id $findShell.Id -Force -ErrorAction SilentlyContinue }
-    Remove-Item Env:AGB_SHELL_HIDDEN, Env:AGB_SHELL_NO_ENGINE, Env:AGB_SHELL_UI_EDIT, Env:AGB_SHELL_FIND, Env:AGB_TEST_FIND_TEXT -ErrorAction SilentlyContinue
+    Remove-Item Env:AGB_SHELL_HIDDEN, Env:AGB_SHELL_OFFLINE, Env:AGB_SHELL_UI_EDIT, Env:AGB_SHELL_FIND, Env:AGB_TEST_FIND_TEXT -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $findWork -ErrorAction SilentlyContinue
 }
 

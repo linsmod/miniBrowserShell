@@ -327,3 +327,13 @@ paint callback thread=32016  host (calling) thread=32016  (same thread)
 - 非 Windows 宿主：API 里只有 `mbCreateWebViewBindGtkWindow`（GTK 绑定），文件说明也写"目前仅支持 Windows"。
   想在 Linux/macOS 宿主里用，需要另行评估，不要假设可用。
 - 拖动/触控（`mbSetTouchEnabled`、`mbSetSystemTouchEnabled`）：导出存在，未验证。
+## 与 offline backend 的关系（2026-11-15）
+
+外壳的视图后端由 `browsershell/src/view_backend.h` 选择：`engine`（现在的窗口控件）或
+`offline`（每个标签一个普通子窗口，不创建引擎，不加载页面）。目前 `offline` 只是占位实现，
+用来在没有引擎时开发、测试 UI。
+
+本文验证的"无控件离屏渲染"是 `offline` 后端未来的正式实现：`mbCreateWebView` 不建窗口 +
+`mbOnPaintBitUpdated` 收帧 + `mbFire*Event` 输入，正好接在这张后端表上。接入时把
+`AgaveWebView` 的 45 个入口收进 vtable，让每个后端只实现一张表；顺序上先落离屏后端，
+再考虑第二个引擎。

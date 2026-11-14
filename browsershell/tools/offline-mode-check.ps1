@@ -1,19 +1,19 @@
-# tools/fake-engine-check.ps1 - the page engine switch: env, persisted pref.
+# tools/offline-mode-check.ps1 - the view backend switch: env, persisted pref.
 #
-# AGB_SHELL_NO_ENGINE=1 (or the saved "engine=fake" preference, which is what the
+# AGB_SHELL_OFFLINE=1 (or the saved "engine=offline" preference, which is what the
 # settings page and the app menu write) replaces every tab's control with a plain
 # child window: no miniblink, nothing loads. The shell's tab / chrome / focus /
 # address-field path still runs, which is the development mode for UI work such
 # as the offscreen address field (issues/ui-edit-focus-deadlock.md).
 #
 # Cases:
-#   1. env switch on -> fake view, shell alive.
-#   2. saved engine=fake, no env -> fake view (the setting survives a restart).
-#   3. saved engine=miniblink -> no fake view, real engine path boots.
+#   1. env switch on -> offline view, shell alive.
+#   2. saved engine=offline, no env -> offline view (the setting survives a restart).
+#   3. saved engine=engine -> no offline view, real engine path boots.
 #
 # Headless: hidden shell, a local page URL, no desktop input.
 #
-#   pwsh -File tools\fake-engine-check.ps1
+#   pwsh -File tools\offline-mode-check.ps1
 param(
     [int]$AliveMs = 3000
 )
@@ -30,14 +30,14 @@ function Run-Case([string]$name, [string]$prefs, [switch]$envSwitch) {
     New-Item -ItemType Directory -Force $profile | Out-Null
 
     $page = Join-Path $work 'page.html'
-    '<!DOCTYPE html><html><body>fake engine</body></html>' | Set-Content -Encoding UTF8 $page
+    '<!DOCTYPE html><html><body>offline mode</body></html>' | Set-Content -Encoding UTF8 $page
 
     if ($prefs) { Set-Content -Encoding ASCII (Join-Path $profile 'prefs.txt') $prefs }
 
     $before = if (Test-Path $log) { (Get-Content $log).Count } else { 0 }
 
     $env:AGB_SHELL_HIDDEN = '1'
-    if ($envSwitch) { $env:AGB_SHELL_NO_ENGINE = '1' }
+    if ($envSwitch) { $env:AGB_SHELL_OFFLINE = '1' }
     $shell = Start-Process -FilePath $exe `
         -ArgumentList @('--userdata', $profile,
                         ('file:///' + ($page -replace '\\', '/'))) `
@@ -53,7 +53,7 @@ function Run-Case([string]$name, [string]$prefs, [switch]$envSwitch) {
         }
 
         $alive = -not $shell.HasExited
-        $fake = @($lines | Where-Object { $_ -match 'fake view hwnd=' })
+        $offline = @($lines | Where-Object { $_ -match 'offline view hwnd=' })
         $created = @($lines | Where-Object { $_ -match 'tab create index=' })
         $crash = Get-ChildItem (Join-Path $work 'agb_crash*.txt') -ErrorAction SilentlyContinue
 
@@ -70,13 +70,13 @@ function Run-Case([string]$name, [string]$prefs, [switch]$envSwitch) {
 
         return [pscustomobject]@{
             Name = $name
-            Fake = $fake.Count
+            Offline = $offline.Count
             Tabs = $created.Count
         }
     } finally {
         if (-not $shell.HasExited) { Stop-Process -Id $shell.Id -Force -ErrorAction SilentlyContinue }
         Remove-Item Env:AGB_SHELL_HIDDEN -ErrorAction SilentlyContinue
-        Remove-Item Env:AGB_SHELL_NO_ENGINE -ErrorAction SilentlyContinue
+        Remove-Item Env:AGB_SHELL_OFFLINE -ErrorAction SilentlyContinue
         Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
     }
 }
@@ -85,20 +85,20 @@ $problems = @()
 
 $one = Run-Case 'env switch' '' -envSwitch
 if (-not $one) { exit 1 }
-if ($one.Fake -lt 1) { $problems += 'env switch: no fake view was created' }
+if ($one.Offline -lt 1) { $problems += 'env switch: no offline view was created' }
 
-$two = Run-Case 'saved engine=fake' "engine=fake`n"
+$two = Run-Case 'saved engine=offline' "engine=offline`n"
 if (-not $two) { exit 1 }
-if ($two.Fake -lt 1) { $problems += 'saved engine=fake: no fake view was created' }
+if ($two.Offline -lt 1) { $problems += 'saved engine=offline: no offline view was created' }
 
-$three = Run-Case 'saved engine=miniblink' "engine=miniblink`n"
+$three = Run-Case 'saved engine=engine' "engine=engine`n"
 if (-not $three) { exit 1 }
-if ($three.Fake -ne 0) { $problems += 'saved engine=miniblink: a fake view was created' }
-if ($three.Tabs -lt 1) { $problems += 'saved engine=miniblink: no tab was created' }
+if ($three.Offline -ne 0) { $problems += 'saved engine=engine: an offline view was created' }
+if ($three.Tabs -lt 1) { $problems += 'saved engine=engine: no tab was created' }
 
-"env switch: $($one.Fake) fake view(s)"
-"saved engine=fake: $($two.Fake) fake view(s)"
-"saved engine=miniblink: $($three.Fake) fake view(s), $($three.Tabs) tab(s)"
+"env switch: $($one.Offline) offline view(s)"
+"saved engine=offline: $($two.Offline) offline view(s)"
+"saved engine=engine: $($three.Offline) offline view(s), $($three.Tabs) tab(s)"
 
 if ($problems.Count -gt 0) {
     'FAIL: ' + ($problems -join '; ')
