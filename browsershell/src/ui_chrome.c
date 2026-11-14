@@ -448,38 +448,22 @@ void uiChromePaintFindOverlay(UiChrome* chrome, UiPainter* painter)
     uiFindBarPaint(&ctx, painter);
     paintKeyboardFocus(chrome, painter, ctx.dx, ctx.dy);
 }
-
 /* The status bubble is painted into its own overlay window (like the find bar):
- * rounded card and the message. */
-static void paintStatusBubble(UiChrome* chrome, UiPainter* painter, int dx, int dy)
-{
-    UiTheme* theme = &chrome->theme;
-    UiStatusBar* bar = &chrome->statusbar;
-    UiRect rect = uiRectMake(bar->rect.x + dx, bar->rect.y + dy,
-                             bar->rect.w, bar->rect.h);
-    UiRect text = uiRectMake(bar->text.x + dx, bar->text.y + dy,
-                             bar->text.w, bar->text.h);
-
-    if (bar->rect.w <= 0 || bar->rect.h <= 0)
-        return;
-
-    /* Same colours as the active tab (surface + text): the bubble is part of the
-     * shell's own chrome, not a page overlay, and it should read as one family
-     * with the tab it belongs to. */
-    uiFillRoundRect(painter, rect, scale(theme, 8), theme->surface);
-    uiStrokeRoundRect(painter, rect, scale(theme, 8), theme->border, 1.0f);
-
-    uiText(painter, chrome->model.status, text, theme->font_small,
-           theme->text, UI_ALIGN_LEFT);
-}
-
+ * rounded card and the message. The component owns the offset. */
 void uiChromePaintStatusOverlay(UiChrome* chrome, UiPainter* painter)
 {
+    UiStatusBarPaint ctx;
+
     if (!chrome || !painter)
         return;
 
-    paintStatusBubble(chrome, painter,
-                      -chrome->statusbar.rect.x, -chrome->statusbar.rect.y);
+    ctx.bar = &chrome->statusbar;
+    ctx.theme = &chrome->theme;
+    ctx.status = chrome->model.status;
+    ctx.dx = -chrome->statusbar.rect.x;
+    ctx.dy = -chrome->statusbar.rect.y;
+
+    uiStatusBarPaint(&ctx, painter);
 }
 
 /* The keyboard focus ring for the painted buttons. Chrome lights the whole

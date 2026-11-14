@@ -11,6 +11,7 @@
 #include "ui_widgets.h"
 #include "ui_toolbar.h"
 #include "ui_findbar.h"
+#include "ui_statusbar.h"
 
 /* Command IDs. main.c aliases ID_* to these; the numbers are the historical
  * WM_COMMAND IDs and must not change (menu handlers/probes grep them). */
@@ -40,11 +41,6 @@ typedef struct {
     /* A click landed on the address/find field chrome; 1 = address, 2 = find. */
     void (*focus_field)(void* user, int field);
 } UiChromeCallbacks;
-
-typedef struct {
-    UiRect rect;
-    UiRect text;
-} UiStatusBar;
 
 typedef struct UiChrome {
     UiTheme theme;
