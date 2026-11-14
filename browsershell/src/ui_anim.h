@@ -47,7 +47,9 @@ int  uiAnimRectActive(const UiAnimRect* r);
 /* Rounded device-pixel rect for painting/hit testing. */
 void uiAnimRectInts(const UiAnimRect* r, int* x, int* y, int* w, int* h);
 
-/* AGB_ANIM_SLOW: 1 by default. 10/100 stretches every animation for inspection. */
+/* AGB_ANIM_SLOW / the settings page: 1 = normal, 0 = off (instant), 10/100 =
+ * stretched for inspection. */
 int  uiAnimSlowFactor(void);
+void uiAnimSetSlowFactor(int factor);
 
 #endif /* AGAVE_UI_ANIM_H */

@@ -655,11 +655,12 @@ typedef struct {
     int zoom;      /* default page zoom for new tabs, percent */
     int startup;   /* 0 new tab page, 1 continue where you left off,
                     * 2 open the pages below (Chrome's "On startup") */
+    int anim;      /* animation speed: 1 normal, 0 off, 10/100 slow */
     char pages[8][512];
     int pageCount;
 } ShellPreferences;
 
-static ShellPreferences g_prefs = { 0, 100, 0 };
+static ShellPreferences g_prefs = { 0, 100, 0, 1 };
 
 #define MAX_STARTUP_PAGES ((int)(sizeof(g_prefs.pages) / sizeof(g_prefs.pages[0])))
 
@@ -753,9 +754,9 @@ static void prefsSave(void)
         return;
     }
 
-    fprintf(file, "search=%s\nzoom=%d\nstartup=%d\nrestore=%d\n",
+    fprintf(file, "search=%s\nzoom=%d\nstartup=%d\nanim=%d\nrestore=%d\n",
             kEngineNames[g_prefs.search], g_prefs.zoom, g_prefs.startup,
-            g_prefs.startup == 1 ? 1 : 0);
+            g_prefs.anim, g_prefs.startup == 1 ? 1 : 0);
 
     for (i = 0; i < g_prefs.pageCount; ++i)
         fprintf(file, "page=%s\n", g_prefs.pages[i]);
@@ -816,6 +817,13 @@ static void prefsLoad(void)
             }
         } else if (!strcmp(line, "page")) {
             startupPageAdd(value);
+        } else if (!strcmp(line, "anim")) {
+            int v = atoi(value);
+
+            /* 0 off, 1 normal, 10/100 slow. Anything else is a typo, not a
+             * speed: keep the current value. */
+            if (v == 0 || (v >= 1 && v <= 1000))
+                g_prefs.anim = v;
         } else if (!strcmp(line, "restore")) {
             /* Previous release: a plain restore flag. Applied below only when
              * the file has no "startup" line. */
@@ -855,6 +863,7 @@ static void shellStateInit(void)
     dataDirInit();
     themePrefLoad();
     prefsLoad();
+    uiAnimSetSlowFactor(g_prefs.anim);
     loadBookmarks();
     loadHistory();
 }
@@ -5246,6 +5255,9 @@ static void settingsSendAll(AgaveWebView* view)
     _snprintf(number, sizeof(number), "%d", g_prefs.startup);
     settingsSend(view, "startup", number);
 
+    _snprintf(number, sizeof(number), "%d", g_prefs.anim);
+    settingsSend(view, "anim", number);
+
     _snprintf(number, sizeof(number), "%d", g_prefs.pageCount);
     settingsSend(view, "pages", number);
 
@@ -5331,6 +5343,15 @@ static void settingsApply(const char* key, const char* value)
         if (themePrefFromName(value, &pref)) {
             agbLog(AGB_LOG_SHELL, "settings: theme -> %s", value);
             applyThemePref(pref);
+        }
+    } else if (!strcmp(key, "anim")) {
+        int v = atoi(value);
+
+        if (v == 0 || (v >= 1 && v <= 1000)) {
+            agbLog(AGB_LOG_SHELL, "settings: anim -> %d", v);
+            g_prefs.anim = v;
+            uiAnimSetSlowFactor(v);
+            prefsSave();
         }
     } else if (!strcmp(key, "search")) {
         int i;

@@ -435,6 +435,15 @@ headless 测试只覆盖菜单的几何与模型（`--ui-shot --ui-menu`），**
 新增断言 `anim-tick-marks-dirty`：tick 必须让 `uiChromeTakeDirty` 返回非空。
 真实窗口的观感需要人工确认（本任务不移动真实鼠标）。
 
+## 动画速度（设置页）
+
+设置页 **Display → Animation speed**：`Off` / `Normal` / `Slow (10x)` / `Very slow (100x)`。
+
+- 存 `<profile>/prefs.txt` 的 `anim=`，启动时 `uiAnimSetSlowFactor(g_prefs.anim)`。
+- `settingsApply("anim", v)` 立即改运行时系数并 `prefsSave()`，不用重启。
+- `AGB_ANIM_SLOW` 仍作为首启默认值（prefs 没有 `anim` 时生效），方便自动化。
+- `anim=0` 表示动画关闭（`progress()` 直接返回 1）。
+
 ## 测试钩子：AGB_ANIM_SLOW
 
 `AGB_ANIM_SLOW=10` 把所有动画放慢 10 倍（`ui_anim.c` 在 `progress()` 里乘系数，进程内读一次）。

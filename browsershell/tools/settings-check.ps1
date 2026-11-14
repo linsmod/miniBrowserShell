@@ -39,6 +39,15 @@ var ddOpen = s.classList.contains('open');
 s.querySelector('.dd-item[data-value=bing]').click();
 var ddPick = s.getAttribute('data-value');
 var ddClosed = !s.classList.contains('open');
+
+/* Animation speed (Display): the default is Normal, and picking a value has to
+ * reach the host (it persists and rescales ui_anim at runtime). */
+var an = document.getElementById('animDD');
+var animBefore = an ? an.getAttribute('data-value') : '';
+an.querySelector('.dd-btn').click();
+an.querySelector('.dd-item[data-value="100"]').click();
+var animAfter = an.getAttribute('data-value');
+
 probeExit('theme=' + theme + '|search=' + search + '|zoom=' + zoom +
           '|startupBefore=' + startupBefore +
           '|rowHiddenBefore=' + rowHiddenBefore +
@@ -67,7 +76,8 @@ probeExit('theme=' + theme + '|search=' + search + '|zoom=' + zoom +
           '|enginehash=' + document.getElementById('enginehash').textContent +
           '|launch=' + document.getElementById('launch').textContent +
           '|env=' + document.getElementById('env').textContent +
-          '|ddOpen=' + ddOpen + '|ddPick=' + ddPick + '|ddClosed=' + ddClosed);
+          '|ddOpen=' + ddOpen + '|ddPick=' + ddPick + '|ddClosed=' + ddClosed +
+          '|animBefore=' + animBefore + '|animAfter=' + animAfter);
 '@
 
 $evalFile = Join-Path $env:TEMP 'mb-settings-check.js'
@@ -155,6 +165,13 @@ if (-not $fields['downloads']) { $problems += 'downloads is empty (host never an
 if ($fields['ddOpen'] -ne 'true') { $problems += "dropdown did not open on the first click (ddOpen='$($fields['ddOpen'])')" }
 if ($fields['ddPick'] -ne 'bing') { $problems += "dropdown pick did not stick (ddPick='$($fields['ddPick'])')" }
 if ($fields['ddClosed'] -ne 'true') { $problems += 'dropdown stayed open after picking' }
+# Animation speed lives on the Display section: Normal by default, and the pick
+# reaches the host (which persists it and rescales ui_anim at runtime).
+if ($fields['animBefore'] -ne '1') { $problems += "animation default='$($fields['animBefore'])' instead of 1 (Normal)" }
+if ($fields['animAfter'] -ne '100') { $problems += "animation pick did not stick ('$($fields['animAfter'])')" }
+if (@($newLog | Where-Object { $_ -match 'settings: anim -> 100' }).Count -eq 0) {
+    $problems += 'the host never applied anim=100'
+}
 if ($fields['scale'] -notmatch '^[0-9]+%$') { $problems += "scale='$($fields['scale'])'" }
 if ($fields['dpi'] -notmatch '^[0-9]+ dpi$') { $problems += "dpi='$($fields['dpi'])'" }
 

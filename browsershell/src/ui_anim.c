@@ -10,24 +10,35 @@
  * motion, short enough not to sit in front of the user's click. */
 #define UI_ANIM_MS 150
 
-/* Test hook: AGB_ANIM_SLOW=10 stretches every animation ten times so a human
- * can watch a 150 ms fade in slow motion. Read once, process wide. */
+/* AGB_ANIM_SLOW / the settings page: 1 = normal, 0 = off (instant), 10/100 =
+ * stretched for inspection. Process wide, read once until the page changes it. */
+static int g_anim_scale;
+static int g_anim_scale_read;
+
 int uiAnimSlowFactor(void)
 {
-    static int scale;
-    static int read;
-
-    if (!read) {
+    if (!g_anim_scale_read) {
         const char* value = getenv("AGB_ANIM_SLOW");
 
-        scale = value ? atoi(value) : 1;
-        if (scale <= 0)
-            scale = 1;
+        g_anim_scale = value ? atoi(value) : 1;
+        if (g_anim_scale < 0)
+            g_anim_scale = 1;
 
-        read = 1;
+        g_anim_scale_read = 1;
     }
 
-    return scale;
+    return g_anim_scale;
+}
+
+void uiAnimSetSlowFactor(int factor)
+{
+    if (factor < 0)
+        factor = 0;
+    if (factor > 1000)
+        factor = 1000;
+
+    g_anim_scale = factor;
+    g_anim_scale_read = 1;
 }
 
 static int animScale(void)
@@ -59,6 +70,11 @@ static float progress(unsigned t0, int duration, unsigned now)
 
     elapsed = (now > t0) ? now - t0 : 0;
     span = (float)duration * (float)animScale();
+
+    /* factor 0 = animations off: land on the target in the same frame. */
+    if (span <= 0.0f)
+        return 1.0f;
+
     t = (float)elapsed / span;
 
     if (t > 1.0f)
