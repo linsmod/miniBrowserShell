@@ -252,6 +252,8 @@ typedef struct { UiFocusSurfaceState surface[UI_FOCUS_SURFACE_COUNT]; int active
 
 ## 恢复指引
 
+- surface 模型（菜单/标签搜索/对话框）的设计和待确认的行为变化见
+  `docs/design-surface-manager.md`；实现前先读它。
 - 构建：`browsershell/build.bat` 或
   `Get-Process minishell -ErrorAction SilentlyContinue | Stop-Process -Force; cmake --build build-msvc --config Release`（工作目录 `browsershell/`）。
 - 只允许 `browsershell/build-msvc`，不要新建构建目录。
