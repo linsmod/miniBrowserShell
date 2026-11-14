@@ -529,6 +529,8 @@ $env:AGB_ANIM_SLOW=10; .\build-msvc\Release\minishell.exe
 已知几何限制：**关最右标签时 X 不可能落在指针下**——指针在行的右端，没有任何标签在那里；
 grow 只能把行撑到自然宽度上限。真实日志（4 个标签、关最右）：`chip=851 cursor=1127`。
 
+## 恢复指引
+
 - surface 模型（菜单/标签搜索/对话框）的设计和待确认的行为变化见
   `docs/design-surface-manager.md`；实现前先读它。
 - 构建：`browsershell/build.bat` 或
