@@ -62,6 +62,10 @@ void uiTabSearchRefresh(const UiTabSearchItem* items, int count);
 void uiTabSearchClose(void);
 int  uiTabSearchIsOpen(void);
 
+/* Headless hook: the popup's rendered surface (top-down 32bpp premultiplied
+ * ARGB) from the last paint. Returns 0 before the first render. */
+int  uiTabSearchSurface(const unsigned char** bits, int* width, int* height);
+
 /* Keyboard from the shell's loop: WM_KEYDOWN and WM_CHAR. */
 void uiTabSearchKey(UINT message, WPARAM wParam, LPARAM lParam);
 

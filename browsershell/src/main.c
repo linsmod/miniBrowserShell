@@ -1123,6 +1123,11 @@ static int nextNewTabSlot(void)
     return nextFreeTab();
 }
 
+/* The tab search popup lists this window's tabs; syncChrome() is the single
+ * place that turns the tab model into a snapshot, so the popup pulls from here
+ * instead of every create/close/title path remembering to push. */
+static void syncTabSearch(void);
+
 /* One place that turns ShellWindow state into the chrome's value snapshot.
  * Components never look at Tab/ShellWindow; the UI test feeds this struct
  * directly. Called from paint/status/layout paths, so it must stay cheap. */
@@ -1181,6 +1186,8 @@ static void syncChrome(void)
     model->status[sizeof(model->status) - 1] = 0;
 
     uiChromeSync(&g_cur->chrome);
+
+    syncTabSearch();
 }
 
 static int shellFrameBorder(HWND hwnd);
@@ -12925,6 +12932,7 @@ static HWND createStatusOverlay(ShellWindow* win)
 
 static UiTabSearchItem g_tabSearchItems[UI_TABSEARCH_MAX_ITEMS];
 static int g_tabSearchItemCount;
+static unsigned g_tabSearchSig;
 
 /* Snapshot of this window's open + recently closed tabs. The popup copies it,
  * so the indices the callbacks receive stay valid until the next refresh. */
@@ -12990,13 +12998,67 @@ static void fillTabSearchItems(void)
     }
 }
 
+/* What the popup lists: the open tabs (slot, creation order, title, URL) and
+ * the recently closed ones. The "just now" labels drift on their own and do not
+ * count, so the rows are not rebuilt for them. */
+static unsigned tabSearchHash(unsigned h, const void* data, size_t len)
+{
+    const unsigned char* p = (const unsigned char*)data;
+    size_t i;
+
+    for (i = 0; i < len; ++i)
+        h = (h ^ p[i]) * 16777619u;
+
+    return h;
+}
+
+static unsigned tabSearchSignature(void)
+{
+    unsigned h = 2166136261u;
+    int i;
+
+    for (i = 0; i < MAX_TABS; ++i) {
+        if (!g_tabs[i].used || !g_tabs[i].url[0])
+            continue;
+
+        h = tabSearchHash(h, &i, sizeof(i));
+        h = tabSearchHash(h, &g_tabs[i].createdSeq, sizeof(g_tabs[i].createdSeq));
+        h = tabSearchHash(h, g_tabs[i].title, strlen(g_tabs[i].title) + 1);
+        h = tabSearchHash(h, g_tabs[i].url, strlen(g_tabs[i].url) + 1);
+    }
+
+    h = tabSearchHash(h, &g_closedCount, sizeof(g_closedCount));
+
+    for (i = 0; i < g_closedCount; ++i) {
+        h = tabSearchHash(h, g_closed[i].title, strlen(g_closed[i].title) + 1);
+        h = tabSearchHash(h, g_closed[i].url, strlen(g_closed[i].url) + 1);
+    }
+
+    return h;
+}
+
+/* The popup is open: keep its list in step with the tab model. Called from
+ * syncChrome(), which every tab create/close/title/URL change already passes
+ * through, and skips the refresh when the list is unchanged. */
 static void syncTabSearch(void)
 {
+    unsigned signature;
+
     if (!uiTabSearchIsOpen() || !g_cur)
         return;
 
+    signature = tabSearchSignature();
+
+    if (signature == g_tabSearchSig)
+        return;
+
+    g_tabSearchSig = signature;
+
     fillTabSearchItems();
     uiTabSearchRefresh(g_tabSearchItems, g_tabSearchItemCount);
+
+    agbLog(AGB_LOG_SHELL, "tab search: refresh items=%d (pid=%lu)",
+           g_tabSearchItemCount, (unsigned long)GetCurrentProcessId());
 }
 
 static void onTabSearchActivate(void* user, int index)
@@ -13099,6 +13161,8 @@ static void toggleTabSearchPopup(void)
         agbLog(AGB_LOG_SHELL, "tab search: no tabs to list");
         return;
     }
+
+    g_tabSearchSig = tabSearchSignature();
 
     memset(&callbacks, 0, sizeof(callbacks));
     callbacks.user = g_cur;
@@ -14011,6 +14075,28 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
                 uiTabSearchKey(WM_KEYDOWN, VK_DOWN, 0);
 
             uiTabSearchKey(WM_KEYDOWN, VK_RETURN, 0);
+        }
+
+        /* AGB_TEST_TABSEARCH_SHOT=<png>: dump the popup's own surface, so the
+         * rendered text can be inspected headlessly (the layered popup is never
+         * shown in a hidden run). */
+        {
+            const char* shot = getenv("AGB_TEST_TABSEARCH_SHOT");
+
+            if (shot && shot[0]) {
+                const unsigned char* bits = NULL;
+                int w = 0;
+                int h = 0;
+
+                if (uiTabSearchSurface(&bits, &w, &h))
+                    agbLog(AGB_LOG_SHELL, "test: tab search surface %dx%d -> %s",
+                           w, h, shot);
+                else
+                    agbLog(AGB_LOG_SHELL, "test: tab search has no surface");
+
+                if (bits && shotWritePng(shot, bits, w, h, w * 4) != 1)
+                    agbLog(AGB_LOG_SHELL, "test: tab search surface dump failed");
+            }
         }
     }
 

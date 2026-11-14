@@ -1270,6 +1270,21 @@ int uiTabSearchIsOpen(void)
     return g_ts.hwnd && g_ts.open;
 }
 
+int uiTabSearchSurface(const unsigned char** bits, int* width, int* height)
+{
+    if (!g_ts.bits || g_ts.surface_w <= 0 || g_ts.surface_h <= 0)
+        return 0;
+
+    if (bits)
+        *bits = (const unsigned char*)g_ts.bits;
+    if (width)
+        *width = g_ts.surface_w;
+    if (height)
+        *height = g_ts.surface_h;
+
+    return 1;
+}
+
 void uiTabSearchKey(UINT message, WPARAM wParam, LPARAM lParam)
 {
     if (!g_ts.hwnd || !uiTabSearchIsOpen())
