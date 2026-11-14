@@ -174,6 +174,11 @@ typedef struct ShellWindow {
     int           used;
     HWND          hwnd;
     HWND          address, findEdit;
+    /* Offscreen address field (AGB_SHELL_UI_EDIT=1): the pill is painted by the
+     * UI layer and the shell routes keys into it; the native EDIT stays hidden. */
+    UiTextEdit    addressEdit;
+    int           addressActive;
+    int           addressSwallow;   /* drop the WM_CHAR that follows Enter/Esc */
     HWND          findBar;       /* find overlay: child window above the view */
     HWND          statusBar;     /* status bubble: bottom-left overlay */
     UiChrome      chrome;
@@ -295,6 +300,18 @@ static void tabLoadCachedIcon(Tab* tab);
 enum { FOCUS_PAGE = 0, FOCUS_ADDRESS, FOCUS_FIND, FOCUS_CHROME };
 
 static int g_focusOwner = FOCUS_PAGE;
+
+/* AGB_SHELL_UI_EDIT=1: the address pill is painted and edited by the UI layer
+ * (UiTextEdit) instead of hosting the native EDIT. Opt-in while the input path
+ * is finished; the native field stays the fallback. */
+static int g_uiEditMode;
+
+/* AGB_TEST_UI_EDIT: URL typed by the headless hook (see WinMain). */
+static char g_testUiEditText[MAX_PATH_CHARS];
+
+/* Posted by closeAddressField(): the page regains the keyboard once the current
+ * message is done (SetFocus on a view mid-navigation blocks in the engine). */
+#define SHELL_RESTORE_PAGE_FOCUS (WM_APP + 41)
 
 /* Host-side inspect marker (see ui_inspect.c): the page reports the target rect,
  * the shell paints it. Declared here because layoutAll/setActiveTab touch it. */
@@ -1165,10 +1182,19 @@ static void syncChrome(void)
 
         /* The new tab page is an empty omnibox, like every browser's: showing
          * "minishell://newtab" there reads like a web address. */
-        if (!strcmp(tab->url, NEW_TAB_URL))
+        if (g_uiEditMode && g_cur && g_cur->addressActive) {
+            /* The user is typing in the offscreen field: paint what they see,
+             * not the URL the tab is still on. */
+            _snprintf(model->address, sizeof(model->address), "%s",
+                      g_cur->addressEdit.text);
+        } else if (!strcmp(tab->url, NEW_TAB_URL)) {
             model->address[0] = 0;
-        else
+        } else {
             _snprintf(model->address, sizeof(model->address), "%s", tab->url);
+        }
+
+        g_cur->chrome.address_field =
+            (g_uiEditMode && g_cur->addressActive) ? &g_cur->addressEdit : NULL;
     }
 
     _snprintf(model->status, sizeof(model->status), "%s", g_status);
@@ -4622,6 +4648,8 @@ static void createTab(const char* url)
 /* AGB_TEST_NEW_TAB_MS: opens a tab with createTab() (what Ctrl+T and "+" call)
  * after a delay, so the slot it picks can be checked after a close. */
 #define TEST_NEW_TAB_TIMER     6
+/* AGB_TEST_UI_EDIT: type into the offscreen address field from the message loop. */
+#define TEST_UI_EDIT_TIMER     7
 /* One frame clock for the chrome's hover fades; armed on mouse activity and
  * killed by uiChromeTick() when nothing is left to animate. */
 #define CHROME_ANIM_TIMER      5
@@ -6453,6 +6481,126 @@ static void onChromeTabSearch(void* user)
     toggleTabSearchPopup();
 }
 
+/* Hands the keyboard to the address pill. With the offscreen field on, the
+ * native EDIT is never focused: the shell keeps the keyboard, paints the text
+ * from UiTextEdit and forwards keys itself. */
+static void focusAddressField(ShellWindow* win)
+{
+    if (!win)
+        return;
+
+    if (!g_uiEditMode) {
+        if (win->address) {
+            g_focusOwner = FOCUS_ADDRESS;
+            SetFocus(win->address);
+            SendMessageW(win->address, EM_SETSEL, (WPARAM)0, (LPARAM)-1);
+        }
+        return;
+    }
+
+    releasePageFocus();
+    g_focusOwner = FOCUS_ADDRESS;
+    win->addressActive = 1;
+    win->addressSwallow = 0;
+
+    {
+        const char* url = g_tabs[g_activeTab].used ? g_tabs[g_activeTab].url : "";
+
+        if (!strcmp(url, NEW_TAB_URL))
+            url = "";
+
+        uiTextEditSetText(&win->addressEdit, url);
+        uiTextEditSelectAll(&win->addressEdit);
+    }
+
+    /* The shell window owns the keys now; the page was told to drop focus. */
+    SetFocus(win->hwnd);
+    InvalidateRect(win->hwnd, &win->chrome.toolbar.address, FALSE);
+}
+
+/* Escape / submit: drop the edit, show the URL the tab is really on, hand the
+ * keyboard back to the page (posted: SetFocus on a view can block). */
+static void closeAddressField(ShellWindow* win)
+{
+    if (!win || !win->addressActive)
+        return;
+
+    win->addressActive = 0;
+    win->chrome.address_field = NULL;
+    uiTextEditSetComposition(&win->addressEdit, NULL);
+    InvalidateRect(win->hwnd, &win->chrome.toolbar.address, FALSE);
+    PostMessageA(win->hwnd, SHELL_RESTORE_PAGE_FOCUS, 0, 0);
+}
+
+/* One key press for the offscreen address field: the shell keeps the keyboard,
+ * so WM_CHAR/WM_KEYDOWN arrive here instead of a native EDIT. */
+static void addressFieldKey(ShellWindow* win, UINT message, WPARAM key)
+{
+    UiTextEditAction action;
+    int ctrl;
+    int shift;
+
+    if (!win || !win->addressActive)
+        return;
+
+    if (message == WM_CHAR) {
+        if (win->addressSwallow) {
+            win->addressSwallow = 0;
+            return;
+        }
+
+        if (key < 32 || key == 127)
+            return;
+
+        if (uiTextEditKey(&win->addressEdit, 0, (unsigned)key, 0, 0) ==
+            UI_TEXTEDIT_ACTION_CHANGED)
+            InvalidateRect(win->hwnd, &win->chrome.toolbar.address, FALSE);
+
+        return;
+    }
+
+    if (key == VK_TAB) {
+        closeAddressField(win);
+        return;
+    }
+
+    ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+
+    action = uiTextEditKey(&win->addressEdit, (int)key, 0, ctrl, shift);
+
+    switch (action) {
+    case UI_TEXTEDIT_ACTION_CHANGED:
+    case UI_TEXTEDIT_ACTION_CARET:
+        InvalidateRect(win->hwnd, &win->chrome.toolbar.address, FALSE);
+        break;
+
+    case UI_TEXTEDIT_ACTION_SUBMIT: {
+        char text[MAX_PATH_CHARS];
+
+        _snprintf(text, sizeof(text), "%s", win->addressEdit.text);
+        text[sizeof(text) - 1] = 0;
+        win->addressSwallow = 1;
+
+        agbLog(AGB_LOG_SHELL, "address ui-edit submit: %s (pid=%lu)", text,
+               (unsigned long)GetCurrentProcessId());
+
+        closeAddressField(win);
+        navigateActive(text, 0, "enter");
+        break;
+    }
+
+    case UI_TEXTEDIT_ACTION_CANCEL:
+        win->addressSwallow = 1;
+        closeAddressField(win);
+        break;
+
+    default:
+        /* COPY / CUT / PASTE stay with the shell (B2.5). */
+        break;
+    }
+}
+
 static void onChromeFocusField(void* user, int field)
 {
     ShellWindow* win = (ShellWindow*)user;
@@ -6465,8 +6613,7 @@ static void onChromeFocusField(void* user, int field)
     if (field == 1 && g_address) {
         releasePageFocus();
         g_focusOwner = FOCUS_ADDRESS;
-        SetFocus(g_address);
-        SendMessageW(g_address, EM_SETSEL, (WPARAM)0, (LPARAM)-1);
+        focusAddressField(win);
     } else if (field == 2 && g_findEdit) {
         releasePageFocus();
         g_focusOwner = FOCUS_FIND;
@@ -6479,6 +6626,11 @@ static LRESULT CALLBACK shellProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM
 static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
     switch (message) {
+    case SHELL_RESTORE_PAGE_FOCUS:
+        if (!g_cur || !g_cur->addressActive)
+            focusPage();
+        return 0;
+
     case AGW_SHELL_CLOSE_TAB: {
         int i;
 
@@ -6808,6 +6960,28 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
 
             if (g_testCursorSet)
                 SetTimer(hwnd, TEST_SLIDE_END_TIMER, 400, NULL);
+            return 0;
+        }
+
+        if (wParam == TEST_UI_EDIT_TIMER) {
+            ShellWindow* win = g_cur;
+            int i;
+
+            KillTimer(hwnd, TEST_UI_EDIT_TIMER);
+
+            if (!win || !g_testUiEditText[0])
+                return 0;
+
+            agbLog(AGB_LOG_SHELL, "test: ui-edit start (pid=%lu)",
+                   (unsigned long)GetCurrentProcessId());
+
+            focusAddressField(win);
+
+            for (i = 0; g_testUiEditText[i]; ++i)
+                PostMessageA(hwnd, WM_CHAR,
+                             (WPARAM)(unsigned char)g_testUiEditText[i], 0);
+
+            PostMessageA(hwnd, WM_KEYDOWN, VK_RETURN, 0);
             return 0;
         }
 
@@ -13501,6 +13675,14 @@ static ShellWindow* createShellWindow(const char* title)
 
     ShowWindow(win->findEdit, SW_HIDE);
 
+    uiTextEditInit(&win->addressEdit);
+
+    if (g_uiEditMode) {
+        /* Offscreen address field: the native EDIT stays a hidden text holder,
+         * never focused; the chrome paints the pill from UiTextEdit. */
+        ShowWindow(win->address, SW_HIDE);
+    }
+
     if (win->address)
         SendMessageW(win->address, EM_SETMARGINS,
                      EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(2, 2));
@@ -13512,7 +13694,8 @@ static ShellWindow* createShellWindow(const char* title)
     installPillEditHandler(win->address);
     installPillEditHandler(win->findEdit);
 
-    uiChromeSetNative(&win->chrome, win->hwnd, win->address, win->findEdit);
+    uiChromeSetNative(&win->chrome, win->hwnd,
+                      g_uiEditMode ? NULL : win->address, win->findEdit);
     uiChromeSetDpi(&win->chrome, shellOps()->dpi_for_window(NULL, win->hwnd));
 
     g_cur = win;
@@ -14049,6 +14232,14 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
 
     atexit(shellExitTrace);
     g_instance = instance;
+
+    {
+        /* Offscreen address field: opt-in while the input path is finished. */
+        const char* uiEdit = getenv("AGB_SHELL_UI_EDIT");
+
+        g_uiEditMode = (uiEdit && uiEdit[0] &&
+                        !(uiEdit[0] == '0' && uiEdit[1] == 0)) ? 1 : 0;
+    }
     {
         char logPath[MAX_PATH];
 
@@ -14232,6 +14423,23 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
         }
     }
 
+    /* Headless: type into the offscreen address field and submit. A timer starts
+     * it from inside the message loop (focus calls before the loop can block in
+     * the engine). */
+    if (g_uiEditMode) {
+        const char* typed = getenv("AGB_TEST_UI_EDIT");
+
+        if (typed && typed[0]) {
+            _snprintf(g_testUiEditText, sizeof(g_testUiEditText), "%s", typed);
+            g_testUiEditText[sizeof(g_testUiEditText) - 1] = 0;
+
+            agbLog(AGB_LOG_SHELL, "test: ui-edit typing %s (pid=%lu)", typed,
+                   (unsigned long)GetCurrentProcessId());
+
+            SetTimer(g_hwnd, TEST_UI_EDIT_TIMER, 300, NULL);
+        }
+    }
+
     if (!g_shellHidden) {
         ShowWindow(g_hwnd, SW_SHOW);
         UpdateWindow(g_hwnd);
@@ -14340,6 +14548,15 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
          * must select the window that owns the focused control. */
         if (win)
             g_cur = win;
+
+        /* The offscreen address field owns every key while it is active: no
+         * native EDIT is focused, so the messages land on the shell window.
+         * Route them into the field instead of the page. */
+        if (g_uiEditMode && g_cur && g_cur->addressActive &&
+            (msg.message == WM_CHAR || msg.message == WM_KEYDOWN)) {
+            addressFieldKey(g_cur, msg.message, msg.wParam);
+            continue;
+        }
 
         /* The tab-search popup owns the keyboard and the wheel while it is
          * open. A printable keydown is handled by the popup and then goes
@@ -14524,12 +14741,11 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
                     next = uiChromeFocusStep(CHROME, ringShift ? 0 : 1);
 
                     if (next == UI_PART_ADDRESS) {
-                        /* The cycle passes through the native address field: it
-                         * paints its own focus ring, so drop the chrome's. */
+                        /* The cycle passes through the address field: it paints
+                         * its own focus ring, so drop the chrome's. */
                         uiChromeFocusClear(CHROME);
                         g_focusOwner = FOCUS_ADDRESS;
-                        SetFocus(g_address);
-                        SendMessageW(g_address, EM_SETSEL, (WPARAM)0, (LPARAM)-1);
+                        focusAddressField(g_cur);
                     } else if (next == UI_PART_NONE) {
                         /* End of the ring: the page is the next node in the
                          * cycle, in both directions. */
@@ -14612,8 +14828,7 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
                  * is also what stops "http://" + a typed path from being glued
                  * onto the old one. */
                 if (msg.wParam == 'L' && !shift) {
-                    SetFocus(g_address);
-                    SendMessageW(g_address, EM_SETSEL, (WPARAM)0, (LPARAM)-1);
+                    focusAddressField(g_cur);
                     continue;
                 }
                 if (msg.wParam == VK_ADD || msg.wParam == 0xBB) {

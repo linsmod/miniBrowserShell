@@ -803,6 +803,27 @@ pwsh -File tools\fake-engine-check.ps1        # 断言存活 + fake view + 无�
 验证：`tools/settings-check.ps1` 断言页面显示 `miniblink`、点选 `fake` 后页面值与宿主日志
 都更新；`tools/fake-engine-check.ps1` 覆盖 env / 保存的 fake / 保存的 miniblink 三种启动。
 
+## 已完成：B2.4 — 地址栏 offscreen 编辑（fake 引擎下验证，2026-11-14）
+
+`AGB_SHELL_UI_EDIT=1` 时地址栏改由 `UiTextEdit` 驱动：
+
+- 原生 EDIT 隐藏（保留为文本 holder，永不聚焦），`uiChromeSetNative(NULL)` 让工具栏用
+  `address_edit` 画 pill（文本/选区/光标）。
+- 点击 pill、`Ctrl+L`、Tab 环走到 address 都进 `focusAddressField()`：释放页面焦点、
+  shell 窗口持有键盘、字段填入当前 URL 并全选。
+- 消息循环把 `WM_CHAR` / `WM_KEYDOWN` 转给 `uiTextEditKey`：可打印字符、退格/删除、
+  左右/Home/End（Ctrl/Shift 修饰）、Enter 提交、Esc 取消、Tab 离开；提交走
+  `navigateActive(text, 0, "enter")`。
+- 页面焦点恢复用 `PostMessage(SHELL_RESTORE_PAGE_FOCUS)` 延后一次消息，避免在字段提交的
+  调用栈里直接 `SetFocus` 控件。
+- 合成串、剪贴板（COPY/CUT/PASTE）仍是 B2.5。
+
+验证：`tools/address-uiedit-check.ps1`（fake 引擎 + 隐藏壳 + 注入按键）断言
+`address ui-edit submit:` 与 `navigate (enter) url=`；全量 `--ui-shot` 192/192 不受影响。
+
+真引擎下仍然会在激活后卡死，原因与后续见 `issues/ui-edit-focus-deadlock.md`，
+所以这个模式默认关闭、只在 fake 引擎下验证过。
+
 ## 阻塞：B2.4 地址栏接线（2026-11-14）
 
 把 `UiTextEdit` 接到地址栏（`AGB_SHELL_UI_EDIT=1`：隐藏原生 EDIT、shell 窗口持有焦点、
