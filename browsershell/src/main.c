@@ -10759,6 +10759,35 @@ static int uiShotMain(void)
                 chrome.animate = 0;
             }
 
+            /* Switching the active tab changes the active width but must land
+             * instantly: only the close slide animates geometry. */
+            {
+                int i;
+                int before_active = chrome.model.active;
+                int same = 1;
+
+                uiChromeSettle(&chrome);
+                uiChromeLayout(&chrome, 900, 300);
+                uiChromeSettle(&chrome);
+
+                chrome.model.active = before_active == 0 ? 1 : 0;
+                uiChromeLayout(&chrome, 900, 300);
+
+                for (i = 0; i < UI_MAX_TABS; ++i) {
+                    if (chrome.tabstrip.tab[i].w <= 0)
+                        continue;
+                    if (chrome.tabstrip.anim[i].x != (float)chrome.tabstrip.tab[i].x ||
+                        chrome.tabstrip.anim[i].w != (float)chrome.tabstrip.tab[i].w)
+                        same = 0;
+                }
+
+                uiCheck("tab-switch-no-anim", same);
+
+                chrome.model.active = before_active;
+                uiChromeLayout(&chrome, 1000, 600);
+                uiChromeSettle(&chrome);
+            }
+
             /* The card is painted into its own window, not into the chrome. */
             {
                 BITMAPINFO cardInfo;

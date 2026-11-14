@@ -443,6 +443,12 @@ void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
     {
         int resize = (area.w != strip->layout_w);
 
+        /* Only the close slide animates geometry. As far as comparison, switching
+         * the active tab (which changes the active width) and adding a tab are
+         * state changes the user expects to land instantly - a strip that
+         * slides on every click feels laggy. */
+        int animate = strip->slide != 0;
+
         strip->layout_w = area.w;
 
         for (i = 0; i < UI_MAX_TABS; ++i) {
@@ -451,7 +457,7 @@ void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
                 continue;
             }
 
-            if (resize || !strip->anim_ready[i]) {
+            if (resize || !animate || !strip->anim_ready[i]) {
                 uiAnimRectInit(&strip->anim[i], (float)strip->tab[i].x,
                                (float)strip->tab[i].y, (float)strip->tab[i].w,
                                (float)strip->tab[i].h);
