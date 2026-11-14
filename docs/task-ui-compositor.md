@@ -422,6 +422,19 @@ headless 测试只覆盖菜单的几何与模型（`--ui-shot --ui-menu`），**
 验证：`--ui-shot` 141/141、`--ui-close-slide` 165/165，PNG 与基线逐字节相同；
 `tab-close-slide-check.ps1` PASS。
 
+## 修复：hover 动画不重绘（2026-11-14）
+
+现象：hover in 没有任何变化，hover out 反而出现/变化。
+
+根因：`WM_TIMER` 的动画分支先调 `uiChromeTakeDirty()`，而 `invalidateChromeDirty()` 内部
+**也会** `uiChromeTakeDirty()`。第一次调用把 dirty 清空了，第二次拿到空集直接返回，
+于是 tick 一直在推进、**一帧都没重画**。hover in 时值从 0 涨到 1 但屏幕不动；
+指针离开时走的另一条路径触发了重画，才把当时的值（≈1）画出来——看起来就像“出去才变”。
+
+修法：定时器分支只调 `invalidateChromeDirty(hwnd)`，由它消费 dirty。
+新增断言 `anim-tick-marks-dirty`：tick 必须让 `uiChromeTakeDirty` 返回非空。
+真实窗口的观感需要人工确认（本任务不移动真实鼠标）。
+
 ## 恢复指引
 
 - surface 模型（菜单/标签搜索/对话框）的设计和待确认的行为变化见

@@ -6559,13 +6559,13 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
 
     case WM_TIMER:
         if (wParam == CHROME_ANIM_TIMER) {
-            UiRect dirty;
-
             if (!uiChromeTick(CHROME, (unsigned)GetTickCount64()))
                 KillTimer(hwnd, CHROME_ANIM_TIMER);
 
-            if (uiChromeTakeDirty(CHROME, &dirty))
-                invalidateChromeDirty(hwnd);
+            /* invalidateChromeDirty() consumes the dirty union itself. Calling
+             * uiChromeTakeDirty() here first would swallow the frame: the tick
+             * advanced, nothing repainted, and hover-in looked dead. */
+            invalidateChromeDirty(hwnd);
 
             return 0;
         }
@@ -10697,6 +10697,16 @@ static int uiShotMain(void)
                 at_start = chrome.toolbar.reload.hover_fade.value;
                 uiChromeTick(&chrome, 4060);
                 at_mid = chrome.toolbar.reload.hover_fade.value;
+
+                /* The tick has to mark the button dirty, or the frame timer
+                 * advances without repainting (the hover-in bug). */
+                {
+                    UiRect dirty;
+
+                    uiCheck("anim-tick-marks-dirty",
+                            uiChromeTakeDirty(&chrome, &dirty) == 1 &&
+                            dirty.w > 0 && dirty.h > 0);
+                }
 
                 uiCheck("hover-fade-mid",
                         at_start < at_mid && at_mid > 0.0f && at_mid < 1.0f);
