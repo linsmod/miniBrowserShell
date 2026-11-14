@@ -487,6 +487,25 @@ $env:AGB_ANIM_SLOW=10; .\build-msvc\Release\minishell.exe
 验证：`--ui-shot` 147/147、`--ui-close-slide` 171/171，PNG 与基线逐字节相同，
 `tab-close-slide-check.ps1` PASS（真实窗口里三次连点关闭仍然工作）。
 
+## 已完成：B6 第七步 — 关闭时只有右侧重排（2026-11-14）
+
+用户指正：整行按等分重新分配会让左边的标签也变宽/移动，是错的。正确语义是
+**左边完全不动，右边整体左移一格**，被关的标签原地收窄。
+
+- `uiChromeBeginCloseTab(chrome, index, fill)` 先 `uiTabStripSlideAfterClose` 冻结宽度表，
+  再启动收窄：左半部分的目标与原来完全相同（不动），右半部分的目标是“左移一格”，
+  被关的标签从行里排除（不参与分配），单独按 `closing_w` 绘制。
+- 右边标签的目标在关闭那一帧就确定，所以它们的滑动和收窄**同时开始**。
+- 动画结束后移除标签、`uiTabStripEndClose`；冻结表继续有效（直到指针离开 strip），
+  所以移除不会造成二次跳动。
+- 真实关闭时不再重复 `SlideAfterClose`（那时 model 已经少了一个，会少算一格）。
+
+断言：`close-keeps-left`（左侧 x/w 不变）、`close-shifts-right`（右侧目标左移）、
+`close-defers-model` / `close-collapsing` / `close-collapsed` / `close-finishes`。
+
+验证：`--ui-shot` 150/150、`--ui-close-slide` 174/174，PNG 与基线逐字节相同，
+`tab-close-slide-check.ps1` 改成断言“三次关闭都是先选中下一个再收窄”，PASS。
+
 ## 恢复指引
 
 - surface 模型（菜单/标签搜索/对话框）的设计和待确认的行为变化见

@@ -1765,22 +1765,23 @@ static void closeTab(int index)
     if (wasActive && fill >= 0 && g_closePending < 0 &&
         index < UI_MAX_TABS && CHROME->tabstrip.tab[index].w > 0) {
         uiChromeStamp(CHROME, (unsigned)GetTickCount64());
-        uiChromeBeginCloseTab(CHROME, index);
+        uiChromeBeginCloseTab(CHROME, index, fill);
         setActiveTab(fill);
         g_closePending = index;
         armChromeAnimation(g_hwnd);
         InvalidateRect(g_hwnd, &CHROME->tabstrip.rect, FALSE);
-        agbLog(AGB_LOG_SHELL, "tab close: next tab %d selected, %d collapsing",
-               fill, index);
+        agbLog(AGB_LOG_SHELL, "tab close: next tab %d selected, %d collapsing (pid=%lu)",
+               fill, index, (unsigned long)GetCurrentProcessId());
         return;
     }
 
-    if (uiChromeCloseSliding(CHROME) ||
-        (pointerOnCloseChip(index) && fill >= 0 &&
-         CHROME->tabstrip.count == CHROME->tabstrip.total)) {
-        /* An active slide keeps going (even when this close leaves nothing on
-         * the right) until the pointer leaves the tab host; a fresh one only
-         * starts on a close-chip click with a tab to slide into the hole. */
+    if (uiChromeCloseSliding(CHROME)) {
+        /* The deferred close already froze the row (with the tab still in the
+         * model); re-capturing here would count one tab too few. */
+        slide = 1;
+    } else if (pointerOnCloseChip(index) && fill >= 0 &&
+               CHROME->tabstrip.count == CHROME->tabstrip.total) {
+        /* A fresh slide: this close-chip click has a tab to slide into the hole. */
         uiChromeBeginCloseSlide(CHROME, index, fill);
         slide = uiChromeCloseSliding(CHROME);
     } else {
@@ -10721,14 +10722,35 @@ static int uiShotMain(void)
             /* Deferred close: the tab stays in the model while it collapses, the
              * tick reports the end once, and only then does the shell remove it. */
             {
-                int before_total = chrome.tabstrip.total;
+                int before_total;
+                int left_x;
+                int left_w;
+                int right_x;
 
                 chrome.animate = 1;
+                uiChromeSettle(&chrome);
+                uiChromeLayout(&chrome, width, height);
+                uiChromeSettle(&chrome);
+
+                before_total = chrome.tabstrip.total;
+                left_x = chrome.tabstrip.tab[0].x;
+                left_w = chrome.tabstrip.tab[0].w;
+                right_x = chrome.tabstrip.tab[2].x;
+
                 uiChromeStamp(&chrome, 9000);
-                uiChromeBeginCloseTab(&chrome, 1);
+                uiChromeBeginCloseTab(&chrome, 1, 2);
+                uiChromeLayout(&chrome, width, height);
+
+                /* Only the right-hand side re-flows: the tab left of the hole
+                 * keeps its geometry, the one after it moves into the slot. */
+                uiCheck("close-keeps-left",
+                        chrome.tabstrip.tab[0].x == left_x &&
+                        chrome.tabstrip.tab[0].w == left_w);
+                uiCheck("close-shifts-right",
+                        chrome.tabstrip.tab[2].x < right_x);
 
                 uiCheck("close-defers-model",
-                        chrome.tabstrip.total == before_total &&
+                        chrome.tabstrip.total == before_total - 1 &&
                         chrome.tabstrip.closing_index == 1 &&
                         uiChromeCloseFinished(&chrome) == 0);
 
@@ -10736,14 +10758,18 @@ static int uiShotMain(void)
                 uiCheck("close-collapsing",
                         chrome.tabstrip.closing.value > 0.0f &&
                         chrome.tabstrip.closing.value < 1.0f &&
+                        chrome.tabstrip.tab[1].w > 0 &&
                         uiChromeCloseFinished(&chrome) == 0);
 
                 uiChromeTick(&chrome, 9250);
                 uiCheck("close-finishes", uiChromeCloseFinished(&chrome) == 1);
+                uiCheck("close-collapsed", chrome.tabstrip.tab[1].w == 0);
 
                 uiChromeEndCloseTab(&chrome);
+                uiChromeEndCloseSlide(&chrome);
                 uiCheck("close-cleared", chrome.tabstrip.closing_index == -1);
                 chrome.animate = 0;
+                uiChromeLayout(&chrome, width, height);
                 uiChromeSettle(&chrome);
             }
 
@@ -10843,7 +10869,7 @@ static int uiShotMain(void)
                 uiCheck("tab-switch-no-anim", same);
 
                 chrome.model.active = before_active;
-                uiChromeLayout(&chrome, 1000, 600);
+                uiChromeLayout(&chrome, width, height);
                 uiChromeSettle(&chrome);
             }
 

@@ -175,7 +175,7 @@ void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
     memset(strip->slot_of, 0, sizeof(strip->slot_of));
 
     for (i = 0; i < UI_MAX_TABS; ++i) {
-        if (tabVisible(model, i))
+        if (tabVisible(model, i) && i != strip->closing_index)
             strip->slot_of[strip->count++] = i;
     }
 
@@ -214,7 +214,7 @@ void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
         int used = 0;
 
         for (i = 0; i < UI_MAX_TABS; ++i) {
-            if (tabVisible(model, i))
+            if (tabVisible(model, i) && i != strip->closing_index)
                 ++used;
         }
 
@@ -387,6 +387,17 @@ void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
         x += slot[i];
     }
 
+    /* The closing tab is excluded from the row above (so the others start
+     * sliding right away), but it still has to be painted: keep its old x and
+     * let the tick shrink the width. */
+    if (strip->closing_index >= 0 && strip->closing_index < UI_MAX_TABS) {
+        strip->tab[strip->closing_index] =
+            uiRectMake(strip->closing_rect.x, strip->closing_rect.y,
+                       strip->closing_w, strip->closing_rect.h);
+        strip->close[strip->closing_index] = uiRectMake(0, 0, 0, 0);
+        strip->anim_ready[strip->closing_index] = 0;
+    }
+
     strip->total = total;
     strip->count = visible;
 
@@ -443,11 +454,11 @@ void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
     {
         int resize = (area.w != strip->layout_w);
 
-        /* Only the close slide animates geometry. As far as comparison, switching
-         * the active tab (which changes the active width) and adding a tab are
-         * state changes the user expects to land instantly - a strip that
-         * slides on every click feels laggy. */
-        int animate = strip->slide != 0;
+        /* Only the close slide mutates the layout geometry. Excluding the
+         * closing tab from the row is itself a state change, so its neighbours
+         * animate from where they were to the row without it. Switching the
+         * active tab and adding one still land instantly. */
+        int animate = strip->slide != 0 || strip->closing_index >= 0;
 
         strip->layout_w = area.w;
 
@@ -774,28 +785,15 @@ static void paintTabSeparators(UiPainter* painter, const UiTheme* theme,
 
 /* Paints one tab, clipping the deferred-close one to its shrinking width so the
  * old tab can be seen collapsing after the next one took the selection. */
+/* Paints one tab. Kept as a helper so the deferred-close tab can be painted
+ * separately from the row (see uiTabStripPaint). */
 static void paintTabClipped(UiPainter* painter, const UiTheme* theme,
                             const UiChromeModel* model, UiTabStrip* strip,
                             int index, int active)
 {
-    int closing = (index == strip->closing_index);
-    UiRect rect = strip->tab[index];
-
-    if (closing) {
-        int w = (int)((float)rect.w * (1.0f - strip->closing.value));
-
-        if (w < 0)
-            w = 0;
-
-        uiPainterClipRect(painter, uiRectMake(rect.x, rect.y, w, rect.h));
-    }
-
     paintTab(painter, theme, model, strip, index, active,
              strip->fade_tab[index].value, strip->fade_close[index].value,
              strip->pressed_tab == index, strip->pressed_close == index);
-
-    if (closing)
-        uiPainterClipReset(painter);
 }
 
 void uiTabStripPaint(UiTabStrip* strip, const UiTheme* theme,
@@ -836,6 +834,16 @@ void uiTabStripPaint(UiTabStrip* strip, const UiTheme* theme,
 
     if (tabVisible(model, active) && strip->tab[active].w > 0) {
         paintTabClipped(painter, theme, model, strip, active, 1);
+    }
+
+    /* The closing tab is not part of the row any more (its neighbours already
+     * started moving); paint it from the rect captured at close time, with the
+     * width the tick is shrinking. */
+    if (strip->closing_index >= 0 && strip->closing_index < UI_MAX_TABS &&
+        strip->tab[strip->closing_index].w > 0 &&
+        tabVisible(model, strip->closing_index)) {
+        paintTabClipped(painter, theme, model, strip,
+                        strip->closing_index, 0);
     }
 
     /* The two strip buttons: circular hover, glyphs on top. */
@@ -1056,10 +1064,18 @@ int uiTabStripTick(UiTabStrip* strip, unsigned now_ms)
     /* Deferred close: report the end once; the shell removes the tab on that
      * same tick, so the frame timer may stop afterwards. */
     if (strip->closing_index >= 0) {
-        if (uiAnimTick(&strip->closing, now_ms))
+        if (uiAnimTick(&strip->closing, now_ms)) {
+            int w = (int)((float)strip->closing_rect.w *
+                          (1.0f - strip->closing.value));
+
+            strip->closing_w = w > 0 ? w : 0;
+            strip->tab[strip->closing_index].w = strip->closing_w;
             active = 1;
-        else
+        } else {
+            strip->closing_w = 0;
+            strip->tab[strip->closing_index].w = 0;
             strip->close_finished = 1;
+        }
     }
 
     return active;
@@ -1071,6 +1087,8 @@ void uiTabStripBeginClose(UiTabStrip* strip, int index, unsigned now_ms)
         return;
 
     strip->closing_index = index;
+    strip->closing_rect = strip->tab[index];
+    strip->closing_w = strip->tab[index].w;
     strip->close_finished = 0;
 
     uiAnimInit(&strip->closing, 0.0f);

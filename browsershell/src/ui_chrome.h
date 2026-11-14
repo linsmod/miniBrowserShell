@@ -116,7 +116,7 @@ int uiChromePopupTop(const UiChrome* chrome);
 
 /* Deferred close of one tab: the strip paints it collapsing and reports the end
  * on a tick, the shell then removes it. */
-void uiChromeBeginCloseTab(UiChrome* chrome, int index);
+void uiChromeBeginCloseTab(UiChrome* chrome, int index, int fill);
 int  uiChromeCloseFinished(const UiChrome* chrome);
 void uiChromeEndCloseTab(UiChrome* chrome);
 

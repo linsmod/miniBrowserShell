@@ -61,6 +61,8 @@ typedef struct {
     /* Deferred close: the tab stays in the model until this animation ends, so
      * it can be seen collapsing after the next tab took the selection. */
     int        closing_index;
+    UiRect     closing_rect;       /* where the tab was when the close started */
+    int        closing_w;          /* painted width, shrinks to 0 */
     UiAnimValue closing;           /* 0..1 */
     int        close_finished;     /* 1 on the tick that reached the end */
 } UiTabStrip;

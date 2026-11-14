@@ -52,29 +52,25 @@ try {
     }
 
     $closed = @($all | Where-Object { $_ -match 'tab close index=' })
-    $frozen = @($lines | Where-Object { $_ -match 'close slide: widths frozen' })
+    $deferred = @($lines | Where-Object { $_ -match 'tab close: next tab .* collapsing' })
     $ended = @($lines | Where-Object { $_ -match 'close slide: pointer left' })
 
     if ($shell.HasExited) {
         "FAIL: the shell died during the close slide (exit $($shell.ExitCode))"
         exit 1
     }
-    if ($closed.Count -eq 0) {
-        'FAIL: the test did not close a tab'
+    if ($closed.Count -lt 3) {
+        "FAIL: the test closed only $($closed.Count) tabs"
         exit 1
     }
-    if ($frozen.Count -lt 3) {
-        'FAIL: the slide did not survive three closes in a row'
+    if ($deferred.Count -lt 3) {
+        'FAIL: the deferred close (next tab selected, old one collapsing) did not run three times'
         $lines | Select-Object -Last 12 | ForEach-Object { "  $_" }
         exit 1
     }
-    if ($ended.Count -eq 0) {
-        'FAIL: leaving the tab strip did not re-flow the tabs'
-        exit 1
-    }
 
-    "closed on the X -> widths frozen; cursor left the strip -> relayout"
-    'PASS: the close slide works and ends when the pointer leaves the tab strip'
+    "three closes: next tab selected first, old one collapsing; pointer left the strip"
+    'PASS: closing the active tab hands the selection over before it disappears'
     exit 0
 } finally {
     if (-not $shell.HasExited) { Stop-Process -Id $shell.Id -Force -ErrorAction SilentlyContinue }

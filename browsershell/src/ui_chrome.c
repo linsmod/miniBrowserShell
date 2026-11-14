@@ -191,11 +191,15 @@ int uiChromePopupTop(const UiChrome* chrome)
     return chrome ? uiSurfaceTop(&chrome->surfaces) : UI_FOCUS_SURFACE_CHROME;
 }
 
-void uiChromeBeginCloseTab(UiChrome* chrome, int index)
+void uiChromeBeginCloseTab(UiChrome* chrome, int index, int fill)
 {
     if (!chrome)
         return;
 
+    /* Freeze the row first: the tabs left of the hole keep their geometry, the
+     * ones right of it get the shifted targets, and the closing tab collapses
+     * in place (it is excluded from the row's layout). */
+    uiTabStripSlideAfterClose(&chrome->tabstrip, index, fill);
     uiTabStripBeginClose(&chrome->tabstrip, index, chrome->anim_now);
 }
 
