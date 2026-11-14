@@ -29,7 +29,7 @@
 | B0.1 | 绘制接口去 GDI+：`UiPainter` 不透明、`UiFont` 不透明、三处 overlay 绘制入口收 `UiPainter*`、clip API | 完成（2026-11-14） |
 | B0.2 | 显示列表：`UiPainter` 变成命令缓冲，GDI+ 执行器独立成 `ui_paint_gdiplus.c` | 完成（2026-11-14） |
 | B0.3 | record 后端：命令序列可断言，几何测试迁过去 | 完成（2026-11-14，文本 dump + `--ui-cmdlist`） |
-| B1 | 组件拆分（tabstrip / toolbar / findbar / statusbar / windowctrl） | 未开始 |
+| B1 | 组件拆分（tabstrip / toolbar / findbar / statusbar / windowctrl） | 进行中（toolbar 绘制+几何已拆，2026-11-14） |
 | B2 | `UiTextEdit`：offscreen 可编辑模式，替换原生 EDIT | 未开始 |
 | B3 | 输入路由收归 UI 层（surface hit-test），Win32 后端压平事件 | 未开始 |
 | B4 | surface + FocusManager + ring（纯逻辑，headless 可测） | 未开始 |
@@ -121,6 +121,23 @@ dump 与同一帧的 DIB 一一对应（示例菜单不在里面，它是单独�
 `cmdlist-deterministic`（同一帧画两遍，文本必须完全一致）/ `cmdlist-written`。
 
 验证：`--ui-shot --ui-cmdlist` → `checks=115 fails=0`，dump 51 条命令。
+
+## 已完成：B1 切片 1 — toolbar（2026-11-14）
+
+新增 `src/ui_toolbar.h/.c`：
+
+- `UiToolbar` 结构从 `ui_chrome.h` 搬到这里（组件拥有自己的几何），`ui_chrome.h` 改为 include 它。
+- `paintAddress` / `paintToolbar` 整段搬走，签名换成 `uiToolbarPaint(const UiToolbarPaint*, UiPainter*)`；
+  `UiToolbarPaint` 带 bar / theme / model / content / address_state / native_address，
+  不再依赖 `UiChrome`。
+- `ui_chrome.c` 里的 `paintToolbar` 只剩 12 行：填 ctx 然后调用组件。
+- `startWithNoCase`、`CLAMP`、`CHROME_SHOW_PROGRESS` 跟着搬走，`ui_chrome.c` 不再有这些私有细节。
+
+验证：`--ui-shot --ui-cmdlist` → `checks=115 fails=0`，且命令 dump 与拆分前**逐字节相同**
+（`Compare-Object` 返回 IDENTICAL）。这正是 B0.3 那个 golden 的用途。
+
+下一步切片顺序：findbar（`uiChromePaintFindOverlay` + `paintFindBar`）→ statusbubble →
+tabstrip 布局 → window controls。
 
 ## 恢复指引
 

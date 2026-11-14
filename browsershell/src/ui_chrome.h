@@ -9,6 +9,7 @@
 #define AGAVE_UI_CHROME_H
 
 #include "ui_widgets.h"
+#include "ui_toolbar.h"
 
 /* Command IDs. main.c aliases ID_* to these; the numbers are the historical
  * WM_COMMAND IDs and must not change (menu handlers/probes grep them). */
@@ -38,18 +39,6 @@ typedef struct {
     /* A click landed on the address/find field chrome; 1 = address, 2 = find. */
     void (*focus_field)(void* user, int field);
 } UiChromeCallbacks;
-
-typedef struct {
-    UiRect rect;
-    UiButton back;
-    UiButton forward;
-    UiButton reload;
-    UiButton go;
-    UiButton menu;
-    UiRect address;        /* address pill */
-    UiRect address_icon;
-    UiRect separator;
-} UiToolbar;
 
 typedef struct {
     UiRect rect;        /* the card */

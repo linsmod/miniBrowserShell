@@ -3,27 +3,14 @@
  */
 
 #include "ui_chrome.h"
+#include "ui_toolbar.h"
 
 #include <stdio.h>
 #include <string.h>
 
-#define CLAMP(v, lo, hi) ((v) < (lo) ? (lo) : ((v) > (hi) ? (hi) : (v)))
-
 static int scale(const UiTheme* theme, int value)
 {
     return uiThemeScale(theme, value);
-}
-
-static int startsWithNoCase(const char* text, const char* prefix)
-{
-    size_t n;
-
-    if (!text || !prefix)
-        return 0;
-
-    n = strlen(prefix);
-
-    return _strnicmp(text, prefix, n) == 0;
 }
 
 static UiRect partRect(UiChrome* chrome, UiPart part, int index);
@@ -429,97 +416,18 @@ void uiChromeLayout(UiChrome* chrome, int width, int height)
 /* painting                                                                  */
 /* ------------------------------------------------------------------------- */
 
-static void paintAddress(UiChrome* chrome, UiPainter* painter)
-{
-    UiTheme* theme = &chrome->theme;
-    UiToolbar* bar = &chrome->toolbar;
-    UiRect pill = bar->address;
-    int state = uiChromeFieldState(chrome, 1);
-    int focused = state == 2;
-    int hovered = state == 1;
-    unsigned fill = focused ? theme->field_focus
-                            : (hovered ? theme->field_hover : theme->field);
-    int icon_size = scale(theme, 16);
-    UiRect icon = bar->address_icon;
-    int secure = startsWithNoCase(chrome->model.address, "https://");
-
-    if (pill.w <= 0)
-        return;
-
-    uiFillRoundRect(painter, pill, theme->address_radius, fill);
-
-    if (focused)
-        uiStrokeRoundRect(painter, pill, theme->address_radius, theme->focus_ring,
-                          (float)scale(theme, 2));
-    else if (hovered)
-        uiStrokeRoundRect(painter, pill, theme->address_radius, theme->border_strong, 1.0f);
-    else
-        uiStrokeRoundRect(painter, pill, theme->address_radius, theme->border, 1.0f);
-
-    uiIcon(painter, secure ? UI_ICON_LOCK : UI_ICON_GLOBE, icon,
-           theme->icon, (1.5f * theme->scale));
-
-    if (chrome->offscreen || !chrome->address_hwnd) {
-        const char* text = chrome->model.address[0] ? chrome->model.address
-                                                    : "Search or enter address";
-        UiRect text_rect = uiRectMake(icon.x + icon.w + scale(theme, 8), pill.y,
-                                      bar->go.rect.x - (icon.x + icon.w + scale(theme, 8)) - scale(theme, 6),
-                                      pill.h);
-
-        uiText(painter, text, text_rect, theme->font_address,
-               chrome->model.address[0] ? theme->text : theme->text_faint, UI_ALIGN_LEFT);
-    }
-
-    (void)icon_size;
-    uiButtonPaint(&bar->go, theme, painter);
-}
-
-/* The accent progress line under the toolbar is kept but not shown: the engine's
- * progress callback is too coarse to look like real progress (it jumps 10% at a
- * time and sat at 8% on every start), so the bar read as animation, not data.
- * The loading state is still visible through the reload button turning into a
- * stop button. */
-#define CHROME_SHOW_PROGRESS 0
-
 static void paintToolbar(UiChrome* chrome, UiPainter* painter)
 {
-    UiTheme* theme = &chrome->theme;
-    UiToolbar* bar = &chrome->toolbar;
-    int percent;
+    UiToolbarPaint ctx;
 
-    uiFillRect(painter, bar->rect, theme->toolbar);
+    ctx.bar = &chrome->toolbar;
+    ctx.theme = &chrome->theme;
+    ctx.model = &chrome->model;
+    ctx.content = chrome->content;
+    ctx.address_state = uiChromeFieldState(chrome, 1);
+    ctx.native_address = !(chrome->offscreen || !chrome->address_hwnd);
 
-    uiButtonPaint(&bar->back, theme, painter);
-    uiButtonPaint(&bar->forward, theme, painter);
-    bar->reload.icon = chrome->model.loading ? UI_ICON_STOP : UI_ICON_RELOAD;
-    uiButtonPaint(&bar->reload, theme, painter);
-
-    if (bar->separator.w > 0)
-        uiFillRect(painter, bar->separator, theme->border);
-
-    paintAddress(chrome, painter);
-    uiButtonPaint(&bar->menu, theme, painter);
-
-    /* A hairline separates the toolbar from the page; progress rides on it.
-     * Both stop at the page's edges (content is inset by the shell-owned resize
-     * strip): drawn across the full window the hairline cut the vertical border
-     * in two at this corner. */
-    uiFillRect(painter, uiRectMake(chrome->content.x,
-                                   bar->rect.y + bar->rect.h - scale(theme, 1),
-                                   chrome->content.w, scale(theme, 1)), theme->border);
-
-    if (CHROME_SHOW_PROGRESS && chrome->model.loading) {
-        percent = CLAMP(chrome->model.progress, 0, 100);
-
-        if (percent <= 0)
-            percent = 8;
-
-        uiFillRect(painter, uiRectMake(chrome->content.x,
-                                       bar->rect.y + bar->rect.h - scale(theme, 2),
-                                       chrome->content.w * percent / 100,
-                                       scale(theme, 2)),
-                   theme->accent);
-    }
+    uiToolbarPaint(&ctx, painter);
 }
 
 /* Chrome's find bar: a white rounded card holding a grey query pill, the match
