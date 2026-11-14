@@ -1103,6 +1103,26 @@ static int nextFreeTab(void)
     return -1;
 }
 
+/* Where a brand-new tab goes: the right end of the strip, not the first hole a
+ * closed tab left behind. Closing a middle tab and pressing Ctrl+T / "+" used
+ * to insert the new tab between its neighbours. Slots are sparse and never
+ * shifted, so "right end" is simply one past the rightmost used slot; when that
+ * is already off the array, the old rule (first free slot) still applies. */
+static int nextNewTabSlot(void)
+{
+    int i;
+
+    for (i = MAX_TABS - 1; i >= 0; --i) {
+        if (g_tabs[i].used)
+            break;
+    }
+
+    if (i + 1 < MAX_TABS)
+        return i + 1;
+
+    return nextFreeTab();
+}
+
 /* One place that turns ShellWindow state into the chrome's value snapshot.
  * Components never look at Tab/ShellWindow; the UI test feeds this struct
  * directly. Called from paint/status/layout paths, so it must stay cheap. */
@@ -4554,7 +4574,7 @@ static int createTabIn(int index, const char* url)
 
 static void createTab(const char* url)
 {
-    int index = nextFreeTab();
+    int index = nextNewTabSlot();
 
     if (index < 0) {
         agbLog(AGB_LOG_SHELL, "tab create failed: no free slot (max %d)", MAX_TABS);
@@ -4581,6 +4601,9 @@ static void createTab(const char* url)
  * timers are handled with the other WM_TIMER cases below. */
 #define TEST_CLOSE_TAB_TIMER   3
 #define TEST_SLIDE_END_TIMER   4
+/* AGB_TEST_NEW_TAB_MS: opens a tab with createTab() (what Ctrl+T and "+" call)
+ * after a delay, so the slot it picks can be checked after a close. */
+#define TEST_NEW_TAB_TIMER     6
 /* One frame clock for the chrome's hover fades; armed on mouse activity and
  * killed by uiChromeTick() when nothing is left to animate. */
 #define CHROME_ANIM_TIMER      5
@@ -6732,6 +6755,14 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
 
             if (g_testCursorSet)
                 SetTimer(hwnd, TEST_SLIDE_END_TIMER, 400, NULL);
+            return 0;
+        }
+
+        if (wParam == TEST_NEW_TAB_TIMER) {
+            KillTimer(hwnd, TEST_NEW_TAB_TIMER);
+            agbLog(AGB_LOG_SHELL,
+                   "test: opening a new tab (createTab path, Ctrl+T / +)");
+            createTab(NEW_TAB_URL);
             return 0;
         }
 
@@ -13860,8 +13891,26 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
 
             if (ms < 50)
                 ms = 50;
-            agbLog(AGB_LOG_SHELL, "test: closing the active tab in %d ms", ms);
+            agbLog(AGB_LOG_SHELL, "test: closing the active tab in %d ms (pid=%lu)",
+                   ms, (unsigned long)GetCurrentProcessId());
             SetTimer(g_hwnd, TEST_CLOSE_TAB_TIMER, (UINT)ms, NULL);
+        }
+    }
+
+    /* Headless hook: open a tab through createTab() after a delay. Paired with
+     * AGB_TEST_CLOSE_TAB_MS it proves a new tab goes to the right end of the
+     * strip instead of into the slot the closed tab left free. */
+    {
+        const char* newMs = getenv("AGB_TEST_NEW_TAB_MS");
+
+        if (newMs && newMs[0]) {
+            int ms = atoi(newMs);
+
+            if (ms < 50)
+                ms = 50;
+            agbLog(AGB_LOG_SHELL, "test: opening a new tab in %d ms (pid=%lu)",
+                   ms, (unsigned long)GetCurrentProcessId());
+            SetTimer(g_hwnd, TEST_NEW_TAB_TIMER, (UINT)ms, NULL);
         }
     }
 
