@@ -640,6 +640,7 @@ static void paintTab(UiPainter* painter, const UiTheme* theme,
                      int pressed, int close_pressed)
 {
     UiRect rect = tabPaintedRect(strip, index);
+    UiRect shape = rect;              /* background silhouette */
     UiRect chip = strip->close[index];
     UiRect favicon;
     UiRect title;
@@ -659,14 +660,30 @@ static void paintTab(UiPainter* painter, const UiTheme* theme,
     if (rect.w <= 0)
         return;
 
+    /* An opening tab is laid out at its final width; only its silhouette is
+     * narrowed to the animated width, anchored on the slot's right edge. That
+     * keeps the left cap (rounded corner + padding) travelling with the left
+     * edge and the right cap (close chip) pinned, while the content in between
+     * is clipped - the left/center/right split. */
+    if (strip->opening[index]) {
+        int w = (int)strip->anim[index].w;
+
+        if (w < 0)
+            w = 0;
+        if (w > rect.w)
+            w = rect.w;
+
+        shape = uiRectMake(rect.x + rect.w - w, rect.y, w, rect.h);
+    }
+
     /* Layout already decided whether this tab has a chip; the rect is the single
      * source of truth for "painted" and "clickable". */
     if (active)
-        fillTabShape(painter, theme, rect, theme->surface);
+        fillTabShape(painter, theme, shape, theme->surface);
     else if (pressed)
-        fillTabPill(painter, theme, rect, theme->tab_radius, theme->tab_pressed);
+        fillTabPill(painter, theme, shape, theme->tab_radius, theme->tab_pressed);
     else if (fade > 0.0f)
-        fillTabPill(painter, theme, rect, theme->tab_radius,
+        fillTabPill(painter, theme, shape, theme->tab_radius,
                     uiColorScaleAlpha(theme->tab_hover, fade));
 
     if (show_close)
