@@ -503,6 +503,11 @@ $env:AGB_ANIM_SLOW=10; .\build-msvc\Release\minishell.exe
 断言：`close-keeps-left`（左侧 x/w 不变）、`close-shifts-right`（右侧目标左移）、
 `close-defers-model` / `close-collapsing` / `close-collapsed` / `close-finishes`。
 
+几何矩阵（`close-chip-lands-matrix`）：标签数 2/3/4/6/8 × 窗口宽 420/900/1600 ×
+活动标签位置（在被关的位置 / 最左 / 最右），断言“落位后下一个 X 的坐标 = 被点 X 的坐标（±1px）”。
+被关标签本身没有 X（压缩到不显示）的配置跳过——没有可点的 X，就没有“落到指针下”。
+另外 `close-chip-lands-last` 覆盖关最右标签（没有右邻居，走 grow 路径）。
+
 验证：`--ui-shot` 150/150、`--ui-close-slide` 174/174，PNG 与基线逐字节相同，
 `tab-close-slide-check.ps1` 改成断言“三次关闭都是先选中下一个再收窄”，PASS。
 

@@ -10723,9 +10723,12 @@ static int uiShotMain(void)
              * tick reports the end once, and only then does the shell remove it. */
             {
                 int before_total;
+                int before_active;
                 int left_x;
                 int left_w;
                 int right_x;
+                int chip_x;
+                int chip_y;
 
                 chrome.animate = 1;
                 uiChromeSettle(&chrome);
@@ -10733,9 +10736,12 @@ static int uiShotMain(void)
                 uiChromeSettle(&chrome);
 
                 before_total = chrome.tabstrip.total;
+                before_active = chrome.model.active;
                 left_x = chrome.tabstrip.tab[0].x;
                 left_w = chrome.tabstrip.tab[0].w;
                 right_x = chrome.tabstrip.tab[2].x;
+                chip_x = chrome.tabstrip.close[1].x;
+                chip_y = chrome.tabstrip.close[1].y;
 
                 uiChromeStamp(&chrome, 9000);
                 uiChromeBeginCloseTab(&chrome, 1, 2);
@@ -10765,10 +10771,143 @@ static int uiShotMain(void)
                 uiCheck("close-finishes", uiChromeCloseFinished(&chrome) == 1);
                 uiCheck("close-collapsed", chrome.tabstrip.tab[1].w == 0);
 
-                uiChromeEndCloseTab(&chrome);
+                /* The shell removes the tab here; the row must already be in its
+                 * final shape and the promoted tab's chip where the clicked one
+                 * was (so the same spot closes the next tab too). */
+                {
+                    chrome.model.tabs[1].used = 0;
+                    chrome.model.active = 2;
+                    uiChromeEndCloseTab(&chrome);
+                    uiChromeLayout(&chrome, width, height);
+
+                    uiCheck("close-chip-lands",
+                            abs(chrome.tabstrip.close[2].x - chip_x) <= 1 &&
+                            abs(chrome.tabstrip.close[2].y - chip_y) <= 1);
+
+                    /* Put the model back for the checks that follow. */
+                    chrome.model.tabs[1].used = 1;
+                    chrome.model.active = before_active;
+                }
                 uiChromeEndCloseSlide(&chrome);
                 uiCheck("close-cleared", chrome.tabstrip.closing_index == -1);
                 chrome.animate = 0;
+                uiChromeLayout(&chrome, width, height);
+                uiChromeSettle(&chrome);
+            }
+
+            /* The chip must land under the clicked one for every tab count and
+             * strip width, not just the 5-tab case above. */
+            {
+                static const int counts[] = { 2, 3, 4, 6, 8 };
+                static const int widths[] = { 420, 900, 1600 };
+                int ci;
+                int wi;
+                int ai;
+                int fails = 0;
+
+                /* The active tab is not always the one being closed: closing a
+                 * background tab keeps the selection elsewhere, and the active
+                 * width still shapes the row. Cover the active tab at the hole,
+                 * at the far left, and at the far right. */
+                for (wi = 0; wi < 3; ++wi) {
+                    for (ci = 0; ci < 5; ++ci) {
+                        for (ai = 0; ai < 3; ++ai) {
+                            int n = counts[ci];
+                            int k = (n >= 3) ? n / 2 : 0;   /* a tab with a right neighbour */
+                            int active = (ai == 0) ? k : (ai == 1 ? 0 : n - 1);
+                            int chip_x;
+                            int chip_y;
+                            int i;
+
+                            shotFillModel(&chrome.model);
+                            for (i = 0; i < UI_MAX_TABS; ++i)
+                                chrome.model.tabs[i].used = i < n;
+                            chrome.model.active = active;
+
+                            chrome.animate = 0;
+                            uiChromeEndCloseSlide(&chrome);
+                            uiChromeEndCloseTab(&chrome);
+                            uiChromeLayout(&chrome, widths[wi], 300);
+                            uiChromeSettle(&chrome);
+
+                            chip_x = chrome.tabstrip.close[k].x;
+                            chip_y = chrome.tabstrip.close[k].y;
+
+                            /* Only a tab that actually shows a chip can be
+                             * clicked there; a squeezed background tab has none
+                             * (nothing to land under the pointer). */
+                            if (chrome.tabstrip.close[k].w <= 0)
+                                continue;
+
+                            uiChromeStamp(&chrome, 10000);
+                            uiChromeBeginCloseTab(&chrome, k, k + 1);
+                            chrome.animate = 1;
+                            uiChromeLayout(&chrome, widths[wi], 300);
+                            uiChromeTick(&chrome, 10250);
+
+                            chrome.model.tabs[k].used = 0;
+                            if (active == k)
+                                chrome.model.active = k + 1;
+                            uiChromeEndCloseTab(&chrome);
+                            uiChromeLayout(&chrome, widths[wi], 300);
+
+                            if (abs(chrome.tabstrip.close[k + 1].x - chip_x) > 1 ||
+                                abs(chrome.tabstrip.close[k + 1].y - chip_y) > 1) {
+                                ++fails;
+                                printf("close-chip-matrix FAIL n=%d w=%d act=%d chip=%d new=%d\n",
+                                       n, widths[wi], active, chip_x,
+                                       chrome.tabstrip.close[k + 1].x);
+                            }
+                        }
+                    }
+                }
+
+                uiCheck("close-chip-lands-matrix", fails == 0);
+
+                /* Closing the rightmost tab has no right neighbour: the strip
+                 * grows the previous tab so its chip still lands under the
+                 * pointer (the frozen table's expand path). Compressed row. */
+                {
+                    int n = 6;
+                    int i;
+                    int chip_x;
+                    int chip_y;
+
+                    shotFillModel(&chrome.model);
+                    for (i = 0; i < UI_MAX_TABS; ++i)
+                        chrome.model.tabs[i].used = i < n;
+                    chrome.model.active = n - 1;
+
+                    chrome.animate = 0;
+                    uiChromeEndCloseSlide(&chrome);
+                    uiChromeEndCloseTab(&chrome);
+                    uiChromeLayout(&chrome, 900, 300);
+                    uiChromeSettle(&chrome);
+
+                    chip_x = chrome.tabstrip.close[n - 1].x;
+                    chip_y = chrome.tabstrip.close[n - 1].y;
+
+                    uiChromeStamp(&chrome, 11000);
+                    uiChromeBeginCloseTab(&chrome, n - 1, -1);
+                    chrome.animate = 1;
+                    uiChromeLayout(&chrome, 900, 300);
+                    uiChromeTick(&chrome, 11250);
+
+                    chrome.model.tabs[n - 1].used = 0;
+                    chrome.model.active = n - 2;
+                    uiChromeEndCloseTab(&chrome);
+                    uiChromeLayout(&chrome, 900, 300);
+                    uiChromeSettle(&chrome);
+
+                    uiCheck("close-chip-lands-last",
+                            abs(chrome.tabstrip.close[n - 2].x - chip_x) <= 1 &&
+                            abs(chrome.tabstrip.close[n - 2].y - chip_y) <= 1);
+                }
+
+                chrome.animate = 0;
+                uiChromeEndCloseSlide(&chrome);
+                uiChromeEndCloseTab(&chrome);
+                shotFillModel(&chrome.model);
                 uiChromeLayout(&chrome, width, height);
                 uiChromeSettle(&chrome);
             }
