@@ -30,6 +30,7 @@
 #include "ui_chrome.h"
 #include "ui_paint_gdiplus.h"
 #include "ui_paint_cmd.h"
+#include "ui_surface.h"
 #include "ui_favicon.h"
 #include "ui_inspect.h"
 #include "ui_menu.h"
@@ -10487,6 +10488,70 @@ static int uiShotMain(void)
                         find_resumed != find_first);
             }
             uiChromeFocusClear(&chrome);
+
+            /* Surface manager (S1 of docs/design-surface-manager.md): the stack
+             * and its restore tokens are pure logic, no window involved. */
+            {
+                UiSurfaceManager manager;
+                UiFocusToken menu_token;
+                UiFocusToken tab_token;
+                UiFocusToken restored;
+                UiFocus probe;
+
+                uiSurfaceInit(&manager);
+                uiSurfaceDeclare(&manager, UI_FOCUS_SURFACE_MENU,
+                                 UI_SURFACE_KIND_POPUP, UI_SURFACE_BLOCKS_ACCELS);
+                uiSurfaceDeclare(&manager, UI_FOCUS_SURFACE_TABSEARCH,
+                                 UI_SURFACE_KIND_POPUP, 0);
+
+                uiCheck("surface-empty-top",
+                        uiSurfaceTop(&manager) == UI_FOCUS_SURFACE_CHROME);
+                uiCheck("surface-panel-refused",
+                        uiSurfaceOpen(&manager, UI_FOCUS_SURFACE_FIND,
+                                      uiFocusSave(&chrome.focus)) == 0);
+
+                menu_token = uiFocusSave(&chrome.focus);
+                uiCheck("surface-open-menu",
+                        uiSurfaceOpen(&manager, UI_FOCUS_SURFACE_MENU, menu_token) == 1 &&
+                        uiSurfaceTop(&manager) == UI_FOCUS_SURFACE_MENU);
+                uiCheck("surface-menu-blocks",
+                        uiSurfaceBlocksAccels(&manager, UI_FOCUS_SURFACE_CHROME) == 1 &&
+                        uiSurfaceBlocksMouse(&manager, UI_FOCUS_SURFACE_CHROME) == 0);
+                uiCheck("surface-reopen-refused",
+                        uiSurfaceOpen(&manager, UI_FOCUS_SURFACE_MENU, menu_token) == 0);
+
+                tab_token = uiFocusSave(&chrome.focus);
+                uiCheck("surface-open-tabsearch",
+                        uiSurfaceOpen(&manager, UI_FOCUS_SURFACE_TABSEARCH, tab_token) == 1 &&
+                        uiSurfaceTop(&manager) == UI_FOCUS_SURFACE_TABSEARCH);
+
+                restored.surface = -1;
+                restored.part = -1;
+                uiCheck("surface-close-tabsearch",
+                        uiSurfaceClose(&manager, UI_FOCUS_SURFACE_TABSEARCH, &restored) == 1 &&
+                        restored.surface == tab_token.surface &&
+                        restored.part == tab_token.part &&
+                        uiSurfaceTop(&manager) == UI_FOCUS_SURFACE_MENU);
+
+                uiCheck("surface-close-cascades",
+                        uiSurfaceClose(&manager, UI_FOCUS_SURFACE_MENU, &restored) == 1 &&
+                        uiSurfaceDepth(&manager) == 0 &&
+                        restored.surface == menu_token.surface);
+
+                /* A popup blocks shortcuts, not input; a modal blocks both. */
+                uiSurfaceDeclare(&manager, UI_FOCUS_SURFACE_TABSEARCH,
+                                 UI_SURFACE_KIND_MODAL, 0);
+                uiCheck("surface-modal-blocks",
+                        uiSurfaceOpen(&manager, UI_FOCUS_SURFACE_TABSEARCH,
+                                      menu_token) == 1 &&
+                        uiSurfaceBlocksMouse(&manager, UI_FOCUS_SURFACE_CHROME) == 1);
+                uiSurfaceClose(&manager, UI_FOCUS_SURFACE_TABSEARCH, NULL);
+
+                uiFocusInit(&probe, NULL, NULL);
+                probe.surface[UI_FOCUS_SURFACE_CHROME].last = UI_PART_MENU;
+                uiFocusRestore(&probe, uiFocusSave(&probe));
+                uiCheck("focus-token-roundtrip", uiFocusCurrent(&probe) == UI_PART_MENU);
+            }
 
             /* The card is painted into its own window, not into the chrome. */
             {

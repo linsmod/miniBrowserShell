@@ -32,7 +32,7 @@
 | B1 | 组件拆分（tabstrip / toolbar / findbar / statusbar / windowctrl） | 进行中（四个组件的布局+绘制都已归位；剩 window ctrl / dirty / hit / 焦点环，2026-11-14） |
 | B2 | `UiTextEdit`：offscreen 可编辑模式，替换原生 EDIT | 未开始 |
 | B3 | 输入路由收归 UI 层（surface hit-test），Win32 后端压平事件 | 未开始 |
-| B4 | surface + FocusManager + ring（纯逻辑，headless 可测） | 进行中（ring 数据化 + 每 surface 焦点记忆，2026-11-14） |
+| B4 | surface + FocusManager + ring（纯逻辑，headless 可测） | 进行中（ring 数据化、每 surface 焦点记忆、激活栈 S1，2026-11-14） |
 | B5 | 加速器表 + 键事件管线 | 未开始 |
 | B6 | 动效：`UiAnim` + 单时钟，接到 ring/surface | 未开始 |
 | B7 | 合成器最小闭环（页面纹理 + chrome 列表 + 一个 overlay 层） | 未开始 |
@@ -249,6 +249,27 @@ typedef struct { UiFocusSurfaceState surface[UI_FOCUS_SURFACE_COUNT]; int active
 验证：`--ui-shot` `checks=118 fails=0`（含新增两条）；PNG SHA-256 与基线
 `154103ED…02D763` **相同**（这次没有保留命令 dump 基线文件，所以没有做 dump 逐字节比较，
 像素一致是同一条命令序列的结果）。
+
+## 已完成：B4 第三步 — surface 激活栈（S1，2026-11-14）
+
+新增 `src/ui_surface.h/.c`（纯逻辑，无窗口）：
+
+- `UiSurfaceKind`：MAIN / PANEL / POPUP / MODAL / HUD。
+- `uiSurfaceOpen(m, surface, restore)`：只接受 POPUP/MODAL，重复打开返回 0。
+- `uiSurfaceClose(m, surface, &restored)`：**连同它上面的一起弹**（关菜单顺带关子菜单），
+  返回打开时存的 restore token。
+- `uiSurfaceBlocksAccels` / `uiSurfaceBlocksMouse`：前者看声明里的
+  `UI_SURFACE_BLOCKS_ACCELS`，后者只看更高层有没有 MODAL。
+- `ui_focus.h` 增加 `UiFocusToken { surface, part }` + `uiFocusSave/Restore`，
+  枚举扩到 CHROME / FIND / MENU / TABSEARCH，并加 `uiFocusSetRing`（S3/S4 接 ring 用）。
+
+**还没有接到任何现有交互上**：菜单和标签搜索仍走原来的窗口路径，这一刀只落模型 + 断言。
+
+第一次跑时 `surface-menu-blocks` 失败：我的断言把 POPUP 当成“阻断下层输入”，
+实际语义是 POPUP 只处理点外关闭、不全局吞输入。改的是断言（POPUP 不阻断鼠标、
+MODAL 阻断），不是实现语义。
+
+验证：`--ui-shot` `checks=128 fails=0`（118 + 10 条新断言）；PNG SHA-256 与基线相同。
 
 ## 恢复指引
 

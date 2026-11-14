@@ -19,6 +19,8 @@
 typedef enum {
     UI_FOCUS_SURFACE_CHROME = 0,   /* toolbar + tab strip */
     UI_FOCUS_SURFACE_FIND,         /* the find bar overlay */
+    UI_FOCUS_SURFACE_MENU,         /* the app menu popup */
+    UI_FOCUS_SURFACE_TABSEARCH,    /* the tab-search popup */
     UI_FOCUS_SURFACE_COUNT
 } UiFocusSurface;
 
@@ -34,6 +36,10 @@ typedef struct {
 
 void uiFocusInit(UiFocus* focus, const UiRing* chrome_ring, const UiRing* find_ring);
 
+/* Attach a ring to a surface later (the menu and tab search get theirs when
+ * they move onto this model). A surface without a ring has no stops. */
+void uiFocusSetRing(UiFocus* focus, int surface, const UiRing* ring);
+
 /* The focused stop in the active surface, or UI_PART_NONE. */
 int  uiFocusCurrent(const UiFocus* focus);
 int  uiFocusActive(const UiFocus* focus);
@@ -46,5 +52,16 @@ int  uiFocusStepFrom(UiFocus* focus, int surface, int anchor, int forward,
 /* Drop the active surface's focus memory (Escape, or the shell taking the
  * keyboard away). */
 void uiFocusClear(UiFocus* focus);
+
+/* A restore point: which surface owned the keyboard and which stop was focused.
+ * Stored as ids, not pointers, so a rebuilt control or a re-layout does not
+ * invalidate it (this replaces the menu host's HWND-based previous_focus). */
+typedef struct {
+    int surface;   /* UiFocusSurface */
+    int part;      /* UiPart */
+} UiFocusToken;
+
+UiFocusToken uiFocusSave(const UiFocus* focus);
+void         uiFocusRestore(UiFocus* focus, UiFocusToken token);
 
 #endif /* AGAVE_UI_FOCUS_H */
