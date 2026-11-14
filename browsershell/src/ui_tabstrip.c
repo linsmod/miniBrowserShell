@@ -512,16 +512,35 @@ UiPart uiTabStripHit(UiTabStrip* strip, int x, int y, int* model_index)
     return UI_PART_NONE;
 }
 
+/* The rect a tab is painted at: the layout target, or the animated position
+ * while a close/resize is sliding it there. Hit testing keeps using the target. */
+static UiRect tabPaintedRect(const UiTabStrip* strip, int index)
+{
+    UiRect rect = strip->tab[index];
+
+    if (strip->anim_ready[index]) {
+        int x, y, w, h;
+
+        uiAnimRectInts(&strip->anim[index], &x, &y, &w, &h);
+        rect = uiRectMake(x, y, w, h);
+    }
+
+    return rect;
+}
+
 static void paintTab(UiPainter* painter, const UiTheme* theme,
                      const UiChromeModel* model, UiTabStrip* strip,
                      int index, int active, float fade, float close_fade,
                      int pressed, int close_pressed)
 {
-    UiRect rect = strip->tab[index];
+    UiRect rect = tabPaintedRect(strip, index);
+    UiRect chip = strip->close[index];
     UiRect favicon;
     UiRect title;
     int show_close = strip->close[index].w > 0;
     int close_w = show_close ? strip->close[index].w : 0;
+    int dx = rect.x - strip->tab[index].x;
+    int dy = rect.y - strip->tab[index].y;
     int icon_full = uiThemeScale(theme, 16);
     int icon = icon_full;
     int title_min = uiThemeScale(theme, 12);
@@ -543,6 +562,10 @@ static void paintTab(UiPainter* painter, const UiTheme* theme,
     else if (fade > 0.0f)
         fillTabPill(painter, theme, rect, theme->tab_radius,
                     uiColorScaleAlpha(theme->tab_hover, fade));
+
+    if (show_close)
+        chip = uiRectMake(strip->close[index].x + dx, strip->close[index].y + dy,
+                          strip->close[index].w, strip->close[index].h);
 
     /* Shrinking order: title, then padding. The icon never shrinks - it is
      * already its minimum size (16 px), and a background tab's 16 px minimum
@@ -605,7 +628,7 @@ static void paintTab(UiPainter* painter, const UiTheme* theme,
 
     if (title_w >= title_min) {
         title.w = show_close
-                      ? strip->close[index].x - title.x - uiThemeScale(theme, 2)
+                      ? chip.x - title.x - uiThemeScale(theme, 2)
                       : rect.x + rect.w - title.x - pad_r;
     }
 
@@ -618,8 +641,7 @@ static void paintTab(UiPainter* painter, const UiTheme* theme,
     }
 
     if (show_close)
-        paintTabClose(painter, theme, strip->close[index], close_fade,
-                      close_pressed);
+        paintTabClose(painter, theme, chip, close_fade, close_pressed);
 }
 
 /* Shrinking order, expressed as "how big is the favicon for this tab":
@@ -684,17 +706,17 @@ static void paintTabSeparators(UiPainter* painter, const UiTheme* theme,
     for (i = 1; i < strip->count; ++i) {
         int left = strip->slot_of[i - 1];
         int right = strip->slot_of[i];
-        const UiRect* tab = &strip->tab[right];
+        UiRect tab = tabPaintedRect(strip, right);
 
-        if (tab->w <= 0)
+        if (tab.w <= 0)
             continue;
 
         if (tabIsFlush(model, strip, left) || tabIsFlush(model, strip, right))
             continue;
 
         uiFillRect(painter,
-                   uiRectMake(tab->x - (theme->tab_gap + width) / 2,
-                              tab->y + (tab->h - height) / 2, width, height),
+                   uiRectMake(tab.x - (theme->tab_gap + width) / 2,
+                              tab.y + (tab.h - height) / 2, width, height),
                    theme->tab_sep);
     }
 }
@@ -723,7 +745,8 @@ void uiTabStripPaint(UiTabStrip* strip, const UiTheme* theme,
      * rects, so it must be painted first or it eats a notch out of their pills.
      * A hidden active tab has a zero rect - nothing to flare. */
     if (tabVisible(model, active) && strip->tab[active].w > 0)
-        paintTabBaseFlare(painter, theme, strip->tab[active], theme->surface);
+        paintTabBaseFlare(painter, theme, tabPaintedRect(strip, active),
+                          theme->surface);
 
     for (i = 0; i < strip->count; ++i) {
         int index = strip->slot_of[i];
@@ -909,14 +932,45 @@ static void fadeSnap(UiAnimValue* a, int on)
 int uiTabStripTick(UiTabStrip* strip, unsigned now_ms)
 {
     int active = 0;
+    int resize;
     int i;
 
     if (!strip)
         return 0;
 
+    /* A live window resize changes the area on every WM_SIZE; the tabs must
+     * track the edge, not trail it by 150 ms. Only content changes (a close,
+     * a reorder) animate. */
+    resize = (strip->rect.w != strip->last_area_w);
+    strip->last_area_w = strip->rect.w;
+
     for (i = 0; i < UI_MAX_TABS; ++i) {
         fadeTick(&strip->fade_tab[i], strip->hover_tab == i, now_ms, &active);
         fadeTick(&strip->fade_close[i], strip->hover_close == i, now_ms, &active);
+
+        /* Geometry: retarget from the layout here (layout itself has no clock),
+         * and start at the target when a tab appears for the first time. */
+        if (strip->tab[i].w <= 0) {
+            strip->anim_ready[i] = 0;
+            continue;
+        }
+
+        if (resize || !strip->anim_ready[i]) {
+            uiAnimRectInit(&strip->anim[i], (float)strip->tab[i].x,
+                           (float)strip->tab[i].y, (float)strip->tab[i].w,
+                           (float)strip->tab[i].h);
+            strip->anim_ready[i] = 1;
+        } else if (strip->anim[i].tx != (float)strip->tab[i].x ||
+                   strip->anim[i].ty != (float)strip->tab[i].y ||
+                   strip->anim[i].tw != (float)strip->tab[i].w ||
+                   strip->anim[i].th != (float)strip->tab[i].h) {
+            uiAnimRectTarget(&strip->anim[i], (float)strip->tab[i].x,
+                             (float)strip->tab[i].y, (float)strip->tab[i].w,
+                             (float)strip->tab[i].h, now_ms);
+        }
+
+        if (!resize && uiAnimRectTick(&strip->anim[i], now_ms))
+            active = 1;
     }
 
     fadeTick(&strip->fade_new, strip->hover_new_tab, now_ms, &active);
@@ -935,6 +989,15 @@ void uiTabStripSettle(UiTabStrip* strip)
     for (i = 0; i < UI_MAX_TABS; ++i) {
         fadeSnap(&strip->fade_tab[i], strip->hover_tab == i);
         fadeSnap(&strip->fade_close[i], strip->hover_close == i);
+
+        if (strip->tab[i].w > 0) {
+            uiAnimRectInit(&strip->anim[i], (float)strip->tab[i].x,
+                           (float)strip->tab[i].y, (float)strip->tab[i].w,
+                           (float)strip->tab[i].h);
+            strip->anim_ready[i] = 1;
+        } else {
+            strip->anim_ready[i] = 0;
+        }
     }
 
     fadeSnap(&strip->fade_new, strip->hover_new_tab);

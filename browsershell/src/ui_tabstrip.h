@@ -50,6 +50,13 @@ typedef struct {
     UiAnimValue fade_close[UI_MAX_TABS];
     UiAnimValue fade_new;
     UiAnimValue fade_search;
+
+    /* Painted geometry: layout writes the target rects (tab[]), the tick moves
+     * these towards them and paint reads these. Close/hit testing keep using
+     * tab[], so a click lands where the tab is going, not where it was. */
+    UiAnimRect anim[UI_MAX_TABS];
+    unsigned char anim_ready[UI_MAX_TABS];
+    int last_area_w;               /* strip width at the last tick: resize snaps */
 } UiTabStrip;
 
 typedef struct {

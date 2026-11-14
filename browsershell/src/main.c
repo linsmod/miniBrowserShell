@@ -1256,6 +1256,7 @@ static HWND createStatusOverlay(ShellWindow* win);
 static void syncTabSearch(void);
 static void toggleTabSearchPopup(void);
 static void closeTabSearchPopup(void);
+static void armChromeAnimation(HWND hwnd);
 
 static void layoutAll(void);
 
@@ -1808,6 +1809,10 @@ static void closeTab(int index)
     }
 
     layoutAll();
+
+    /* The close slide is presentation now: layout already wrote the frozen
+     * target rects, the tabs travel there over one animation. */
+    armChromeAnimation(g_hwnd);
 
     /* The pointer did not move, so the chip that just landed under it has no
      * hover from a mouse message: set it here. */
@@ -11146,10 +11151,32 @@ static int uiShotMain(void)
         x2_old = chrome.tabstrip.tab[2].x;
         x3_old = chrome.tabstrip.tab[3].x;
 
+        /* Presentation starts from the settled pre-close geometry. */
+        uiChromeSettle(&chrome);
+        uiChromeTick(&chrome, 5900);   /* registers this strip width (no resize) */
+
         uiChromeBeginCloseSlide(&chrome, 1, 2);
         chrome.model.tabs[1].used = 0;
         chrome.model.active = 2;
         uiChromeLayout(&chrome, 340, 300);
+
+        /* The painted rect slides from the pre-close x to the frozen target. */
+        {
+            float anim_before = chrome.tabstrip.anim[2].x;
+            float anim_target = (float)chrome.tabstrip.tab[2].x;
+            float anim_mid;
+
+            uiChromeTick(&chrome, 6000);
+            uiChromeTick(&chrome, 6060);
+            anim_mid = chrome.tabstrip.anim[2].x;
+
+            uiCheck("close-slide-anim-mid",
+                    anim_before > anim_target &&
+                    anim_mid < anim_before && anim_mid > anim_target);
+            uiCheck("close-slide-anim-settles",
+                    uiChromeTick(&chrome, 6200) == 0 &&
+                    chrome.tabstrip.anim[2].x == anim_target);
+        }
 
         uiCheck("close-slide-armed", uiChromeCloseSliding(&chrome) == 1);
         uiCheck("close-slide-next-x", chrome.tabstrip.tab[2].x == x1);
@@ -11303,6 +11330,25 @@ static int uiShotMain(void)
                     chrome.tabstrip.tab[3].w == w_before[3]);
 
             uiChromeEndCloseSlide(&chrome);
+        }
+
+        /* A live resize must track the edge, not trail it: a width change snaps
+         * the painted rects instead of animating them. */
+        {
+            int w_before;
+
+            shotFillModel(&chrome.model);
+            uiChromeLayout(&chrome, 900, 300);
+            uiChromeSettle(&chrome);
+            uiChromeTick(&chrome, 8000);        /* registers 900 px */
+            w_before = chrome.tabstrip.anim[0].x == (float)chrome.tabstrip.tab[0].x;
+
+            uiChromeLayout(&chrome, 1100, 300);
+            uiChromeTick(&chrome, 8016);
+            uiCheck("tab-anim-resize-snaps",
+                    w_before &&
+                    chrome.tabstrip.anim[0].x == (float)chrome.tabstrip.tab[0].x &&
+                    chrome.tabstrip.anim[1].x == (float)chrome.tabstrip.tab[1].x);
         }
     }
 

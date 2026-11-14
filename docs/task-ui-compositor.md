@@ -34,7 +34,7 @@
 | B3 | 输入路由收归 UI 层（surface hit-test），Win32 后端压平事件 | 未开始 |
 | B4 | surface + FocusManager + ring（纯逻辑，headless 可测） | 进行中（S1–S3 完成，S4a 菜单登记；S4b 去模态待专项，2026-11-14） |
 | B5 | 加速器表 + 键事件管线 | 未开始 |
-| B6 | 动效：`UiAnim` + 单时钟，接到 ring/surface | 进行中（原语 + 按钮/tab pill hover 淡入，2026-11-14） |
+| B6 | 动效：`UiAnim` + 单时钟，接到 ring/surface | 进行中（hover 淡入 + 关闭滑动插值，2026-11-14） |
 | B7 | 合成器最小闭环（页面纹理 + chrome 列表 + 一个 overlay 层） | 未开始 |
 | B8 | 第二后端（SDL/GL）只是换执行器 | 未开始 |
 
@@ -340,12 +340,25 @@ headless 测试只覆盖菜单的几何与模型（`--ui-shot --ui-menu`），**
 
 ### 两个发现（影响下一步选哪个动效）
 
-1. **close slide 不能动画化**。冻结宽度是故意的：点掉一个 X 后，下一个 X 必须**立刻**
-   落到指针下，才能连点关多个标签。改成宽度插值会破坏这个交互，也会让
-   `tools/tab-close-slide-check.ps1` 的语义不再成立。之前设计讨论里“把冻结换成目标值”
-   这条不成立，撤回。
-2. **合适的第一个消费者是 hover 淡入**（按钮/标签 pill 的颜色插值，不动布局），
-   或查找栏的滑入淡出（覆盖层，需要 UpdateLayeredWindow 逐帧）。
+1. ~~close slide 不能动画化~~ —— **这条已被推翻**（2026-11-14 用户指正）：
+   不要求指点后立刻落到指针下，只要求**动画结束时**落到位。于是有了更好的分工：
+   **布局照旧算目标（含 close slide 的冻结目标），绘制插值过去，命中用目标**。
+   连点关闭依然很快（命中用目标），视觉上是滑过去的。见“B6 第四步”。
+2. 合适的第一个消费者是 hover 淡入（按钮/标签 pill 的颜色插值，不动布局），已完成。
+
+## 已完成：B6 第四步 — 关闭滑动改成“目标 + 插值”（2026-11-14）
+
+- `UiTabStrip` 增加 `anim[128]` + `anim_ready[128]`：布局**不感知时间**，仍只写 `tab[]` 目标；
+  `uiTabStripTick` 负责发现目标变化并从当前值重新起段；绘制读 `anim`，命中/关闭键读 `tab[]`。
+- 分隔线、active tab 的 base flare 也跟着动画矩形走，滑动时不会“钉”在原地。
+- **窗口缩放直接吸附**：`strip->rect.w` 一变就 snap，所以拖边框时标签跟手，不会慢 150ms。
+- `closeTab` 之后 arm 一次动画时钟（键盘关闭也能看到滑动）。
+- 冻结语义不变：关掉一个 tab 后目标仍是“下一个 X 落到指针下”，只是现在滑过去。
+
+验证：`--ui-shot --ui-close-slide` `checks=163 fails=0`，新增
+`close-slide-anim-mid`（旧位置 → 中间 → 目标，单调）、`close-slide-anim-settles`、
+`tab-anim-resize-snaps`；普通 `--ui-shot` 141 项、PNG 与基线逐字节相同；
+`tab-close-slide-check.ps1` PASS（冻结/解冻语义没变）。
 
 ## 已完成：B6 第二步 — hover 淡入（2026-11-14）
 
