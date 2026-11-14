@@ -44,12 +44,21 @@ var ddClosed = !s.classList.contains('open');
  * not a fixed list; dragging it must reach the host. */
 var ar = document.getElementById('animRange');
 var animBefore = ar ? ar.value : '';
+var arRect0 = ar.getBoundingClientRect();
 ar.value = '-100';
 ar.dispatchEvent(new Event('input'));
 var animSlow = document.getElementById('animLabel').textContent;
+var arRect1 = ar.getBoundingClientRect();
 ar.value = '100';
 ar.dispatchEvent(new Event('input'));
 var animFast = document.getElementById('animLabel').textContent;
+var arRect2 = ar.getBoundingClientRect();
+/* Dragging must not resize or shift the track: the label's text gets wider
+ * (1x -> 0.10x -> 10.0x) and used to push the input around. */
+var animStable = (Math.abs(arRect0.width - arRect1.width) < 0.5 &&
+                  Math.abs(arRect0.width - arRect2.width) < 0.5 &&
+                  Math.abs(arRect0.left - arRect1.left) < 0.5 &&
+                  Math.abs(arRect0.left - arRect2.left) < 0.5) ? 1 : 0;
 
 probeExit('theme=' + theme + '|search=' + search + '|zoom=' + zoom +
           '|startupBefore=' + startupBefore +
@@ -81,7 +90,7 @@ probeExit('theme=' + theme + '|search=' + search + '|zoom=' + zoom +
           '|env=' + document.getElementById('env').textContent +
           '|ddOpen=' + ddOpen + '|ddPick=' + ddPick + '|ddClosed=' + ddClosed +
           '|animBefore=' + animBefore + '|animSlow=' + animSlow +
-          '|animFast=' + animFast);
+          '|animFast=' + animFast + '|animStable=' + animStable);
 '@
 
 $evalFile = Join-Path $env:TEMP 'mb-settings-check.js'
@@ -174,6 +183,7 @@ if ($fields['ddClosed'] -ne 'true') { $problems += 'dropdown stayed open after p
 if ($fields['animBefore'] -ne '0') { $problems += "animation slider default='$($fields['animBefore'])', want 0 (1x)" }
 if ($fields['animSlow'] -ne '0.10x') { $problems += "slider left reads '$($fields['animSlow'])' instead of 0.10x" }
 if ($fields['animFast'] -ne '10.0x') { $problems += "slider right reads '$($fields['animFast'])' instead of 10.0x" }
+if ($fields['animStable'] -ne '1') { $problems += 'the slider track shifts or resizes while dragging' }
 if (@($newLog | Where-Object { $_ -match 'settings: anim_speed -> 10$' }).Count -eq 0) {
     $problems += 'the host never applied the slowest speed'
 }

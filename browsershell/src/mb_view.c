@@ -2415,8 +2415,11 @@ static const char kSettingsHtml[] =
 
 "<section><h2>Display</h2>"
 "<div class=\"row\"><div>Animation speed</div>"
-"<div><input type=\"range\" id=\"animRange\" min=\"-100\" max=\"100\" step=\"1\" value=\"0\" "
-"style=\"width:220px;vertical-align:middle\"> <code id=\"animLabel\">1x</code></div></div>"
+"<div style=\"display:flex;align-items:center;gap:8px;flex:none;white-space:nowrap\">"
+"<input type=\"range\" id=\"animRange\" min=\"-100\" max=\"100\" step=\"1\" value=\"0\" "
+"style=\"width:220px;flex:none;vertical-align:middle\">"
+"<code id=\"animLabel\" style=\"display:inline-block;width:4.5em;text-align:right\">1x</code>"
+"</div></div>"
 "<div class=\"row\"><div>System scaling (from Windows)</div>"
 "<div><span id=\"scale\"></span> <code id=\"dpi\"></code></div></div>"
 "<div class=\"row\"><div>Page zoom</div>"

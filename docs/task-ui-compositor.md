@@ -445,6 +445,10 @@ headless 测试只覆盖菜单的几何与模型（`--ui-shot --ui-menu`），**
   `progress()` 用 `duration / speed`，所以以后给某个动画单独设更长的时长不会被打乱。
 - 存 `<profile>/prefs.txt` 的 `anim_speed=`（百分比整数，10..1000），
   启动时 `uiAnimSetSpeed(v/100)`；页面上拖动立即生效并持久化。
+- 滑块和数值标签包在一个 `flex:none` 的行内容器里，标签固定 `4.5em` 右对齐：
+  否则 `1x → 0.10x → 10.0x` 的文本变宽会把整条轨道推来推去（拖动手感上的
+  “长度跳动”）。`settings-check.ps1` 用 `getBoundingClientRect` 断言三档下轨道的
+  `left/width` 不变。
 - `AGB_ANIM_SLOW=N` 仍然可用：首启时等价于 speed = 1/N。
 
 ## 测试钩子：AGB_ANIM_SLOW
