@@ -10986,12 +10986,18 @@ static int uiShotMain(void)
                 target_w = chrome.tabstrip.tab[added].w;
                 uiCheck("tab-open-anim-starts",
                         chrome.tabstrip.anim_ready[added] &&
-                        chrome.tabstrip.anim[added].w < (float)target_w);
+                        chrome.tabstrip.anim[added].w == 0.0f &&
+                        chrome.tabstrip.anim[added].x ==
+                            (float)(chrome.tabstrip.tab[added].x + target_w));
 
                 uiChromeTick(&chrome, 12060);
                 uiCheck("tab-open-anim-mid",
                         chrome.tabstrip.anim[added].w > 0.0f &&
-                        chrome.tabstrip.anim[added].w < (float)target_w);
+                        chrome.tabstrip.anim[added].w < (float)target_w &&
+                        /* Grows from the left: the right edge never moves. */
+                        chrome.tabstrip.anim[added].x +
+                            chrome.tabstrip.anim[added].w ==
+                            (float)(chrome.tabstrip.tab[added].x + target_w));
                 uiCheck("tab-open-anim-settles",
                         uiChromeTick(&chrome, 12250) == 0 &&
                         chrome.tabstrip.anim[added].w == (float)target_w);

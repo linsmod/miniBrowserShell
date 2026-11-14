@@ -477,8 +477,10 @@ void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
             }
 
             if (!strip->anim_ready[i] && animate && !resize) {
-                /* A tab appearing: grow it in from zero width at its slot. */
-                uiAnimRectInit(&strip->anim[i], (float)strip->tab[i].x,
+                /* A tab appearing grows from its right edge: the left side is
+                 * the one that expands, so the slot fills up leftwards. */
+                uiAnimRectInit(&strip->anim[i],
+                               (float)(strip->tab[i].x + strip->tab[i].w),
                                (float)strip->tab[i].y, 0.0f,
                                (float)strip->tab[i].h);
                 uiAnimRectTarget(&strip->anim[i], (float)strip->tab[i].x,
@@ -846,6 +848,15 @@ void uiTabStripPaint(UiTabStrip* strip, const UiTheme* theme,
 
     paintTabSeparators(painter, theme, model, strip);
 
+    /* The closing tab goes under everything: as the row closes in, the incoming
+     * tabs must cover it, not the other way round. */
+    if (strip->closing_index >= 0 && strip->closing_index < UI_MAX_TABS &&
+        strip->tab[strip->closing_index].w > 0 &&
+        tabVisible(model, strip->closing_index)) {
+        paintTabClipped(painter, theme, model, strip,
+                        strip->closing_index, 0);
+    }
+
     /* Under every tab: the active tab's base flare reaches into its neighbours'
      * rects, so it must be painted first or it eats a notch out of their pills.
      * A hidden active tab has a zero rect - nothing to flare. */
@@ -866,15 +877,8 @@ void uiTabStripPaint(UiTabStrip* strip, const UiTheme* theme,
         paintTabClipped(painter, theme, model, strip, active, 1);
     }
 
-    /* The closing tab is not part of the row any more (its neighbours already
-     * started moving); paint it from the rect captured at close time, with the
-     * width the tick is shrinking. */
-    if (strip->closing_index >= 0 && strip->closing_index < UI_MAX_TABS &&
-        strip->tab[strip->closing_index].w > 0 &&
-        tabVisible(model, strip->closing_index)) {
-        paintTabClipped(painter, theme, model, strip,
-                        strip->closing_index, 0);
-    }
+    /* The closing tab is painted under the row (see above), so nothing to do
+     * here. */
 
     /* The two strip buttons: circular hover, glyphs on top. */
     {
