@@ -824,10 +824,11 @@ pwsh -File tools\fake-engine-check.ps1        # 断言存活 + fake view + 无�
 
 - IME：字段激活时 shell 窗口持有键盘，`WM_IME_STARTCOMPOSITION/COMPOSITION/ENDCOMPOSITION`
   在消息循环里转到 `addressFieldIme()`：`GCS_COMPSTR` 用 `uiTextEditSetComposition()` 画下划线
-  合成串，`GCS_RESULTSTR` 提交时才 `Insert()`；候选窗位置暂时交给 IME 默认。
+  合成串，`GCS_RESULTSTR` 提交时才 `Insert()`；候选窗用 `ImmSetCompositionWindow(CFS_POINT)`
+  锚在 caret 的屏幕位置（`uiTextEditCaretX()` = 量到的前缀宽 - 滚动偏移）。
   无 IME 的 headless 用 `AGB_TEST_UI_EDIT_COMPOSE=<ascii>` 走同一条
   `addressFieldComposition()` 路径。
-- 还没做：候选窗跟随 caret 的屏幕坐标（`ImmSetCompositionWindow`）。
+- 还没做：双指手势/触控选择、地址栏自动补全（历史/书签）。
 
 验证：`tools/address-uiedit-check.ps1`（fake 引擎 + 隐藏壳）三个 case：输入 URL 替换选中内容并
 `navigate (enter)`；先点 pill 右端再输入 `Z`，提交文本为 `<原 URL>Z`；合成串 `abc` 提交后

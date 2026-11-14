@@ -404,6 +404,15 @@ void uiTextEditDrag(UiTextEdit* edit, const UiTheme* theme, const UiFont* font,
     edit->caret = uiTextEditIndexAtX(edit, theme, font, x);
 }
 
+int uiTextEditCaretX(const UiTextEdit* edit, const UiTheme* theme,
+                     const UiFont* font)
+{
+    if (!edit)
+        return 0;
+
+    return measurePrefix(theme, font, edit->text, edit->caret) - edit->scroll_x;
+}
+
 void uiTextEditPaint(UiTextEdit* edit, UiPainter* painter, const UiTheme* theme,
                      const UiFont* font, UiRect box, const char* placeholder,
                      unsigned text_argb, unsigned placeholder_argb)

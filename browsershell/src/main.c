@@ -6662,6 +6662,39 @@ static void addressFieldComposition(ShellWindow* win, const char* utf8, int comm
     }
 }
 
+/* Put the IME's composition/candidate window at the caret. The field paints its
+ * own caret, but the IME window is a separate top-level window the shell has to
+ * place, or it opens wherever Windows last put it. */
+static void addressFieldImeAnchor(ShellWindow* win)
+{
+    COMPOSITIONFORM form;
+    HIMC context;
+    POINT point;
+    UiRect box;
+
+    if (!win || !win->addressActive)
+        return;
+
+    context = ImmGetContext(win->hwnd);
+
+    if (!context)
+        return;
+
+    box = win->chrome.toolbar.edit;
+    point.x = box.x + uiTextEditCaretX(&win->addressEdit, &win->chrome.theme,
+                                       win->chrome.theme.font_address);
+    point.y = box.y + box.h;
+    ClientToScreen(win->hwnd, &point);
+
+    memset(&form, 0, sizeof(form));
+    form.dwStyle = CFS_POINT;
+    form.ptCurrentPos.x = point.x;
+    form.ptCurrentPos.y = point.y;
+
+    ImmSetCompositionWindow(context, &form);
+    ImmReleaseContext(win->hwnd, context);
+}
+
 static void addressFieldIme(ShellWindow* win, UINT message, LPARAM flags)
 {
     HIMC context;
@@ -6674,6 +6707,7 @@ static void addressFieldIme(ShellWindow* win, UINT message, LPARAM flags)
 
     if (message == WM_IME_STARTCOMPOSITION) {
         addressFieldComposition(win, NULL, 0);
+        addressFieldImeAnchor(win);
         return;
     }
 
@@ -6684,6 +6718,8 @@ static void addressFieldIme(ShellWindow* win, UINT message, LPARAM flags)
 
     if (message != WM_IME_COMPOSITION)
         return;
+
+    addressFieldImeAnchor(win);
 
     context = ImmGetContext(win->hwnd);
 
@@ -10386,6 +10422,26 @@ static int uiShotMain(void)
 
         uiTextEditSetComposition(&edit, NULL);
         uiCheck("textedit-composition-clears", edit.comp_len == 0);
+
+        /* The caret's x follows the measured prefix minus the scroll offset;
+         * the IME candidate window is anchored with it. */
+        {
+            UiTextEdit caretEdit;
+            int measure_w = 0;
+            int measure_h = 0;
+
+            uiTextEditInit(&caretEdit);
+            uiTextEditSetText(&caretEdit, "abc");
+            uiMeasureText(&chrome.theme, chrome.theme.font_address, "abc",
+                          &measure_w, &measure_h);
+            uiCheck("textedit-caret-x",
+                    uiTextEditCaretX(&caretEdit, &chrome.theme,
+                                     chrome.theme.font_address) == measure_w);
+            caretEdit.scroll_x = 5;
+            uiCheck("textedit-caret-x-scrolled",
+                    uiTextEditCaretX(&caretEdit, &chrome.theme,
+                                     chrome.theme.font_address) == measure_w - 5);
+        }
 
         /* Key mapping: the shell hands Win32 keys to the model through this. */
         uiTextEditSetText(&edit, "alpha beta");

@@ -67,6 +67,10 @@ void uiTextEditEnd(UiTextEdit* edit, int extend);
  * `shift` keeps the anchor, the drag variant only moves the caret end. */
 int  uiTextEditIndexAtX(const UiTextEdit* edit, const UiTheme* theme,
                         const UiFont* font, int x);
+/* Caret position in DIPs from the box's left edge (scroll applied), for the IME
+ * candidate window and any caret-anchored popup. */
+int  uiTextEditCaretX(const UiTextEdit* edit, const UiTheme* theme,
+                      const UiFont* font);
 void uiTextEditClick(UiTextEdit* edit, const UiTheme* theme, const UiFont* font,
                      int x, int shift);
 void uiTextEditDrag(UiTextEdit* edit, const UiTheme* theme, const UiFont* font,
