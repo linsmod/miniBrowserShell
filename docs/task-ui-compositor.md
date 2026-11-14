@@ -437,12 +437,15 @@ headless 测试只覆盖菜单的几何与模型（`--ui-shot --ui-menu`），**
 
 ## 动画速度（设置页）
 
-设置页 **Display → Animation speed**：`Off` / `Normal` / `Slow (10x)` / `Very slow (100x)`。
+设置页 **Display → Animation speed** 是一个连续滑块：
 
-- 存 `<profile>/prefs.txt` 的 `anim=`，启动时 `uiAnimSetSlowFactor(g_prefs.anim)`。
-- `settingsApply("anim", v)` 立即改运行时系数并 `prefsSave()`，不用重启。
-- `AGB_ANIM_SLOW` 仍作为首启默认值（prefs 没有 `anim` 时生效），方便自动化。
-- `anim=0` 表示动画关闭（`progress()` 直接返回 1）。
+- 最左 = 0.10x（慢十倍），中间 = 1x，最右 = 10x（快十倍）；位置按对数映射
+  （`percent = 10^(pos/100)`），所以两端的调节手感对称。
+- 全局是**倍速**，不是固定时长：每个控件可以有自己的 `duration_ms`，
+  `progress()` 用 `duration / speed`，所以以后给某个动画单独设更长的时长不会被打乱。
+- 存 `<profile>/prefs.txt` 的 `anim_speed=`（百分比整数，10..1000），
+  启动时 `uiAnimSetSpeed(v/100)`；页面上拖动立即生效并持久化。
+- `AGB_ANIM_SLOW=N` 仍然可用：首启时等价于 speed = 1/N。
 
 ## 测试钩子：AGB_ANIM_SLOW
 

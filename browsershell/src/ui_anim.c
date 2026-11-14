@@ -6,44 +6,35 @@
 
 #include <stdlib.h>
 
-/* Default length for the shell's chrome animations: long enough to read as
- * motion, short enough not to sit in front of the user's click. */
+/* The shell's default animation length; every segment is authored at this
+ * length and the global setting scales it. */
 #define UI_ANIM_MS 150
 
-/* AGB_ANIM_SLOW / the settings page: 1 = normal, 0 = off (instant), 10/100 =
- * stretched for inspection. Process wide, read once until the page changes it. */
-static int g_anim_scale;
-static int g_anim_scale_read;
+static float g_anim_speed;   /* 0 = not read yet */
 
-int uiAnimSlowFactor(void)
+float uiAnimSpeed(void)
 {
-    if (!g_anim_scale_read) {
+    if (g_anim_speed <= 0.0f) {
         const char* value = getenv("AGB_ANIM_SLOW");
+        int factor = value ? atoi(value) : 1;
 
-        g_anim_scale = value ? atoi(value) : 1;
-        if (g_anim_scale < 0)
-            g_anim_scale = 1;
+        if (factor <= 0)
+            factor = 1;
 
-        g_anim_scale_read = 1;
+        g_anim_speed = 1.0f / (float)factor;
     }
 
-    return g_anim_scale;
+    return g_anim_speed;
 }
 
-void uiAnimSetSlowFactor(int factor)
+void uiAnimSetSpeed(float speed)
 {
-    if (factor < 0)
-        factor = 0;
-    if (factor > 1000)
-        factor = 1000;
+    if (speed < 0.01f)
+        speed = 0.01f;
+    if (speed > 100.0f)
+        speed = 100.0f;
 
-    g_anim_scale = factor;
-    g_anim_scale_read = 1;
-}
-
-static int animScale(void)
-{
-    return uiAnimSlowFactor();
+    g_anim_speed = speed;
 }
 
 static float easeOutCubic(float t)
@@ -69,9 +60,10 @@ static float progress(unsigned t0, int duration, unsigned now)
         return 1.0f;
 
     elapsed = (now > t0) ? now - t0 : 0;
-    span = (float)duration * (float)animScale();
 
-    /* factor 0 = animations off: land on the target in the same frame. */
+    /* Every control authors its own length; the speed scales all of them. */
+    span = (float)duration / uiAnimSpeed();
+
     if (span <= 0.0f)
         return 1.0f;
 

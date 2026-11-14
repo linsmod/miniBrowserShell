@@ -47,9 +47,10 @@ int  uiAnimRectActive(const UiAnimRect* r);
 /* Rounded device-pixel rect for painting/hit testing. */
 void uiAnimRectInts(const UiAnimRect* r, int* x, int* y, int* w, int* h);
 
-/* AGB_ANIM_SLOW / the settings page: 1 = normal, 0 = off (instant), 10/100 =
- * stretched for inspection. */
-int  uiAnimSlowFactor(void);
-void uiAnimSetSlowFactor(int factor);
+/* Playback speed for every animation. 1 = authored duration, 0.1 = ten times
+ * slower, 10 = ten times faster. Controls may author different durations; the
+ * speed scales all of them. */
+float uiAnimSpeed(void);
+void  uiAnimSetSpeed(float speed);
 
 #endif /* AGAVE_UI_ANIM_H */
