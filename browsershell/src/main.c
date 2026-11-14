@@ -1254,6 +1254,7 @@ static void syncStatusOverlay(void);
 static HWND createStatusOverlay(ShellWindow* win);
 static void syncTabSearch(void);
 static void toggleTabSearchPopup(void);
+static void closeTabSearchPopup(void);
 
 static void layoutAll(void);
 
@@ -5146,7 +5147,7 @@ static void applyThemePref(int pref)
 
     /* The popup holds a pointer to the window's theme; the retheme frees it. */
     if (uiTabSearchIsOpen())
-        uiTabSearchClose();
+        closeTabSearchPopup();
 
     g_themePref = pref;
     agbLog(AGB_LOG_SHELL, "theme %s -> %s (%s)",
@@ -6461,7 +6462,7 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
                 } else {
                     agbLog(AGB_LOG_SHELL, "tab search closed: shell deactivated (active=%p)",
                            (void*)active);
-                    uiTabSearchClose();
+                    closeTabSearchPopup();
                 }
             }
         } else if (g_cur) {
@@ -6472,7 +6473,7 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
     case WM_ACTIVATEAPP:
         if (!wParam && uiTabSearchIsOpen()) {
             agbLog(AGB_LOG_SHELL, "tab search closed: application deactivated");
-            uiTabSearchClose();
+            closeTabSearchPopup();
         }
         break;
 
@@ -6488,7 +6489,7 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
     case WM_SIZE:
         /* A topmost popup would outlive the minimized shell. */
         if (wParam == SIZE_MINIMIZED && uiTabSearchIsOpen())
-            uiTabSearchClose();
+            closeTabSearchPopup();
 
         /* The frozen tab widths belong to the old strip size. */
         if (g_cur)
@@ -6955,7 +6956,7 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
 
         /* The popup is a top-level window of its own; a shell going away must
          * not leave it (and its capture) behind. */
-        uiTabSearchClose();
+        closeTabSearchPopup();
 
         if (last)
             saveSession();
@@ -10553,6 +10554,16 @@ static int uiShotMain(void)
                 uiCheck("focus-token-roundtrip", uiFocusCurrent(&probe) == UI_PART_MENU);
             }
 
+            /* Popup surfaces are bookkeeping; the window path is unchanged. */
+            uiCheck("chrome-popup-stack",
+                    uiChromePopupOpen(&chrome, UI_FOCUS_SURFACE_TABSEARCH) == 1 &&
+                    uiChromePopupTop(&chrome) == UI_FOCUS_SURFACE_TABSEARCH &&
+                    uiChromePopupIsOpen(&chrome, UI_FOCUS_SURFACE_TABSEARCH) == 1 &&
+                    uiChromePopupOpen(&chrome, UI_FOCUS_SURFACE_FIND) == 0 &&
+                    uiChromePopupClose(&chrome, UI_FOCUS_SURFACE_TABSEARCH) == 1 &&
+                    uiChromePopupTop(&chrome) == UI_FOCUS_SURFACE_CHROME &&
+                    uiChromePopupClose(&chrome, UI_FOCUS_SURFACE_TABSEARCH) == 0);
+
             /* The native EDIT owning the keyboard switches the active surface:
              * the chrome ring stops painting, the find surface becomes current. */
             uiChromeSetFocusField(&chrome, 2);
@@ -12245,12 +12256,25 @@ static void onTabSearchClosed(void* user)
            (unsigned long)GetCurrentProcessId());
 }
 
+/* Tab search is a POPUP surface (docs/design-surface-manager.md, S3): the window
+ * still owns drawing and keys, the surface manager records that a popup is on
+ * top. Every close path goes through here so the stack and the window cannot
+ * drift apart. */
+static void closeTabSearchPopup(void)
+{
+    if (uiTabSearchIsOpen())
+        uiTabSearchClose();
+
+    if (g_cur)
+        uiChromePopupClose(&g_cur->chrome, UI_FOCUS_SURFACE_TABSEARCH);
+}
+
 static void toggleTabSearchPopup(void)
 {
     UiTabSearchCallbacks callbacks;
 
     if (uiTabSearchIsOpen()) {
-        uiTabSearchClose();
+        closeTabSearchPopup();
         return;
     }
 
@@ -12280,6 +12304,9 @@ static void toggleTabSearchPopup(void)
 
         uiTabSearchOpen(g_hwnd, &CHROME->theme, g_tabSearchItems,
                         g_tabSearchItemCount, &callbacks, anchor.x, anchor.y);
+
+        if (uiTabSearchIsOpen() && g_cur)
+            uiChromePopupOpen(&g_cur->chrome, UI_FOCUS_SURFACE_TABSEARCH);
     }
 }
 
@@ -13460,7 +13487,7 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
                 }
                 if (msg.wParam == VK_TAB) {
                     if (uiTabSearchIsOpen())
-                        uiTabSearchClose();
+                        closeTabSearchPopup();
                     switchTab(shift ? -1 : 1);
                     continue;
                 }

@@ -79,6 +79,11 @@ void uiChromeInit(UiChrome* chrome, UiThemeKind kind, unsigned dpi,
     memset(chrome, 0, sizeof(*chrome));
     uiThemeInit(&chrome->theme, kind, dpi);
     uiFocusInit(&chrome->focus, &kChromeRing, &kFindRing);
+    uiSurfaceInit(&chrome->surfaces);
+    uiSurfaceDeclare(&chrome->surfaces, UI_FOCUS_SURFACE_MENU,
+                     UI_SURFACE_KIND_POPUP, UI_SURFACE_BLOCKS_ACCELS);
+    uiSurfaceDeclare(&chrome->surfaces, UI_FOCUS_SURFACE_TABSEARCH,
+                     UI_SURFACE_KIND_POPUP, 0);
     chrome->offscreen = offscreen;
     chrome->focus_field = 0;
     chrome->hover_part = UI_PART_NONE;
@@ -153,6 +158,36 @@ void uiChromeSetFocusField(UiChrome* chrome, int field)
      * back into it. The address field belongs to the chrome's own ring. */
     uiFocusActivate(&chrome->focus, field == 2 ? UI_FOCUS_SURFACE_FIND
                                               : UI_FOCUS_SURFACE_CHROME);
+}
+
+int uiChromePopupOpen(UiChrome* chrome, int surface)
+{
+    if (!chrome)
+        return 0;
+
+    return uiSurfaceOpen(&chrome->surfaces, surface, uiFocusSave(&chrome->focus));
+}
+
+int uiChromePopupClose(UiChrome* chrome, int surface)
+{
+    UiFocusToken restore;
+
+    if (!chrome)
+        return 0;
+
+    /* The token is recorded for the surface manager; S3 keeps today's behaviour
+     * and does not move focus on close. */
+    return uiSurfaceClose(&chrome->surfaces, surface, &restore);
+}
+
+int uiChromePopupIsOpen(const UiChrome* chrome, int surface)
+{
+    return chrome ? uiSurfaceIsOpen(&chrome->surfaces, surface) : 0;
+}
+
+int uiChromePopupTop(const UiChrome* chrome)
+{
+    return chrome ? uiSurfaceTop(&chrome->surfaces) : UI_FOCUS_SURFACE_CHROME;
 }
 
 void uiChromeBeginCloseSlide(UiChrome* chrome, int closed, int fill)

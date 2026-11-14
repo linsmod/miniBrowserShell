@@ -32,7 +32,7 @@
 | B1 | 组件拆分（tabstrip / toolbar / findbar / statusbar / windowctrl） | 进行中（四个组件的布局+绘制都已归位；剩 window ctrl / dirty / hit / 焦点环，2026-11-14） |
 | B2 | `UiTextEdit`：offscreen 可编辑模式，替换原生 EDIT | 未开始 |
 | B3 | 输入路由收归 UI 层（surface hit-test），Win32 后端压平事件 | 未开始 |
-| B4 | surface + FocusManager + ring（纯逻辑，headless 可测） | 进行中（S1 激活栈、S2 find=PANEL surface，2026-11-14） |
+| B4 | surface + FocusManager + ring（纯逻辑，headless 可测） | 进行中（S1–S3 完成，2026-11-14） |
 | B5 | 加速器表 + 键事件管线 | 未开始 |
 | B6 | 动效：`UiAnim` + 单时钟，接到 ring/surface | 未开始 |
 | B7 | 合成器最小闭环（页面纹理 + chrome 列表 + 一个 overlay 层） | 未开始 |
@@ -284,6 +284,22 @@ MODAL 阻断），不是实现语义。
 
 验证：`--ui-shot` `checks=130 fails=0`（新增 `find-field-activates-surface` /
 `field-close-restores-surface`）；PNG SHA-256 与基线相同。
+
+## 已完成：B4 第五步 — 标签搜索 = POPUP surface（S3，2026-11-14）
+
+- `UiChrome` 拥有 `UiSurfaceManager`；init 时声明 CHROME=MAIN、FIND=PANEL、
+  MENU=POPUP+BLOCKS_ACCELS、TABSEARCH=POPUP。
+- 新 API：`uiChromePopupOpen/Close/IsOpen/Top`；打开时记 focus token，
+  关闭只出栈（**S3 不移动焦点**，保持现状）。
+- `main.c` 的 7 个关闭点统一走 `closeTabSearchPopup()`（先关窗口再出栈），
+  打开成功后 push。窗口路径、所有关闭触发（点外 / Esc / Tab / Enter /
+  `WM_ACTIVATEAPP` / 最小化 / 那条“忽略合成 WA_INACTIVE”特判）**一个都没动**。
+
+验证：
+
+- `--ui-shot` `checks=131 fails=0`（新增 `chrome-popup-stack`）；PNG 哈希未变。
+- `tools/tabsearch-check.ps1` PASS（`case open: opened=1 closed=0 ignoredSynthetic=True`，
+  `case activate: switched=True closed=True reset=True`）——键盘路径和合成激活守卫都还在。
 
 ## 恢复指引
 

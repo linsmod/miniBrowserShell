@@ -10,6 +10,7 @@
 
 #include "ui_widgets.h"
 #include "ui_focus.h"
+#include "ui_surface.h"
 #include "ui_toolbar.h"
 #include "ui_findbar.h"
 #include "ui_statusbar.h"
@@ -65,6 +66,7 @@ typedef struct UiChrome {
 
     int focus_field;        /* 0 none, 1 address, 2 find */
     UiFocus focus;          /* the ring position, per surface */
+    UiSurfaceManager surfaces;  /* which popup owns the keyboard, in order */
     int hover_part;         /* UiPart */
     int mouse_inside;
 
@@ -97,6 +99,14 @@ void uiChromeFree(UiChrome* chrome);
 void uiChromeSetDpi(UiChrome* chrome, unsigned dpi);
 void uiChromeSetNative(UiChrome* chrome, void* parent, void* address, void* find);
 void uiChromeSetFocusField(UiChrome* chrome, int field);
+
+/* Popup surfaces (docs/design-surface-manager.md, S3). The popup window still
+ * owns drawing and keys; the manager records that it is on top and whose focus
+ * token the surface was opened from. Closing is idempotent. */
+int uiChromePopupOpen(UiChrome* chrome, int surface);
+int uiChromePopupClose(UiChrome* chrome, int surface);
+int uiChromePopupIsOpen(const UiChrome* chrome, int surface);
+int uiChromePopupTop(const UiChrome* chrome);
 
 /* Reference geometry for the shell (device px). The shell also fills
  * address_edit / find_edit so it can move its two native controls. */
