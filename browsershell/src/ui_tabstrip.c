@@ -389,12 +389,11 @@ void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
     }
 
     /* The closing tab is excluded from the row above (so the others start
-     * sliding right away), but it still has to be painted: keep its old x and
-     * let the tick shrink the width. */
+     * sliding right away), but it still has to be painted. Its geometry stays
+     * exactly as it was - padding, icon and title must not re-flow while it
+     * collapses - so paint clips it to the shrinking width instead. */
     if (strip->closing_index >= 0 && strip->closing_index < UI_MAX_TABS) {
-        strip->tab[strip->closing_index] =
-            uiRectMake(strip->closing_rect.x, strip->closing_rect.y,
-                       strip->closing_w, strip->closing_rect.h);
+        strip->tab[strip->closing_index] = strip->closing_rect;
         strip->close[strip->closing_index] = uiRectMake(0, 0, 0, 0);
         strip->anim_ready[strip->closing_index] = 0;
     }
@@ -823,15 +822,37 @@ static void paintTabSeparators(UiPainter* painter, const UiTheme* theme,
 
 /* Paints one tab, clipping the deferred-close one to its shrinking width so the
  * old tab can be seen collapsing after the next one took the selection. */
-/* Paints one tab. Kept as a helper so the deferred-close tab can be painted
- * separately from the row (see uiTabStripPaint). */
+/* The strip's own clip: tabs never paint under the window buttons. */
+static void stripClip(UiPainter* painter, const UiTabStrip* strip)
+{
+    uiPainterClipRect(painter,
+                      uiRectMake(strip->rect.x, strip->rect.y,
+                                 strip->rect.w - strip->right_reserved,
+                                 strip->rect.h));
+}
+
+/* Paints one tab. The closing tab is clipped to its shrinking width instead of
+ * being laid out narrower: its padding, icon and title must stay put while the
+ * right side is cut away. */
 static void paintTabClipped(UiPainter* painter, const UiTheme* theme,
                             const UiChromeModel* model, UiTabStrip* strip,
                             int index, int active)
 {
+    int closing = (index == strip->closing_index);
+
+    if (closing) {
+        UiRect r = strip->closing_rect;
+
+        uiPainterClipRect(painter,
+                          uiRectMake(r.x, r.y, strip->closing_w, r.h));
+    }
+
     paintTab(painter, theme, model, strip, index, active,
              strip->fade_tab[index].value, strip->fade_close[index].value,
              strip->pressed_tab == index, strip->pressed_close == index);
+
+    if (closing)
+        stripClip(painter, strip);   /* restore the strip's clip */
 }
 
 void uiTabStripPaint(UiTabStrip* strip, const UiTheme* theme,
@@ -847,10 +868,7 @@ void uiTabStripPaint(UiTabStrip* strip, const UiTheme* theme,
 
     /* Tabs never paint under the window buttons: the layout makes the visible
      * ones fit exactly, so this only guards the degenerate case. */
-    uiPainterClipRect(painter,
-                      uiRectMake(strip->rect.x, strip->rect.y,
-                                 strip->rect.w - strip->right_reserved,
-                                 strip->rect.h));
+    stripClip(painter, strip);
 
     paintTabSeparators(painter, theme, model, strip);
 
@@ -1109,11 +1127,9 @@ int uiTabStripTick(UiTabStrip* strip, unsigned now_ms)
                           (1.0f - strip->closing.value));
 
             strip->closing_w = w > 0 ? w : 0;
-            strip->tab[strip->closing_index].w = strip->closing_w;
             active = 1;
         } else {
             strip->closing_w = 0;
-            strip->tab[strip->closing_index].w = 0;
             strip->close_finished = 1;
         }
     }

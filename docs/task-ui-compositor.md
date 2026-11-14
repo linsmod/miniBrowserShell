@@ -572,6 +572,25 @@ grow 只能把行撑到自然宽度上限。真实日志（4 个标签、关最�
 验证：`--ui-shot` 157/157、`--ui-close-slide` 183/183，PNG 与基线逐字节相同，
 `tab-close-slide-check.ps1` PASS。`tab-open-anim-*` 断言位置固定、宽度增长。
 
+## 已完成：B6 第十二步 — 关闭时只裁切、不重排内容（2026-11-14）
+
+用户指正：收窄时内容（padding / 图标 / 标题）跟着变，看起来像“又在生长”。
+
+- 被关标签的**布局矩形保持原样**（`closing_rect`），只有绘制时按 `closing_w` 裁剪右侧，
+  所以内容和 padding 完全不动，视觉上只是右侧被切掉。
+- `closing_w` 单独记录，tick 只更新它；`tab[]` 不参与收窄。
+- 裁剪需要和 strip 自己的裁剪（避开窗口按钮）叠加，绘制完会重新设置 strip 裁剪。
+
+## 已完成：B6 第十三步 — 双击不泄露给系统（2026-11-14）
+
+空白的标签条区域 `WM_NCHITTEST` 返回 `HTCAPTION`（为了能拖动窗口），副作用是
+**双击那里会被系统当成标题栏双击而最大化**。`WM_NCLBUTTONDBLCLK` 现在对
+`HTCAPTION` 也返回 0，双击不再交给 `DefWindowProc`。
+
+验证：`--ui-shot` 159/159、`--ui-close-slide` 185/185，PNG 与基线逐字节相同，
+`tab-close-slide-check.ps1` / `window-frame-check.ps1` PASS。
+双击最大化这一条只能在真实窗口里人工确认（headless 无法验证 OS 行为）。
+
 ## 恢复指引
 
 - surface 模型（菜单/标签搜索/对话框）的设计和待确认的行为变化见

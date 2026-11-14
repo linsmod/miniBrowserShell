@@ -6930,8 +6930,12 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
 
     case WM_NCLBUTTONDBLCLK:
         /* Double-click on our buttons must not fall through to DefWindowProc
-         * (it would paint the classic pressed caption button again). */
-        if (wParam == HTMINBUTTON || wParam == HTMAXBUTTON || wParam == HTCLOSE)
+         * (it would paint the classic pressed caption button again). The empty
+         * tab-strip space hit-tests as the caption so it can drag the window -
+         * but that also means the OS would maximize on a double-click there,
+         * which is not the tab host's to give away: swallow it too. */
+        if (wParam == HTMINBUTTON || wParam == HTMAXBUTTON || wParam == HTCLOSE ||
+            wParam == HTCAPTION)
             return 0;
         break;
 
@@ -10810,7 +10814,11 @@ static int uiShotMain(void)
                 uiCheck("close-collapsing",
                         chrome.tabstrip.closing.value > 0.0f &&
                         chrome.tabstrip.closing.value < 1.0f &&
-                        chrome.tabstrip.tab[1].w > 0 &&
+                        chrome.tabstrip.closing_w > 0 &&
+                        chrome.tabstrip.closing_w < close_w0 &&
+                        /* The layout rect does not shrink: only the clip does,
+                         * so padding and title stay put. */
+                        chrome.tabstrip.tab[1].w == close_w0 &&
                         uiChromeCloseFinished(&chrome) == 0);
 
                 /* It only ever shrinks: the closing tab must not get the
@@ -10819,8 +10827,8 @@ static int uiShotMain(void)
                         chrome.tabstrip.anim_ready[1] == 0);
                 uiCheck("close-shrinks-monotonic",
                         close_w0 > 0 &&
-                        chrome.tabstrip.tab[1].w > 0 &&
-                        chrome.tabstrip.tab[1].w < close_w0);
+                        chrome.tabstrip.closing_w > 0 &&
+                        chrome.tabstrip.closing_w < close_w0);
 
                 /* While it is in motion the strip takes no clicks: a rapid
                  * second click must not hit a tab that is still travelling. */
@@ -10836,7 +10844,7 @@ static int uiShotMain(void)
 
                 uiChromeTick(&chrome, 9250);
                 uiCheck("close-finishes", uiChromeCloseFinished(&chrome) == 1);
-                uiCheck("close-collapsed", chrome.tabstrip.tab[1].w == 0);
+                uiCheck("close-collapsed", chrome.tabstrip.closing_w == 0);
 
                 /* The shell removes the tab here; the row must already be in its
                  * final shape and the promoted tab's chip where the clicked one
