@@ -7,6 +7,11 @@
 #   pwsh -File offscreen-probe.ps1 -Case resize
 #   pwsh -File offscreen-probe.ps1 -Case nohwnd
 #   pwsh -File offscreen-probe.ps1 -Case autodraw
+#   pwsh -File offscreen-probe.ps1 -Case hidpi -HiDpi enable-before-init   # DPI 感知对照
+#   pwsh -File offscreen-probe.ps1 -Case zoomf -Zoom 1.25                 # 加载后设 zoom
+#   pwsh -File offscreen-probe.ps1 -Case scale -Zoom 1.0                  # 加载前设 zoom
+#   pwsh -File offscreen-probe.ps1 -Case resizeafter                      # 加载后 resize 再加载
+#   pwsh -File offscreen-probe.ps1 -Case resizeonly                       # 加载后只 resize
 #
 # Exit codes: 0 pass, 3 assertion failed, 4 crash/exception, 5 dll not found.
 #
@@ -22,9 +27,21 @@
 #   nohwnd   mbCreateWebView works with no HWND at all (mbSetHandle never called).
 #   autodraw mbSetAutoDrawToHwnd(TRUE) keeps paint callbacks; it only controls whether
 #            the engine also blits into the HWND itself.
+#   hidpi    DPI awareness / mbEnableHighDPISupport make no difference to the layout
+#            mismatch (seven combinations, identical results). -HiDpi picks the variant.
+#   scale    mbSetZoomFactor called BEFORE the first load fixes the initial layout
+#            (innerWidth = bitmap/dpr); the factor value is ignored (0.5..2.0 identical).
+#   zoomf    mbSetZoomFactor called AFTER load changes devicePixelRatio itself and
+#            double-scales the painting - do not use it as a DPI fix.
+#   resizeafter / resizeonly
+#            a real size change after load also fixes the layout; a same-size
+#            mbResize does not (no relayout, no resize event).
 param(
-    [ValidateSet('basic', 'input', 'resize', 'nohwnd', 'autodraw', 'dpi', 'scale')]
+    [ValidateSet('basic', 'input', 'resize', 'nohwnd', 'autodraw', 'dpi', 'scale', 'hidpi', 'zoomf', 'resizeafter', 'resizeonly')]
     [string]$Case = 'basic',
+    [double]$Zoom = 1.0,
+    [ValidateSet('none', 'enable-before-init', 'enable-after-init', 'enable-after-create', 'aware', 'aware-v2', 'aware-v2-enable')]
+    [string]$HiDpi = 'none',
     [string]$Dll = '',
     [int]$Width = 400,
     [int]$Height = 300
@@ -79,6 +96,12 @@ public static class MbOff
     [DllImport("mb132_x64.dll")] public static extern void mbSetHandleOffset(IntPtr v, int x, int y);
     [DllImport("mb132_x64.dll")] public static extern void mbSetAutoDrawToHwnd(IntPtr v, int b);
     [DllImport("mb132_x64.dll")] public static extern void mbSetZoomFactor(IntPtr v, float f);
+    [DllImport("mb132_x64.dll")] public static extern void mbEnableHighDPISupport();
+    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr ctx);
+    [DllImport("gdi32.dll")] public static extern int GetDeviceCaps(IntPtr dc, int index);
+    [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);
     [DllImport("mb132_x64.dll")] public static extern void mbResize(IntPtr v, int w, int h);
     [DllImport("mb132_x64.dll")] public static extern void mbLoadHtmlWithBaseUrl(IntPtr v, string html, string baseUrl);
     [DllImport("mb132_x64.dll")] public static extern void mbLoadURL(IntPtr v, string url);
@@ -206,6 +229,7 @@ public static class MbOff
         "function report(t){ try{ mbQuery(0x1234, String(t), function(){}); }catch(e){} }" +
         "report('ready dpr='+window.devicePixelRatio+' inner='+innerWidth+'x'+innerHeight);" +
         "addEventListener('mousemove',function(e){report('move '+e.clientX+','+e.clientY)},true);" +
+        "addEventListener('resize',function(){report('resize inner='+innerWidth+'x'+innerHeight)});" +
         "addEventListener('click',function(e){report('click '+e.clientX+','+e.clientY)},true);" +
         "document.getElementById('i').addEventListener('focus',function(){report('focus '+this.id)});" +
         "document.getElementById('i').addEventListener('input',function(){report('input '+this.value)});" +
@@ -272,6 +296,10 @@ public static class MbOff
         case "autodraw": return AutoDraw();
         case "dpi": return Dpi();
         case "scale": return Scale();
+        case "hidpi": return HiDpi();
+        case "zoomf": return Zoomf();
+        case "resizeafter": return ResizeAfter();
+        case "resizeonly": return ResizeOnly();
         }
         return 2;
     }
@@ -290,6 +318,8 @@ public static class MbOff
     }
 
     // mbSetZoomFactor(1) is the only tested way to make layout and painting agree 1:1.
+    // mbSetZoomFactor called BEFORE the first load: fixes the initial layout. The value is
+    // ignored in this build (0.5/1.0/1.25/2.0 all report innerWidth=320, same pixels).
     static int Scale()
     {
         mbInit(IntPtr.Zero);
@@ -302,18 +332,133 @@ public static class MbOff
         mbOnDocumentReady(view, drc, IntPtr.Zero);
         mbOnJsQuery(view, jqc, IntPtr.Zero);
         mbResize(view, 400, 300);
-        mbSetZoomFactor(view, 1.0f);
+        mbSetZoomFactor(view, zoomFactor);
         Pump(300);
         mbLoadHtmlWithBaseUrl(view, Html("#ff0000"), "http://offscreen.test/scale");
         long end = Environment.TickCount64 + 8000;
-        while (!docReady && Environment.TickCount64 < end) Pump(50);
+        while (!Saw("ready") && Environment.TickCount64 < end) Pump(50);
         Pump(600);
-        Info(LastWith("ready"));
-        Info("mbSetZoomFactor(1.0): buffer " + lastW + "x" + lastH + " red=" + redInSnap);
+        Info("setZoom(" + zoomFactor.ToString("0.00") + ") before load: " + LastWith("ready") + "  buffer=" +
+             lastW + "x" + lastH + " red=" + redInSnap);
         bool ok = Saw("ready dpr=1.25 inner=320x240") && redInSnap > 30000 && redInSnap < 32500;
         Console.WriteLine(ok ? "PASS scale" : "FAIL scale");
         Teardown();
         return ok ? 0 : 3;
+    }
+
+    // Does DPI awareness / mbEnableHighDPISupport explain the layout-vs-bitmap mismatch?
+    static string hiDpiMode = "none";
+    public static void SetHiDpi(string m) { hiDpiMode = m; }
+
+    static int HiDpi()
+    {
+        switch (hiDpiMode)
+        {
+        case "enable-before-init": mbEnableHighDPISupport(); break;
+        case "aware": SetProcessDPIAware(); break;
+        case "aware-v2": SetProcessDpiAwarenessContext((IntPtr)(-4)); break;
+        case "aware-v2-enable": SetProcessDpiAwarenessContext((IntPtr)(-4)); mbEnableHighDPISupport(); break;
+        }
+        mbInit(IntPtr.Zero);
+        if (hiDpiMode == "enable-after-init") mbEnableHighDPISupport();
+        host = CreateWindowExW(0, "STATIC", "mb-offscreen-probe", 0x80000000u, 0, 0, 400, 300,
+                               IntPtr.Zero, IntPtr.Zero, GetModuleHandleW(IntPtr.Zero), IntPtr.Zero);
+        view = mbCreateWebView();
+        if (hiDpiMode == "enable-after-create") mbEnableHighDPISupport();
+        mbSetHandle(view, host);
+        mbSetAutoDrawToHwnd(view, 0);
+        mbOnPaintBitUpdated(view, pbc, IntPtr.Zero);
+        mbOnDocumentReady(view, drc, IntPtr.Zero);
+        mbOnJsQuery(view, jqc, IntPtr.Zero);
+        mbResize(view, 400, 300);   /* no mbSetZoomFactor: keep the default behaviour */
+        mbLoadHtmlWithBaseUrl(view, Html("#ff0000"), "http://offscreen.test/hidpi");
+        long end = Environment.TickCount64 + 8000;
+        while (!docReady && Environment.TickCount64 < end) Pump(50);
+        Pump(600);
+        IntPtr screen = GetDC(IntPtr.Zero);
+        int sysDpi = GetDeviceCaps(screen, 88 /*LOGPIXELSX*/);
+        ReleaseDC(IntPtr.Zero, screen);
+        Info("mode=" + hiDpiMode + "  sysDpi=" + sysDpi + "  " + LastWith("ready"));
+        Info("buffer=" + lastW + "x" + lastH + "  red=" + redInSnap +
+             "  content=" + mbGetContentWidth(view) + "x" + mbGetContentHeight(view));
+        Console.WriteLine("DONE hidpi (informational, no assertion)");
+        Teardown();
+        return 0;
+    }
+
+    // What does mbSetZoomFactor do to layout vs bitmap? -Zoom picks the factor.
+    static float zoomFactor = 1.0f;
+    public static void SetZoom(float f) { zoomFactor = f; }
+
+    static int Zoomf()
+    {
+        mbInit(IntPtr.Zero);
+        host = CreateWindowExW(0, "STATIC", "mb-offscreen-probe", 0x80000000u, 0, 0, 400, 300,
+                               IntPtr.Zero, IntPtr.Zero, GetModuleHandleW(IntPtr.Zero), IntPtr.Zero);
+        view = mbCreateWebView();
+        mbSetHandle(view, host);
+        mbSetAutoDrawToHwnd(view, 0);
+        mbOnPaintBitUpdated(view, pbc, IntPtr.Zero);
+        mbOnDocumentReady(view, drc, IntPtr.Zero);
+        mbOnJsQuery(view, jqc, IntPtr.Zero);
+        mbResize(view, 400, 300);
+        mbLoadHtmlWithBaseUrl(view, Html("#ff0000"), "http://offscreen.test/zoom1");
+        long end = Environment.TickCount64 + 8000;
+        while (!Saw("ready") && Environment.TickCount64 < end) Pump(50);
+        Pump(600);
+        Info("no zoom call:      " + LastWith("ready") + "  buffer=" + lastW + "x" + lastH + "  red=" + redInSnap);
+
+        // now call the setter and reload, so the page reports the new layout
+        reports.Clear();
+        mbSetZoomFactor(view, zoomFactor);
+        Pump(400);
+        mbLoadHtmlWithBaseUrl(view, Html("#ff0000"), "http://offscreen.test/zoom2");
+        end = Environment.TickCount64 + 8000;
+        while (!Saw("ready") && Environment.TickCount64 < end) Pump(50);
+        Pump(600);
+        Info("zoom=" + zoomFactor.ToString("0.00") + " then reload: " + LastWith("ready") +
+             "  buffer=" + lastW + "x" + lastH + "  red=" + redInSnap);
+        Console.WriteLine("DONE zoomf (informational, no assertion)");
+        Teardown();
+        return 0;
+    }
+
+    // Does a resize after load also fix the layout/bitmap relation (no zoom call at all)?
+    static int ResizeAfter()
+    {
+        if (!Setup(true, false, 400, 300)) return 4;
+        Info("first load:   " + LastWith("ready") + "  buffer=" + lastW + "x" + lastH);
+        reports.Clear();
+        mbResize(view, 400, 300);
+        Pump(500);
+        mbLoadHtmlWithBaseUrl(view, Html("#ff0000"), "http://offscreen.test/resize2");
+        long end = Environment.TickCount64 + 8000;
+        while (!Saw("ready") && Environment.TickCount64 < end) Pump(50);
+        Pump(600);
+        Info("after resize: " + LastWith("ready") + "  buffer=" + lastW + "x" + lastH + " red=" + redInSnap);
+        Console.WriteLine("DONE resizeafter (informational, no assertion)");
+        Teardown();
+        return 0;
+    }
+
+    // Same-size resize after load, no zoom, no reload: does the page see the scaled viewport?
+    static int ResizeOnly()
+    {
+        if (!Setup(true, false, 400, 300)) return 4;
+        Info("first load: " + LastWith("ready") + "  buffer=" + lastW + "x" + lastH);
+        reports.Clear();
+        mbResize(view, 400, 300);
+        Pump(800);
+        Info("after mbResize(400,300): " + LastWith("resize") + "  (buffer " + lastW + "x" + lastH + ")" +
+             "  all: " + string.Join("; ", reports));
+        reports.Clear();
+        mbResize(view, 320, 200);
+        Pump(800);
+        Info("after mbResize(320,200): " + LastWith("resize") + "  (buffer " + lastW + "x" + lastH + ")" +
+             "  all: " + string.Join("; ", reports));
+        Console.WriteLine("DONE resizeonly (informational, no assertion)");
+        Teardown();
+        return 0;
     }
 
     static int Basic()
@@ -433,7 +578,7 @@ public static class MbOff
 '@
 
 [void][MbOff]::SetDllDirectoryW((Split-Path $Dll -Parent))
-Write-Host "case: $Case   dll: $Dll"
+Write-Host "case: $Case   hiDpi: $HiDpi   dll: $Dll"
 $code = 4
-try { $code = [MbOff]::Run($Case) } catch { Write-Host ("EXCEPTION: " + $_.Exception.Message) }
+try { [MbOff]::SetHiDpi($HiDpi); [MbOff]::SetZoom([float]$Zoom); $code = [MbOff]::Run($Case) } catch { Write-Host ("EXCEPTION: " + $_.Exception.Message) }
 exit $code

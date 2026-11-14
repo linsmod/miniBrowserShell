@@ -62,7 +62,8 @@ MB_WINDOW_TYPE_TRANSPARENT / MB_WINDOW_TYPE_CONTROL` 在 `mb.h:637`。
    以及 `mbSetAutoDrawToHwnd(TRUE)` 时往哪 blit。**不传也能拿到完整画面和输入**（实测 `nohwnd`）。
 5. `mbSetAutoDrawToHwnd(view, FALSE)` —— 宿主自己上屏时设 `FALSE`，否则引擎还会把同一帧 blit 到
    `mbSetHandle` 给的 HWND，多一次无用绘制。
-6. `mbResize(view, w, h)` —— 位图尺寸，宿主在窗口尺寸变化时调用。
+6. `mbResize(view, w, h)` —— 位图尺寸，宿主在窗口尺寸变化时调用。首次加载前再
+   `mbSetZoomFactor(view, 1.0f)` 一次可以让初始布局除以 dpr（见 §6；这个调用与高 DPI 支持函数无关）。
 7. `mbLoadURL` / `mbLoadHtmlWithBaseUrl`。
 8. 跑自己的消息循环（`PeekMessage/DispatchMessage`；纯 GUI-less 宿主可以只 `Sleep` 轮询，
    但字体/网络/定时器都依赖消息泵，仍建议有循环）。
@@ -222,25 +223,31 @@ mbFireKeyUpEvent(view, VK_A, 0, 0);
 
 ## 6. DPI 与缩放（有坑，实测数字）
 
-同一台 125% 缩放机器上，离屏 view 的行为：
+先说结论：**和高 DPI 支持函数无关**。进程什么都不设、`SetProcessDPIAware()`、
+`SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)`、`mbEnableHighDPISupport()`
+（放在 `mbInit` 前 / `mbInit` 后 / `mbCreateWebView` 后）——七种组合测下来
+`devicePixelRatio`、`innerWidth`、着色像素数完全一样（dpr 1.25、`innerWidth` = 位图宽、
+200×100 红块 31250 px）。`mbEnableHighDPISupport` 在这个 DLL 上对离屏 view 的布局没有可观测影响。
 
-| 情况 | `window.devicePixelRatio` | `window.innerWidth` | 200×100 红块实际着色 |
+真正的现象是**首次布局没有除以 devicePixelRatio**：
+
+| 时机 | dpr | `innerWidth` | 200×100 红块着色 |
 |---|---|---|---|
-| 直接 `mbResize(400,300)` | 1.25 | 400 | 250×125 = 31250 px |
-| `mbResize(500,375)` | 1.25 | 500 | 250×125 = 31250 px |
-| `mbResize(400,300)` + `mbSetZoomFactor(1.0)` | 1.25 | **320**（= 400/1.25） | 250×125 = 31250 px |
+| `mbCreateWebView` → `mbResize(400,300)` → 首次加载 | 1.25 | 400 | 250×125 = 31250（按 1.25 画，右下被裁） |
+| 首次加载**前**调 `mbSetZoomFactor(v)`（v = 0.5 / 1.0 / 1.25 / 2.0 结果完全一样） | 1.25 | **320** | 250×125 |
+| 首次加载后做一次**尺寸不同**的 `mbResize` | 1.25 | 新宽/1.25（400→320，320→256） | 按 1.25 |
+| 首次加载后 `mbSetZoomFactor(f)` 再重新加载 | **变成 f** | 400/f | f=1.0→20000（1:1）；f=1.25→48672（≈1.5625²，画两次）；f=2→超屏被裁 |
 
 读法：
 
-- 位图尺寸永远等于 `mbResize` 的参数，绘制按 1.25 倍物理缩放进行；
-- **不调 `mbSetZoomFactor` 时，布局宽度直接等于位图宽度**，页面按 400 CSS px 排版却按 1.25 倍
-  上色 → 右边和下边被裁掉（这就是本项目 `AGENTS.md` 里记录的同源 DPI 问题）。
-- 创建后立刻 `mbSetZoomFactor(view, 1.0f)`，布局宽度变成 `位图宽 / dpr`，页面与位图对齐。
-  但这条必须在 `mbLoad*` 之前、并给它一点时间生效：探针里加 300 ms 消息泵后 5/5 次稳定，
-  不加时出现过一次仍报 `innerWidth=400`。所以**别依赖它天然生效，加载完自己核对 `innerWidth`**。
-- 铁律：`mbSetZoomFactor` 在 125% 屏上会把内容画两次缩放（`f=1.25` 时 40 px 的条着色 62 px）。
-  本项目控件模式的结论是改用 CSS `zoom` 注入；离屏宿主如果只想要 1:1，就在自己的合成里
-  统一缩放，不要指望引擎的 zoom 接口给出一致的 CSS/物理比例。
+- `innerWidth` = 位图宽、着色却按 1.25 倍，意味着页面以为有 400 CSS px，实际只有 320 装得进画面：
+  右边和下边被裁掉——这就是本项目 `AGENTS.md` 里同源的 DPI 问题。
+- 同尺寸的 `mbResize(400,300)` 不会触发重排（页面连 `resize` 事件都收不到）；只有真实尺寸变化才修布局。
+- **不要用"加载后调 `mbSetZoomFactor`"来修 DPI**：它真的会把 dpr 改成 f，内容再按 dpr×f 画两次，
+  `f=1.0` 还会把系统的 125% 丢掉，变成 1:1。
+- 可用的两种修法：① 首次 `mbLoad*` **之前**调一次 `mbSetZoomFactor`（值被忽略，只触发一次重新计算）；
+  ② 首次加载完成后做一次真实尺寸变化的 `mbResize`。
+- 页面脚本的 ready 上报可能早于布局，偶尔读到 `innerWidth=0`；判断时以 `resize` 事件或第二次读取为准。
 
 ## 7. 与控件模式的差异速查
 
@@ -291,8 +298,15 @@ pwsh -NoProfile -File .\offscreen-probe.ps1 -Case resize  # mbResize 生效
 pwsh -NoProfile -File .\offscreen-probe.ps1 -Case nohwnd  # 完全没有 HWND
 pwsh -NoProfile -File .\offscreen-probe.ps1 -Case autodraw# 开关语义 + mbGetLockedViewDC
 pwsh -NoProfile -File .\offscreen-probe.ps1 -Case dpi     # 500x375 时的布局/位图关系
-pwsh -NoProfile -File .\offscreen-probe.ps1 -Case scale   # mbSetZoomFactor(1.0) 后 layout 对齐
+pwsh -NoProfile -File .\offscreen-probe.ps1 -Case scale   # 加载前 mbSetZoomFactor：初始布局对齐
+pwsh -NoProfile -File .\offscreen-probe.ps1 -Case hidpi -HiDpi enable-before-init  # 高 DPI 函数对照（none/enable-before-init/enable-after-init/enable-after-create/aware/aware-v2/aware-v2-enable）
+pwsh -NoProfile -File .\offscreen-probe.ps1 -Case zoomf -Zoom 1.25                 # 加载后设 zoom：dpr 被改、画两次
+pwsh -NoProfile -File .\offscreen-probe.ps1 -Case resizeafter             # 加载后 resize + 重新加载
+pwsh -NoProfile -File .\offscreen-probe.ps1 -Case resizeonly              # 加载后只 resize（同尺寸不算）
 ```
+
+`hidpi` / `zoomf` / `resizeafter` / `resizeonly` 是**对照实验**，只打印数据、不做断言；
+其余 7 个 case 断言。
 
 本次结果（2026-11-15，`mb132_x64.dll` 见文首 SHA-256）：7 个 case 全部 `PASS`，
 单次运行 3-8 秒。`basic` 的关键输出：
