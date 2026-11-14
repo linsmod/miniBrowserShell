@@ -3489,8 +3489,12 @@ static void inspectMenuAt(Tab* tab, int x, int y)
         ClientToScreen(tab->hwnd, &point);
 
     previous = g_cur;
+    if (previous)
+        uiChromePopupOpen(&previous->chrome, UI_FOCUS_SURFACE_MENU);
     choice = uiMenuHostRun(&CHROME->theme, &menu, point.x, point.y,
                            UI_MENU_ALIGN_LEFT, g_hwnd, NULL);
+    if (previous)
+        uiChromePopupClose(&previous->chrome, UI_FOCUS_SURFACE_MENU);
     g_cur = previous;
 
     switch (choice) {
@@ -3765,8 +3769,12 @@ static void onContextMenu(AgaveWebView* view, int x, int y,
          * actions below always act on this window. */
         ShellWindow* previous = g_cur;
 
+        if (previous)
+            uiChromePopupOpen(&previous->chrome, UI_FOCUS_SURFACE_MENU);
         choice = uiMenuHostRun(&CHROME->theme, &menu, point.x, point.y,
                                UI_MENU_ALIGN_LEFT, g_hwnd, &reopen);
+        if (previous)
+            uiChromePopupClose(&previous->chrome, UI_FOCUS_SURFACE_MENU);
         g_cur = previous;
     }
 
@@ -4853,8 +4861,12 @@ static void showTabMenu(int index, int screenX, int screenY)
 
         anchor.x = screenX;
         anchor.y = screenY;
+        if (previous)
+            uiChromePopupOpen(&previous->chrome, UI_FOCUS_SURFACE_MENU);
         choice = uiMenuHostRun(&CHROME->theme, &menu, anchor.x, anchor.y,
                                UI_MENU_ALIGN_LEFT, g_hwnd, NULL);
+        if (previous)
+            uiChromePopupClose(&previous->chrome, UI_FOCUS_SURFACE_MENU);
     }
 
     g_cur = previous;
@@ -5500,8 +5512,12 @@ static void showMainMenu(void)
          * actions above/below always act on this window. */
         ShellWindow* previous = g_cur;
 
+        if (previous)
+            uiChromePopupOpen(&previous->chrome, UI_FOCUS_SURFACE_MENU);
         choice = uiMenuHostRun(&CHROME->theme, &root, anchor.x, anchor.y,
                                UI_MENU_ALIGN_RIGHT, g_hwnd, NULL);
+        if (previous)
+            uiChromePopupClose(&previous->chrome, UI_FOCUS_SURFACE_MENU);
         g_cur = previous;
     }
 

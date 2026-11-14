@@ -32,7 +32,7 @@
 | B1 | 组件拆分（tabstrip / toolbar / findbar / statusbar / windowctrl） | 进行中（四个组件的布局+绘制都已归位；剩 window ctrl / dirty / hit / 焦点环，2026-11-14） |
 | B2 | `UiTextEdit`：offscreen 可编辑模式，替换原生 EDIT | 未开始 |
 | B3 | 输入路由收归 UI 层（surface hit-test），Win32 后端压平事件 | 未开始 |
-| B4 | surface + FocusManager + ring（纯逻辑，headless 可测） | 进行中（S1–S3 完成，2026-11-14） |
+| B4 | surface + FocusManager + ring（纯逻辑，headless 可测） | 进行中（S1–S3 完成，S4a 菜单登记；S4b 去模态待专项，2026-11-14） |
 | B5 | 加速器表 + 键事件管线 | 未开始 |
 | B6 | 动效：`UiAnim` + 单时钟，接到 ring/surface | 未开始 |
 | B7 | 合成器最小闭环（页面纹理 + chrome 列表 + 一个 overlay 层） | 未开始 |
@@ -300,6 +300,31 @@ MODAL 阻断），不是实现语义。
 - `--ui-shot` `checks=131 fails=0`（新增 `chrome-popup-stack`）；PNG 哈希未变。
 - `tools/tabsearch-check.ps1` PASS（`case open: opened=1 closed=0 ignoredSynthetic=True`，
   `case activate: switched=True closed=True reset=True`）——键盘路径和合成激活守卫都还在。
+
+## 已完成：B4 第六步 — 菜单登记到 surface 栈（S4a，2026-11-14）
+
+四个 `uiMenuHostRun` 调用点（inspect 右键菜单、页面右键菜单、标签右键菜单、应用菜单）
+在调用前后 push/pop `UI_FOCUS_SURFACE_MENU`，用调用时刻的 `g_cur` 保存 owner，
+避免嵌套循环里 `g_cur` 变化后 pop 到别的窗口。**菜单仍是嵌套消息循环**，行为不变。
+
+验证：`--ui-shot --ui-menu` `checks=158 fails=0`。
+
+### 完整的去模态（S4b）为什么先不做
+
+`uiMenuHostRun` 是同步 API：四个调用点都在栈上构造 `UiMenu`，拿到 `choice` 后
+立刻 `switch` 执行动作。去模态要求：
+
+1. 菜单对象和 `UiMenu` 数据活过调用（现在在栈上）；
+2. 四个 `switch (choice)` 从“函数内联”搬到“主循环在菜单关闭后调用”；
+3. 主循环新增“菜单在顶”分支，跳过快捷键/标签搜索预处理，只做 Translate+Dispatch；
+4. 键鼠路由、`SetCapture`、reopen 行为全部重新验证。
+
+4 个 switch 合计数百行，覆盖 inspect / 页面 / 标签 / 书签 / 缩放等动作；而现有
+headless 测试只覆盖菜单的几何与模型（`--ui-shot --ui-menu`），**不覆盖真实菜单里点选一项**。
+在这种覆盖率下做去模态，回归风险高于收益。
+
+结论：S4a 先落（栈登记，零行为），S4b 需要一个专门任务文档，并先补一个
+“能在 headless 下驱动真实菜单并断言选择结果”的探针，再动手。
 
 ## 恢复指引
 
