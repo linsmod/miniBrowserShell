@@ -29,7 +29,7 @@
 | B0.1 | 绘制接口去 GDI+：`UiPainter` 不透明、`UiFont` 不透明、三处 overlay 绘制入口收 `UiPainter*`、clip API | 完成（2026-11-14） |
 | B0.2 | 显示列表：`UiPainter` 变成命令缓冲，GDI+ 执行器独立成 `ui_paint_gdiplus.c` | 完成（2026-11-14） |
 | B0.3 | record 后端：命令序列可断言，几何测试迁过去 | 完成（2026-11-14，文本 dump + `--ui-cmdlist`） |
-| B1 | 组件拆分（tabstrip / toolbar / findbar / statusbar / windowctrl） | 进行中（toolbar、findbar、statusbar、tabstrip 已拆，2026-11-14） |
+| B1 | 组件拆分（tabstrip / toolbar / findbar / statusbar / windowctrl） | 进行中（四个组件的布局+绘制都已归位；剩 window ctrl / dirty / hit / 焦点环，2026-11-14） |
 | B2 | `UiTextEdit`：offscreen 可编辑模式，替换原生 EDIT | 未开始 |
 | B3 | 输入路由收归 UI 层（surface hit-test），Win32 后端压平事件 | 未开始 |
 | B4 | surface + FocusManager + ring（纯逻辑，headless 可测） | 未开始 |
@@ -180,6 +180,25 @@ dx/dy 也由组件自己用。
 - PNG `SHA-256`：拆分前后 **相同**（`154103ED…02D763`）。
 - `--ui-cmdlist`：**逐字节相同**（51 条命令）。
 - 未跑其他脚本；绘制与布局路径未变，上面两项已逐字节覆盖。
+
+## 已完成：B1 切片 5 — 布局归位（2026-11-14）
+
+绘制归位之后，布局也跟着组件走：
+
+- `uiToolbarLayout(bar, theme, width, top)` → `ui_toolbar.c`；`UiToolbar` 新增 `edit` 字段
+  （原生 EDIT 的位置），chrome 仍把它镜像到 `address_edit`，main.c 调用点不变。
+- `uiFindBarLayout(bar, theme, content, inset, visible)` → `ui_findbar.c`。隐藏时只清几何，
+  保留按钮的 id/icon/visible（老代码里那条 `memset` 踩过的坑连同注释一起保留）。
+- `uiStatusBarLayout(bar, theme, model, content, height)` → `ui_statusbar.c`。
+
+`uiChromeLayout` 从 278 行降到约 45 行，只剩：窗口控制按钮的 three-rect 摆放、tab strip 调用、
+content 矩形、以及三个组件 layout 调用。chrome->address_edit / find_edit 继续由 chrome 镜像。
+
+验证：
+
+- `--ui-shot`：`checks=115 fails=0`。
+- PNG `SHA-256` 与拆分前相同（`154103ED…02D763`），`--ui-cmdlist` 51 条命令**逐字节相同**。
+- `tools/tab-close-slide-check.ps1` PASS（布局 + close slide 行为）。
 
 ## 恢复指引
 

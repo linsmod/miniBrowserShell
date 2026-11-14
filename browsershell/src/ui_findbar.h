@@ -43,4 +43,10 @@ typedef struct {
 
 void uiFindBarPaint(const UiFindBarPaint* ctx, UiPainter* painter);
 
+/* Place the card inside `content` (top-right, `inset` from the edges). A
+ * non-visible bar zeroes only its geometry: the buttons keep their ids, icons
+ * and visible flags, because uiButtonInit runs once at chrome init. */
+void uiFindBarLayout(UiFindBar* bar, const UiTheme* theme, UiRect content,
+                     int inset, int visible);
+
 #endif /* AGAVE_UI_FINDBAR_H */

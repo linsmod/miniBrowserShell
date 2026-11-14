@@ -7,6 +7,60 @@
 
 #include "ui_statusbar.h"
 
+#include <string.h>
+
+void uiStatusBarLayout(UiStatusBar* bar, const UiTheme* theme,
+                       const UiChromeModel* model, UiRect content, int height)
+{
+    int has_message;
+    int bubble_h;
+    int pad;
+    int max_w;
+    int text_w = 0;
+    int text_h = 0;
+    int w;
+
+    if (!bar || !theme || !model)
+        return;
+
+    /* Only rect/text live in the bubble, so a full clear is safe here - unlike
+     * the find bar, whose buttons carry ids/flags. */
+    memset(bar, 0, sizeof(*bar));
+
+    has_message = model->status[0] != 0 && strcmp(model->status, "Ready") != 0;
+    bubble_h = theme->status_h;
+    max_w = content.w - uiThemeScale(theme, 24);
+
+    /* The bubble exists for its message only: the zoom pill that used to ride on
+     * it is gone, so a non-100% zoom no longer keeps an empty bubble on screen. */
+    if (!has_message || max_w <= uiThemeScale(theme, 90))
+        return;
+
+    uiMeasureText(theme, theme->font_small, model->status, &text_w, &text_h);
+
+    /* Left/right padding mirrors the vertical one: the text is centred in the
+     * bubble, so the air above it is the air that belongs beside it. A fixed
+     * 8-12 DIP padding was visibly wider than the top/bottom. */
+    if (text_h <= 0 || text_h > bubble_h - uiThemeScale(theme, 4))
+        text_h = bubble_h - uiThemeScale(theme, 4);
+
+    pad = (bubble_h - text_h) / 2;
+    if (pad < uiThemeScale(theme, 2))
+        pad = uiThemeScale(theme, 2);
+
+    w = pad * 2 + text_w;
+
+    if (w > max_w)
+        w = max_w;
+    if (w < uiThemeScale(theme, 90))
+        w = uiThemeScale(theme, 90);
+
+    bar->rect = uiRectMake(content.x + uiThemeScale(theme, 8),
+                           height - bubble_h - uiThemeScale(theme, 8), w, bubble_h);
+    bar->text = uiRectMake(bar->rect.x + pad, bar->rect.y + pad,
+                           w - pad * 2, bubble_h - pad * 2);
+}
+
 void uiStatusBarPaint(const UiStatusBarPaint* ctx, UiPainter* painter)
 {
     const UiTheme* theme;

@@ -27,4 +27,9 @@ typedef struct {
 
 void uiStatusBarPaint(const UiStatusBarPaint* ctx, UiPainter* painter);
 
+/* Size the bubble to its text and pin it to the bottom-left of `content`.
+ * "Ready" is not a message, and a zero rect means "not shown, nothing to hit". */
+void uiStatusBarLayout(UiStatusBar* bar, const UiTheme* theme,
+                       const UiChromeModel* model, UiRect content, int height);
+
 #endif /* AGAVE_UI_STATUSBAR_H */

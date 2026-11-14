@@ -76,6 +76,83 @@ static void paintAddress(const UiToolbarPaint* ctx, UiPainter* painter)
     uiButtonPaint(&bar->go, theme, painter);
 }
 
+void uiToolbarLayout(UiToolbar* bar, const UiTheme* theme, int width, int top)
+{
+    int pad;
+    int gap;
+    int button_w;
+    int button_h;
+    int toolbar_h;
+    int y;
+    int x;
+
+    if (!bar || !theme)
+        return;
+
+    pad = uiThemeScale(theme, 6);
+    gap = uiThemeScale(theme, 2);
+    button_w = theme->button_w;
+    button_h = theme->button_h;
+    toolbar_h = theme->toolbar_h;
+
+    bar->rect = uiRectMake(0, top, width, toolbar_h);
+
+    y = top + (toolbar_h - button_h) / 2;
+    x = pad;
+
+    bar->back.rect = uiRectMake(x, y, button_w, button_h);
+    x += button_w + gap;
+    bar->forward.rect = uiRectMake(x, y, button_w, button_h);
+    x += button_w + gap;
+    bar->reload.rect = uiRectMake(x, y, button_w, button_h);
+    x += button_w + gap;
+
+    /* Chrome has no divider between the nav buttons and the omnibox; the
+     * gap alone groups them. */
+    bar->separator = uiRectMake(0, 0, 0, 0);
+    x += uiThemeScale(theme, 8);
+
+    {
+        int menu_x = width - pad - button_w;
+        int address_x = x + uiThemeScale(theme, 4);
+        int address_right = menu_x - uiThemeScale(theme, 8);
+        int address_h = theme->address_h;
+        int address_y = top + (toolbar_h - address_h) / 2;
+        int go_size = uiThemeScale(theme, 28);
+        int edit_x;
+        int edit_w;
+
+        bar->menu.rect = uiRectMake(menu_x, y, button_w, button_h);
+
+        if (address_right < address_x + uiThemeScale(theme, 120))
+            address_right = address_x + uiThemeScale(theme, 120);
+        if (address_right > width - pad)
+            address_right = width - pad;
+
+        bar->address = uiRectMake(address_x, address_y,
+                                  address_right - address_x, address_h);
+        bar->address_icon = uiRectMake(address_x + uiThemeScale(theme, 11),
+                                       address_y + (address_h - uiThemeScale(theme, 16)) / 2,
+                                       uiThemeScale(theme, 16), uiThemeScale(theme, 16));
+
+        bar->go.rect = uiRectMake(
+            bar->address.x + bar->address.w - uiThemeScale(theme, 4) - go_size,
+            address_y + (address_h - go_size) / 2,
+            go_size, go_size);
+        bar->go.icon = UI_ICON_ARROW_RIGHT;
+
+        edit_x = bar->address_icon.x + bar->address_icon.w + uiThemeScale(theme, 8);
+        edit_w = bar->go.rect.x - edit_x - uiThemeScale(theme, 6);
+
+        if (edit_w < uiThemeScale(theme, 40))
+            edit_w = uiThemeScale(theme, 40);
+
+        bar->edit = uiRectMake(edit_x,
+                               address_y + (address_h - uiThemeScale(theme, 20)) / 2,
+                               edit_w, uiThemeScale(theme, 20));
+    }
+}
+
 void uiToolbarPaint(const UiToolbarPaint* ctx, UiPainter* painter)
 {
     const UiTheme* theme;

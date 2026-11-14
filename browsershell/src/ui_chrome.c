@@ -137,10 +137,11 @@ void uiChromeLayout(UiChrome* chrome, int width, int height)
 {
     UiTheme* theme;
     UiChromeModel* model;
-    int pad, gap, x, y;
-    int toolbar_top, toolbar_h, strip_h, status_h;
+    int pad;
+    int toolbar_h;
+    int strip_h;
     int content_top;
-    int button_w, button_h;
+    int control_w;
 
     if (!chrome)
         return;
@@ -158,90 +159,26 @@ void uiChromeLayout(UiChrome* chrome, int width, int height)
 
     strip_h = theme->tabstrip_h;
     toolbar_h = theme->toolbar_h;
-    status_h = theme->status_h;
     pad = scale(theme, 6);
-    gap = scale(theme, 2);
-    button_w = theme->button_w;
-    button_h = theme->button_h;
 
     /* Chrome's caption controls are self-drawn at the right edge of the
      * title bar; the tab strip gets everything to their left. */
-    {
-        int control_w = theme->window_btn_w;
-
-        chrome->win_min.rect = uiRectMake(width - control_w * 3, 0, control_w, strip_h);
-        chrome->win_max.rect = uiRectMake(width - control_w * 2, 0, control_w, strip_h);
-        chrome->win_close.rect = uiRectMake(width - control_w, 0, control_w, strip_h);
-
-        chrome->tabstrip.right_reserved = control_w * 3;
-    }
+    control_w = theme->window_btn_w;
+    chrome->win_min.rect = uiRectMake(width - control_w * 3, 0, control_w, strip_h);
+    chrome->win_max.rect = uiRectMake(width - control_w * 2, 0, control_w, strip_h);
+    chrome->win_close.rect = uiRectMake(width - control_w, 0, control_w, strip_h);
+    chrome->tabstrip.right_reserved = control_w * 3;
 
     uiTabStripLayout(&chrome->tabstrip, theme, model,
                      uiRectMake(0, 0, width, strip_h));
 
-    toolbar_top = strip_h;
-    chrome->toolbar.rect = uiRectMake(0, toolbar_top, width, toolbar_h);
-
-    y = toolbar_top + (toolbar_h - button_h) / 2;
-    x = pad;
-
-    chrome->toolbar.back.rect = uiRectMake(x, y, button_w, button_h);
-    x += button_w + gap;
-    chrome->toolbar.forward.rect = uiRectMake(x, y, button_w, button_h);
-    x += button_w + gap;
-    chrome->toolbar.reload.rect = uiRectMake(x, y, button_w, button_h);
-    x += button_w + gap;
-
-    /* Chrome has no divider between the nav buttons and the omnibox; the
-     * gap alone groups them. */
-    chrome->toolbar.separator = uiRectMake(0, 0, 0, 0);
-    x += scale(theme, 8);
-
-    {
-        int menu_x = width - pad - button_w;
-        int address_x = x + scale(theme, 4);
-        int address_right = menu_x - scale(theme, 8);
-        int address_h = theme->address_h;
-        int address_y = toolbar_top + (toolbar_h - address_h) / 2;
-        int go_size = scale(theme, 28);
-        int edit_x;
-        int edit_w;
-
-        chrome->toolbar.menu.rect = uiRectMake(menu_x, y, button_w, button_h);
-
-        if (address_right < address_x + scale(theme, 120))
-            address_right = address_x + scale(theme, 120);
-        if (address_right > width - pad)
-            address_right = width - pad;
-
-        chrome->toolbar.address = uiRectMake(address_x, address_y,
-                                             address_right - address_x, address_h);
-        chrome->toolbar.address_icon = uiRectMake(address_x + scale(theme, 11),
-                                                  address_y + (address_h - scale(theme, 16)) / 2,
-                                                  scale(theme, 16), scale(theme, 16));
-
-        chrome->toolbar.go.rect = uiRectMake(
-            chrome->toolbar.address.x + chrome->toolbar.address.w - scale(theme, 4) - go_size,
-            address_y + (address_h - go_size) / 2,
-            go_size, go_size);
-        chrome->toolbar.go.icon = UI_ICON_ARROW_RIGHT;
-
-        edit_x = chrome->toolbar.address_icon.x + chrome->toolbar.address_icon.w + scale(theme, 8);
-        edit_w = chrome->toolbar.go.rect.x - edit_x - scale(theme, 6);
-
-        if (edit_w < scale(theme, 40))
-            edit_w = scale(theme, 40);
-
-        chrome->address_edit = uiRectMake(edit_x,
-                                          address_y + (address_h - scale(theme, 20)) / 2,
-                                          edit_w, scale(theme, 20));
-    }
+    uiToolbarLayout(&chrome->toolbar, theme, width, strip_h);
+    chrome->address_edit = chrome->toolbar.edit;
 
     content_top = strip_h + toolbar_h;
 
     /* The page keeps its full height: the status bar is a bubble that floats
-     * over the bottom-left corner and only exists while it has something to say
-     * (see the statusbar block below).
+     * over the bottom-left corner and only exists while it has something to say.
      *
      * The left/right/bottom edges keep a thin shell-owned strip (frame_border,
      * normally 1-2 device px): the page is a child control and would otherwise
@@ -257,159 +194,10 @@ void uiChromeLayout(UiChrome* chrome, int width, int height)
     if (chrome->content.h < 0)
         chrome->content.h = 0;
 
-    /* The find bar floats over the top-right of the page: it does not take a row
-     * of its own (the page used to shift down by find_h whenever it opened).
-     * The rect is in shell-client coordinates; the shell puts an overlay child
-     * window exactly there and the native EDIT inside it.
-     *
-     * Chrome's shape (the reference): a white rounded card, a grey query pill
-     * inside it, the "3/12" counter, a hairline, then prev / next / close. The
-     * card used to *be* the pill, so the query, the counter and the buttons all
-     * shared one grey capsule. */
-    if (model->find_visible && chrome->content.w > scale(theme, 160)) {
-        int cardPad = scale(theme, 8);              /* padding inside the card */
-        int gap = scale(theme, 8);                  /* between the blocks */
-        int bs = scale(theme, 28);                  /* icon button */
-        int card_h = theme->find_field_h + cardPad * 2;
-        int field_h = card_h - cardPad * 2;
-        int count_w = scale(theme, 44);             /* "12/34" */
-        int card_w;
-        int right;
+    uiFindBarLayout(&chrome->findbar, theme, chrome->content, pad, model->find_visible);
+    chrome->find_edit = chrome->findbar.edit;
 
-        card_w = cardPad + theme->find_field_w + gap + count_w + gap +
-                 scale(theme, 1) + gap + bs * 3 + cardPad;
-
-        if (card_w > chrome->content.w - pad * 2)
-            card_w = chrome->content.w - pad * 2;
-        if (card_w < scale(theme, 200))
-            card_w = scale(theme, 200);
-        if (card_h < scale(theme, 32))
-            card_h = scale(theme, 32);
-
-        chrome->findbar.rect = uiRectMake(
-            chrome->content.x + chrome->content.w - pad - card_w,
-            chrome->content.y + pad, card_w, card_h);
-
-        if (chrome->findbar.rect.x < chrome->content.x + pad)
-            chrome->findbar.rect.x = chrome->content.x + pad;
-
-        /* Right to left: close, next, prev, hairline, counter, then the pill
-         * takes whatever is left. */
-        right = chrome->findbar.rect.x + chrome->findbar.rect.w - cardPad;
-
-        chrome->findbar.close.rect = uiRectMake(right - bs,
-                                                chrome->findbar.rect.y +
-                                                    (card_h - bs) / 2, bs, bs);
-        right -= bs;
-        chrome->findbar.next.rect = uiRectMake(right - bs,
-                                               chrome->findbar.rect.y +
-                                                   (card_h - bs) / 2, bs, bs);
-        right -= bs;
-        chrome->findbar.prev.rect = uiRectMake(right - bs,
-                                               chrome->findbar.rect.y +
-                                                   (card_h - bs) / 2, bs, bs);
-        right -= bs + gap;
-
-        chrome->findbar.sep = uiRectMake(right - scale(theme, 1),
-                                         chrome->findbar.rect.y + cardPad + scale(theme, 5),
-                                         scale(theme, 1),
-                                         card_h - (cardPad + scale(theme, 5)) * 2);
-        right -= scale(theme, 1) + gap;
-
-        chrome->findbar.count = uiRectMake(right - count_w,
-                                           chrome->findbar.rect.y, count_w, card_h);
-        right -= count_w + gap;
-
-        chrome->findbar.field = uiRectMake(chrome->findbar.rect.x + cardPad,
-                                            chrome->findbar.rect.y + cardPad,
-                                            right - (chrome->findbar.rect.x + cardPad),
-                                            field_h);
-        if (chrome->findbar.field.w < scale(theme, 60))
-            chrome->findbar.field.w = scale(theme, 60);
-
-        /* The native EDIT is placed exactly like the address one: a 20 DIP box
-         * centred inside the pill, so the pill's own fill (and its rounded
-         * ends) stay visible around it. Filling the whole pill height made the
-         * EDIT a square block that covered the pill's shape, which is what read
-         * as "a strange colour" as soon as the two fills differed by a state
-         * step (hover / focus). */
-        chrome->findbar.edit = uiRectMake(chrome->findbar.field.x + scale(theme, 8),
-                                          chrome->findbar.field.y +
-                                              (field_h - scale(theme, 20)) / 2,
-                                          chrome->findbar.field.w - scale(theme, 16),
-                                          scale(theme, 20));
-
-        if (chrome->findbar.edit.w < scale(theme, 40))
-            chrome->findbar.edit.w = scale(theme, 40);
-
-        chrome->find_edit = chrome->findbar.edit;
-    } else {
-        UiFindBar* bar = &chrome->findbar;
-
-        /* Only the geometry goes away. memset()ing the whole struct also wiped
-         * the buttons' id / icon / visible flags, and uiButtonInit() runs once
-         * at chrome init - so after the first layout with the bar closed, the
-         * prev / next / close buttons stayed "not visible" forever. That is why
-         * the three buttons never appeared in the real window while the
-         * offscreen shot (which never chained hide-then-show) drew them. */
-        bar->rect = uiRectMake(0, 0, 0, 0);
-        bar->field = uiRectMake(0, 0, 0, 0);
-        bar->edit = uiRectMake(0, 0, 0, 0);
-        bar->count = uiRectMake(0, 0, 0, 0);
-        bar->sep = uiRectMake(0, 0, 0, 0);
-        bar->prev.rect = uiRectMake(0, 0, 0, 0);
-        bar->next.rect = uiRectMake(0, 0, 0, 0);
-        bar->close.rect = uiRectMake(0, 0, 0, 0);
-        chrome->find_edit = uiRectMake(0, 0, 0, 0);
-    }
-
-    /* Status bubble: bottom-left of the content, sized to its text. Hidden when
-     * there is no message - "Ready" is not a message, and a permanent row used
-     * to cost the page 24 px. A zero rect means "not shown, nothing to hit". */
-    memset(&chrome->statusbar, 0, sizeof(chrome->statusbar));
-
-    {
-        int has_message = model->status[0] != 0 &&
-                          strcmp(model->status, "Ready") != 0;
-        int bubble_h = status_h;
-        int pad;
-        int max_w = chrome->content.w - scale(theme, 24);
-        int text_w = 0;
-        int text_h = 0;
-        int w;
-
-        /* The bubble exists for its message only: the zoom pill that used to
-         * ride on it is gone, so a non-100% zoom no longer keeps an empty
-         * bubble on screen. */
-        if (has_message && max_w > scale(theme, 90)) {
-            uiMeasureText(theme, theme->font_small, model->status, &text_w, &text_h);
-
-            /* Left/right padding mirrors the vertical one: the text is centred in
-             * the bubble, so the air above it is the air that belongs beside it.
-             * A fixed 8-12 DIP padding was visibly wider than the top/bottom. */
-            if (text_h <= 0 || text_h > bubble_h - scale(theme, 4))
-                text_h = bubble_h - scale(theme, 4);
-
-            pad = (bubble_h - text_h) / 2;
-            if (pad < scale(theme, 2))
-                pad = scale(theme, 2);
-
-            w = pad * 2 + text_w;
-
-            if (w > max_w)
-                w = max_w;
-            if (w < scale(theme, 90))
-                w = scale(theme, 90);
-
-            chrome->statusbar.rect = uiRectMake(
-                chrome->content.x + scale(theme, 8),
-                height - bubble_h - scale(theme, 8), w, bubble_h);
-            chrome->statusbar.text = uiRectMake(
-                chrome->statusbar.rect.x + pad,
-                chrome->statusbar.rect.y + pad,
-                w - pad * 2, bubble_h - pad * 2);
-        }
-    }
+    uiStatusBarLayout(&chrome->statusbar, theme, model, chrome->content, height);
 }
 
 /* ------------------------------------------------------------------------- */

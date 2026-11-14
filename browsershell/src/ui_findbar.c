@@ -9,6 +9,109 @@
 
 #include <stdio.h>
 
+void uiFindBarLayout(UiFindBar* bar, const UiTheme* theme, UiRect content,
+                     int inset, int visible)
+{
+    if (!bar || !theme)
+        return;
+
+    /* The find bar floats over the top-right of the page: it does not take a row
+     * of its own (the page used to shift down by find_h whenever it opened).
+     * The rect is in shell-client coordinates; the shell puts an overlay child
+     * window exactly there and the native EDIT inside it.
+     *
+     * Chrome's shape (the reference): a white rounded card, a grey query pill
+     * inside it, the "3/12" counter, a hairline, then prev / next / close. The
+     * card used to *be* the pill, so the query, the counter and the buttons all
+     * shared one grey capsule. */
+    if (visible && content.w > uiThemeScale(theme, 160)) {
+        int cardPad = uiThemeScale(theme, 8);       /* padding inside the card */
+        int gap = uiThemeScale(theme, 8);           /* between the blocks */
+        int bs = uiThemeScale(theme, 28);           /* icon button */
+        int card_h = theme->find_field_h + cardPad * 2;
+        int field_h = card_h - cardPad * 2;
+        int count_w = uiThemeScale(theme, 44);      /* "12/34" */
+        int card_w;
+        int right;
+
+        card_w = cardPad + theme->find_field_w + gap + count_w + gap +
+                 uiThemeScale(theme, 1) + gap + bs * 3 + cardPad;
+
+        if (card_w > content.w - inset * 2)
+            card_w = content.w - inset * 2;
+        if (card_w < uiThemeScale(theme, 200))
+            card_w = uiThemeScale(theme, 200);
+        if (card_h < uiThemeScale(theme, 32))
+            card_h = uiThemeScale(theme, 32);
+
+        bar->rect = uiRectMake(content.x + content.w - inset - card_w,
+                               content.y + inset, card_w, card_h);
+
+        if (bar->rect.x < content.x + inset)
+            bar->rect.x = content.x + inset;
+
+        /* Right to left: close, next, prev, hairline, counter, then the pill
+         * takes whatever is left. */
+        right = bar->rect.x + bar->rect.w - cardPad;
+
+        bar->close.rect = uiRectMake(right - bs, bar->rect.y + (card_h - bs) / 2,
+                                     bs, bs);
+        right -= bs;
+        bar->next.rect = uiRectMake(right - bs, bar->rect.y + (card_h - bs) / 2,
+                                    bs, bs);
+        right -= bs;
+        bar->prev.rect = uiRectMake(right - bs, bar->rect.y + (card_h - bs) / 2,
+                                    bs, bs);
+        right -= bs + gap;
+
+        bar->sep = uiRectMake(right - uiThemeScale(theme, 1),
+                              bar->rect.y + cardPad + uiThemeScale(theme, 5),
+                              uiThemeScale(theme, 1),
+                              card_h - (cardPad + uiThemeScale(theme, 5)) * 2);
+        right -= uiThemeScale(theme, 1) + gap;
+
+        bar->count = uiRectMake(right - count_w, bar->rect.y, count_w, card_h);
+        right -= count_w + gap;
+
+        bar->field = uiRectMake(bar->rect.x + cardPad,
+                                bar->rect.y + cardPad,
+                                right - (bar->rect.x + cardPad),
+                                field_h);
+        if (bar->field.w < uiThemeScale(theme, 60))
+            bar->field.w = uiThemeScale(theme, 60);
+
+        /* The native EDIT is placed exactly like the address one: a 20 DIP box
+         * centred inside the pill, so the pill's own fill (and its rounded
+         * ends) stay visible around it. Filling the whole pill height made the
+         * EDIT a square block that covered the pill's shape, which is what read
+         * as "a strange colour" as soon as the two fills differed by a state
+         * step (hover / focus). */
+        bar->edit = uiRectMake(bar->field.x + uiThemeScale(theme, 8),
+                               bar->field.y +
+                                   (field_h - uiThemeScale(theme, 20)) / 2,
+                               bar->field.w - uiThemeScale(theme, 16),
+                               uiThemeScale(theme, 20));
+
+        if (bar->edit.w < uiThemeScale(theme, 40))
+            bar->edit.w = uiThemeScale(theme, 40);
+    } else {
+        /* Only the geometry goes away. memset()ing the whole struct also wiped
+         * the buttons' id / icon / visible flags, and uiButtonInit() runs once
+         * at chrome init - so after the first layout with the bar closed, the
+         * prev / next / close buttons stayed "not visible" forever. That is why
+         * the three buttons never appeared in the real window while the
+         * offscreen shot (which never chained hide-then-show) drew them. */
+        bar->rect = uiRectMake(0, 0, 0, 0);
+        bar->field = uiRectMake(0, 0, 0, 0);
+        bar->edit = uiRectMake(0, 0, 0, 0);
+        bar->count = uiRectMake(0, 0, 0, 0);
+        bar->sep = uiRectMake(0, 0, 0, 0);
+        bar->prev.rect = uiRectMake(0, 0, 0, 0);
+        bar->next.rect = uiRectMake(0, 0, 0, 0);
+        bar->close.rect = uiRectMake(0, 0, 0, 0);
+    }
+}
+
 void uiFindBarPaint(const UiFindBarPaint* ctx, UiPainter* painter)
 {
     const UiTheme* theme;

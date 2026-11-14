@@ -25,6 +25,7 @@ typedef struct {
     UiButton menu;
     UiRect address;        /* address pill */
     UiRect address_icon;
+    UiRect edit;           /* where the native EDIT goes */
     UiRect separator;
 } UiToolbar;
 
@@ -45,5 +46,9 @@ typedef struct {
 } UiToolbarPaint;
 
 void uiToolbarPaint(const UiToolbarPaint* ctx, UiPainter* painter);
+
+/* Lay the row out: `top` is the strip height, `width` the client width. Fills
+ * every button/pill rect including the address EDIT box (bar->edit). */
+void uiToolbarLayout(UiToolbar* bar, const UiTheme* theme, int width, int top);
 
 #endif /* AGAVE_UI_TOOLBAR_H */
