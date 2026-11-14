@@ -52,7 +52,7 @@ MiniShell 是 miniblink 132 的桌面浏览器外壳（`src/` 下的 `agave_webv
 | `tools/last-tab-close-check.ps1` | 关掉最后一个标签会关闭窗口（单窗口即退出）：隐藏壳 + `AGB_TEST_CLOSE_TAB_MS`，断言进程 0 退出、日志有 close 路径、无崩溃报告 |
 | `tools/newtab-slot-check.ps1` | 新标签页落在最右侧：关掉最左标签留下空槽后，`Ctrl+T` / `+` 走的 `createTab` 必须建在最右槽位 +1 而不是填空洞（满槽时退回旧规则）；`AGB_TEST_CLOSE_TAB_MS` + `AGB_TEST_NEW_TAB_MS` 驱动，隐藏壳 |
 | `tools/fake-engine-check.ps1` | 页面引擎开关：`AGB_SHELL_NO_ENGINE=1`、保存的 `engine=fake`、保存的 `engine=miniblink` 三种情况，断言隐藏壳存活、fake view 数量、无崩溃；fake 模式下每个标签是普通子窗口（UI 开发用，不加载页面） |
-| `tools/address-uiedit-check.ps1` | 地址栏 offscreen 编辑（`AGB_SHELL_UI_EDIT=1` + fake 引擎）：注入 WM_CHAR 输入 URL 再 Enter，断言 `address ui-edit submit:` 和 `navigate (enter) url=`；第二个 case 先点 pill 右端再输入 `Z`，断言 caret 换算生效（提交文本为原 URL + Z）；真引擎下这条路径仍会卡死，见 `issues/ui-edit-focus-deadlock.md` |
+| `tools/address-uiedit-check.ps1` | 地址栏 offscreen 编辑（`AGB_SHELL_UI_EDIT=1` + fake 引擎）：三个 case——输入 URL 替换并 `navigate (enter)`；先点 pill 右端再输入 `Z`（验证点击换算 caret）；`AGB_TEST_UI_EDIT_COMPOSE=abc` 走 IME 合成提交。真引擎下这条路径仍会卡死，见 `issues/ui-edit-focus-deadlock.md` |
 | `tools/tab-close-slide-check.ps1` | 点 X 关闭后宽度冻结、右侧左移（下一个 X 落到鼠标下），指针离开 tab 条后重新压缩：`AGB_TEST_CLOSE_CHIP` 合成鼠标位置，`--ui-shot --ui-close-slide` 锁几何 |
 | `tools/window-frame-check.ps1` | 页面只让出 1-2px 的外壳条（控件跨线程，不能把命中测试交回）：隐藏壳里断言页面四周内缩 1..6px、外壳边缘 `WM_NCHITTEST` 返回 `HTLEFT/HTBOTTOM`、内容区 `HTCLIENT`，页面自身边缘仍回 `HTTRANSPARENT` |
 | `tools/gen-shell-version.ps1` | 构建前生成 `build-msvc/generated/shell_version.h`（tag 或 6 位 commit，脏树加 `-dirty`） |

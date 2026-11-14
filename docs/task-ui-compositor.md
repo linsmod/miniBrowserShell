@@ -822,9 +822,16 @@ pwsh -File tools\fake-engine-check.ps1        # 断言存活 + fake view + 无�
   拖动扩选，`Shift+点击` 保留锚点，点在 pill 外则关闭字段并继续正常点击处理。
 - 还没做：IME 合成串（`uiTextEditSetComposition` 已有模型与绘制，缺外壳的 WM_IME_* 转发）。
 
-验证：`tools/address-uiedit-check.ps1`（fake 引擎 + 隐藏壳）两个 case：
-输入 URL 替换选中内容并 `navigate (enter)`；先点 pill 右端再输入 `Z`，提交文本为
-`<原 URL>Z`（证明点击换算的 caret 生效）。`--ui-shot` 192/192 不受影响。
+- IME：字段激活时 shell 窗口持有键盘，`WM_IME_STARTCOMPOSITION/COMPOSITION/ENDCOMPOSITION`
+  在消息循环里转到 `addressFieldIme()`：`GCS_COMPSTR` 用 `uiTextEditSetComposition()` 画下划线
+  合成串，`GCS_RESULTSTR` 提交时才 `Insert()`；候选窗位置暂时交给 IME 默认。
+  无 IME 的 headless 用 `AGB_TEST_UI_EDIT_COMPOSE=<ascii>` 走同一条
+  `addressFieldComposition()` 路径。
+- 还没做：候选窗跟随 caret 的屏幕坐标（`ImmSetCompositionWindow`）。
+
+验证：`tools/address-uiedit-check.ps1`（fake 引擎 + 隐藏壳）三个 case：输入 URL 替换选中内容并
+`navigate (enter)`；先点 pill 右端再输入 `Z`，提交文本为 `<原 URL>Z`；合成串 `abc` 提交后
+提交文本为 `abc`。`--ui-shot` 192/192 不受影响。
 
 真引擎下仍然会在激活后卡死，原因与后续见 `issues/ui-edit-focus-deadlock.md`，
 所以这个模式默认关闭、只在 fake 引擎下验证过。

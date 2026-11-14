@@ -10,6 +10,7 @@
  */
 
 #include <windows.h>
+#include <imm.h>
 #include <shellapi.h>
 #include <errno.h>
 #include <stdio.h>
@@ -6639,6 +6640,85 @@ static void addressCopy(ShellWindow* win, int cut)
     }
 }
 
+/* IME while the offscreen field owns the keyboard: the shell window is focused,
+ * so WM_IME_* arrives here instead of at a native EDIT. The composition string
+ * is drawn by the field (underlined) and only the committed result is inserted;
+ * the candidate window is left where the IME puts it for now. */
+static void addressFieldComposition(ShellWindow* win, const char* utf8, int commit)
+{
+    if (!win || !win->addressActive)
+        return;
+
+    if (commit) {
+        uiTextEditSetComposition(&win->addressEdit, NULL);
+
+        if (utf8 && utf8[0] && uiTextEditInsert(&win->addressEdit, utf8))
+            InvalidateRect(win->hwnd, &win->chrome.toolbar.address, FALSE);
+        else
+            InvalidateRect(win->hwnd, &win->chrome.toolbar.address, FALSE);
+    } else {
+        uiTextEditSetComposition(&win->addressEdit, utf8);
+        InvalidateRect(win->hwnd, &win->chrome.toolbar.address, FALSE);
+    }
+}
+
+static void addressFieldIme(ShellWindow* win, UINT message, LPARAM flags)
+{
+    HIMC context;
+    wchar_t wide[UI_TEXTEDIT_COMP];
+    char utf8[UI_TEXTEDIT_COMP * 4];
+    LONG bytes;
+
+    if (!win || !win->addressActive)
+        return;
+
+    if (message == WM_IME_STARTCOMPOSITION) {
+        addressFieldComposition(win, NULL, 0);
+        return;
+    }
+
+    if (message == WM_IME_ENDCOMPOSITION) {
+        addressFieldComposition(win, NULL, 0);
+        return;
+    }
+
+    if (message != WM_IME_COMPOSITION)
+        return;
+
+    context = ImmGetContext(win->hwnd);
+
+    if (!context)
+        return;
+
+    if (flags & GCS_RESULTSTR) {
+        bytes = ImmGetCompositionStringW(context, GCS_RESULTSTR, wide,
+                                         (DWORD)(sizeof(wide) - sizeof(wchar_t)));
+
+        if (bytes > 0) {
+            int chars = (int)(bytes / (LONG)sizeof(wchar_t));
+
+            wide[chars] = 0;
+            wideToUtf8(wide, utf8, (int)sizeof(utf8));
+            addressFieldComposition(win, utf8, 1);
+        }
+    } else if (flags & GCS_COMPSTR) {
+        bytes = ImmGetCompositionStringW(context, GCS_COMPSTR, wide,
+                                         (DWORD)(sizeof(wide) - sizeof(wchar_t)));
+
+        if (bytes > 0) {
+            int chars = (int)(bytes / (LONG)sizeof(wchar_t));
+
+            wide[chars] = 0;
+            wideToUtf8(wide, utf8, (int)sizeof(utf8));
+            addressFieldComposition(win, utf8, 0);
+        } else {
+            addressFieldComposition(win, NULL, 0);
+        }
+    }
+
+    ImmReleaseContext(win->hwnd, context);
+}
+
 static void addressFieldKey(ShellWindow* win, UINT message, WPARAM key)
 {
     UiTextEditAction action;
@@ -7090,7 +7170,7 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
 
             KillTimer(hwnd, TEST_UI_EDIT_TIMER);
 
-            if (!win || !g_testUiEditText[0])
+            if (!win)
                 return 0;
 
             agbLog(AGB_LOG_SHELL, "test: ui-edit start (pid=%lu)",
@@ -7108,6 +7188,17 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
                 PostMessageA(hwnd, WM_MOUSEMOVE, 0, at);
                 PostMessageA(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, at);
                 PostMessageA(hwnd, WM_LBUTTONUP, 0, at);
+            }
+
+            /* AGB_TEST_UI_EDIT_COMPOSE=<ascii>: drive the composition path the
+             * WM_IME_* handler uses (no IME in a headless run). */
+            {
+                const char* compose = getenv("AGB_TEST_UI_EDIT_COMPOSE");
+
+                if (compose && compose[0]) {
+                    addressFieldComposition(win, compose, 0);
+                    addressFieldComposition(win, compose, 1);
+                }
             }
 
             for (i = 0; g_testUiEditText[i]; ++i)
@@ -14561,13 +14652,16 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
      * the engine). */
     if (g_uiEditMode) {
         const char* typed = getenv("AGB_TEST_UI_EDIT");
+        const char* compose = getenv("AGB_TEST_UI_EDIT_COMPOSE");
 
-        if (typed && typed[0]) {
-            _snprintf(g_testUiEditText, sizeof(g_testUiEditText), "%s", typed);
-            g_testUiEditText[sizeof(g_testUiEditText) - 1] = 0;
+        if ((typed && typed[0]) || (compose && compose[0])) {
+            if (typed) {
+                _snprintf(g_testUiEditText, sizeof(g_testUiEditText), "%s", typed);
+                g_testUiEditText[sizeof(g_testUiEditText) - 1] = 0;
+            }
 
-            agbLog(AGB_LOG_SHELL, "test: ui-edit typing %s (pid=%lu)", typed,
-                   (unsigned long)GetCurrentProcessId());
+            agbLog(AGB_LOG_SHELL, "test: ui-edit typing %s (pid=%lu)",
+                   g_testUiEditText, (unsigned long)GetCurrentProcessId());
 
             SetTimer(g_hwnd, TEST_UI_EDIT_TIMER, 300, NULL);
         }
@@ -14688,6 +14782,16 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
         if (g_uiEditMode && g_cur && g_cur->addressActive &&
             (msg.message == WM_CHAR || msg.message == WM_KEYDOWN)) {
             addressFieldKey(g_cur, msg.message, msg.wParam);
+            continue;
+        }
+
+        /* IME while the field is active: compose in the field, insert the
+         * committed result. */
+        if (g_uiEditMode && g_cur && g_cur->addressActive &&
+            (msg.message == WM_IME_STARTCOMPOSITION ||
+             msg.message == WM_IME_COMPOSITION ||
+             msg.message == WM_IME_ENDCOMPOSITION)) {
+            addressFieldIme(g_cur, msg.message, msg.lParam);
             continue;
         }
 

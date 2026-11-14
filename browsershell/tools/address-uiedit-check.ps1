@@ -26,7 +26,7 @@ $exe = Join-Path $root 'build-msvc\Release\minishell.exe'
 $log = Join-Path $root 'build-msvc\Release\shell.log'
 if (-not (Test-Path $exe)) { throw "minishell.exe not found: $exe" }
 
-function Run-Case([string]$name, [string]$typed, [switch]$click) {
+function Run-Case([string]$name, [string]$typed, [switch]$click, [string]$compose = '') {
     $work = Join-Path $env:TEMP ('mb-uiedit-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
     New-Item -ItemType Directory -Force $work | Out-Null
 
@@ -43,7 +43,8 @@ function Run-Case([string]$name, [string]$typed, [switch]$click) {
     $env:AGB_SHELL_HIDDEN = '1'
     $env:AGB_SHELL_NO_ENGINE = '1'
     $env:AGB_SHELL_UI_EDIT = '1'
-    $env:AGB_TEST_UI_EDIT = $typed
+    if ($typed) { $env:AGB_TEST_UI_EDIT = $typed }
+    if ($compose) { $env:AGB_TEST_UI_EDIT_COMPOSE = $compose }
     if ($click) { $env:AGB_TEST_UI_EDIT_CLICK = '1' }
 
     $shell = Start-Process -FilePath $exe `
@@ -77,7 +78,7 @@ function Run-Case([string]$name, [string]$typed, [switch]$click) {
         }
     } finally {
         if (-not $shell.HasExited) { Stop-Process -Id $shell.Id -Force -ErrorAction SilentlyContinue }
-        Remove-Item Env:AGB_SHELL_HIDDEN, Env:AGB_SHELL_NO_ENGINE, Env:AGB_SHELL_UI_EDIT, Env:AGB_TEST_UI_EDIT, Env:AGB_TEST_UI_EDIT_CLICK -ErrorAction SilentlyContinue
+        Remove-Item Env:AGB_SHELL_HIDDEN, Env:AGB_SHELL_NO_ENGINE, Env:AGB_SHELL_UI_EDIT, Env:AGB_TEST_UI_EDIT, Env:AGB_TEST_UI_EDIT_CLICK, Env:AGB_TEST_UI_EDIT_COMPOSE -ErrorAction SilentlyContinue
         Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
     }
 }
@@ -109,8 +110,20 @@ if ($clickCase.Text -ne ($clickCase.StartUrl + 'Z')) {
     $problems += "click: submitted '$($clickCase.Text)' instead of '<start>Z'"
 }
 
+try {
+    $imeCase = Run-Case 'ime' '' -compose 'abc'
+} catch {
+    "FAIL: $_"
+    exit 1
+}
+
+if ($imeCase.Text -ne 'abc') {
+    $problems += "ime: the committed composition submitted '$($imeCase.Text)' instead of 'abc'"
+}
+
 "typed: '$($typedCase.Text)'"
 "click: '$($clickCase.Text)'"
+"ime:   '$($imeCase.Text)'"
 
 if ($problems.Count -gt 0) {
     'FAIL: ' + ($problems -join '; ')

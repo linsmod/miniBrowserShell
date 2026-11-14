@@ -81,6 +81,7 @@ target_link_libraries(minishell PRIVATE
     gdi32
     shell32
     winhttp
+    imm32
     advapi32
     version
     dbghelp)
