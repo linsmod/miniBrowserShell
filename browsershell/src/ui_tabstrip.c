@@ -113,8 +113,9 @@ static void paintTabClose(UiPainter* painter, const UiTheme* theme,
     uiIcon(painter, UI_ICON_CLOSE, icon, color,
            ((fade > 0.0f || pressed) ? 1.5f : 1.4f) * theme->scale);
 }
+
 void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
-                      const UiChromeModel* model, UiRect area)
+                      const UiChromeModel* model, UiRect area, unsigned now_ms)
 {
     int i;
     int slot[UI_MAX_TABS];   /* slot width per visible tab (rect + tab_gap) */
@@ -430,6 +431,33 @@ void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
     strip->pressed_new_tab = pressed_new;
     strip->hover_search = hover_search;
     strip->pressed_search = pressed_search;
+
+    /* The state changed, so the transition starts now, at the clock the shell
+     * passed in - not when a tick happens to notice. A different strip width
+     * means a live resize: snap there, so the tabs track the edge. */
+    {
+        int resize = (area.w != strip->layout_w);
+
+        strip->layout_w = area.w;
+
+        for (i = 0; i < UI_MAX_TABS; ++i) {
+            if (strip->tab[i].w <= 0) {
+                strip->anim_ready[i] = 0;
+                continue;
+            }
+
+            if (resize || !strip->anim_ready[i]) {
+                uiAnimRectInit(&strip->anim[i], (float)strip->tab[i].x,
+                               (float)strip->tab[i].y, (float)strip->tab[i].w,
+                               (float)strip->tab[i].h);
+                strip->anim_ready[i] = 1;
+            } else {
+                uiAnimRectTarget(&strip->anim[i], (float)strip->tab[i].x,
+                                 (float)strip->tab[i].y, (float)strip->tab[i].w,
+                                 (float)strip->tab[i].h, now_ms);
+            }
+        }
+    }
 }
 
 void uiTabStripSlideAfterClose(UiTabStrip* strip, int closed, int fill)
@@ -941,44 +969,18 @@ static void fadeSnap(UiAnimValue* a, int on)
 int uiTabStripTick(UiTabStrip* strip, unsigned now_ms)
 {
     int active = 0;
-    int resize;
     int i;
 
     if (!strip)
         return 0;
 
-    /* A live window resize changes the area on every WM_SIZE; the tabs must
-     * track the edge, not trail it by 150 ms. Only content changes (a close,
-     * a reorder) animate. */
-    resize = (strip->rect.w != strip->last_area_w);
-    strip->last_area_w = strip->rect.w;
-
+    /* Advance only: transitions are started by the state change itself (layout
+     * for the geometry, the hover target here for the fades). */
     for (i = 0; i < UI_MAX_TABS; ++i) {
         fadeTick(&strip->fade_tab[i], strip->hover_tab == i, now_ms, &active);
         fadeTick(&strip->fade_close[i], strip->hover_close == i, now_ms, &active);
 
-        /* Geometry: retarget from the layout here (layout itself has no clock),
-         * and start at the target when a tab appears for the first time. */
-        if (strip->tab[i].w <= 0) {
-            strip->anim_ready[i] = 0;
-            continue;
-        }
-
-        if (resize || !strip->anim_ready[i]) {
-            uiAnimRectInit(&strip->anim[i], (float)strip->tab[i].x,
-                           (float)strip->tab[i].y, (float)strip->tab[i].w,
-                           (float)strip->tab[i].h);
-            strip->anim_ready[i] = 1;
-        } else if (strip->anim[i].tx != (float)strip->tab[i].x ||
-                   strip->anim[i].ty != (float)strip->tab[i].y ||
-                   strip->anim[i].tw != (float)strip->tab[i].w ||
-                   strip->anim[i].th != (float)strip->tab[i].h) {
-            uiAnimRectTarget(&strip->anim[i], (float)strip->tab[i].x,
-                             (float)strip->tab[i].y, (float)strip->tab[i].w,
-                             (float)strip->tab[i].h, now_ms);
-        }
-
-        if (!resize && uiAnimRectTick(&strip->anim[i], now_ms))
+        if (strip->anim_ready[i] && uiAnimRectTick(&strip->anim[i], now_ms))
             active = 1;
     }
 

@@ -1273,6 +1273,10 @@ static void layoutAll(void)
 
     syncChrome();
 
+    /* Layout may start a slide; give it the clock first, and wake the frame
+     * timer so it advances even when the pointer is not moving. */
+    uiChromeStamp(CHROME, (unsigned)GetTickCount64());
+
     /* A 1-2 px shell-owned strip around the page keeps the window's resize
      * border reachable: the page control would swallow the hit test there and a
      * cross-thread child cannot hand WM_NCHITTEST back to the shell. Maximized:
@@ -1282,6 +1286,10 @@ static void layoutAll(void)
                                : MulDiv(2, (int)CHROME->theme.dpi, 96);
 
     uiChromeLayout(CHROME, client.right, client.bottom);
+
+    /* A state change may have started a transition: wake the frame timer so it
+     * advances even while the pointer is still. */
+    armChromeAnimation(g_hwnd);
 
     edit = CHROME->address_edit;
     placeChild(g_address, edit.x, edit.y, edit.w, edit.h);
@@ -11153,12 +11161,14 @@ static int uiShotMain(void)
 
         /* Presentation starts from the settled pre-close geometry. */
         uiChromeSettle(&chrome);
-        uiChromeTick(&chrome, 5900);   /* registers this strip width (no resize) */
+        uiChromeStamp(&chrome, 5900);
+        uiChromeLayout(&chrome, 340, 300);   /* registers this strip width (no resize) */
 
         uiChromeBeginCloseSlide(&chrome, 1, 2);
         chrome.model.tabs[1].used = 0;
         chrome.model.active = 2;
-        uiChromeLayout(&chrome, 340, 300);
+        uiChromeStamp(&chrome, 6000);
+        uiChromeLayout(&chrome, 340, 300);   /* starts the slide at 6000 */
 
         /* The painted rect slides from the pre-close x to the frozen target. */
         {

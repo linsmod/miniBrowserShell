@@ -119,6 +119,11 @@ int uiChromePopupTop(const UiChrome* chrome);
 int  uiChromeTick(UiChrome* chrome, unsigned now_ms);
 void uiChromeSettle(UiChrome* chrome);
 
+/* Stamp the clock the next layout will use to start transitions. The shell
+ * calls this before layoutAll(), so a state change starts its animation at the
+ * moment it happens instead of when a tick notices (docs: B6). */
+void uiChromeStamp(UiChrome* chrome, unsigned now_ms);
+
 /* Reference geometry for the shell (device px). The shell also fills
  * address_edit / find_edit so it can move its two native controls. */
 void uiChromeLayout(UiChrome* chrome, int width, int height);

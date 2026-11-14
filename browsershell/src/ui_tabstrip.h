@@ -56,7 +56,7 @@ typedef struct {
      * tab[], so a click lands where the tab is going, not where it was. */
     UiAnimRect anim[UI_MAX_TABS];
     unsigned char anim_ready[UI_MAX_TABS];
-    int last_area_w;               /* strip width at the last tick: resize snaps */
+    int layout_w;                  /* strip width at the last layout: resize snaps */
 } UiTabStrip;
 
 typedef struct {
@@ -82,9 +82,14 @@ int     uiTabFaviconSize(const UiTheme* theme, int tab_w, int close_w, int activ
  * that spot never lands on a different control. Widths that would fall below
  * the per-item minimums are not squeezed further: the tabs that do not fit are
  * left out (strip->count < strip->total) and are reached through the tab-search
- * popup. */
+ * popup.
+ *
+ * `now_ms` is the frame clock: a layout that moves tabs starts the slide here.
+ * The tick only advances it. A layout that changes the strip's width snaps,
+ * so a live resize tracks the edge instead of trailing it. */
 void    uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
-                         const UiChromeModel* model, UiRect area);
+                         const UiChromeModel* model, UiRect area,
+                         unsigned now_ms);
 void    uiTabStripPaint(UiTabStrip* strip, const UiTheme* theme,
                         const UiChromeModel* model, UiPainter* painter);
 UiPart  uiTabStripHit(UiTabStrip* strip, int x, int y, int* model_index);

@@ -252,7 +252,7 @@ void uiChromeLayout(UiChrome* chrome, int width, int height)
     chrome->tabstrip.right_reserved = control_w * 3;
 
     uiTabStripLayout(&chrome->tabstrip, theme, model,
-                     uiRectMake(0, 0, width, strip_h));
+                     uiRectMake(0, 0, width, strip_h), chrome->anim_now);
 
     uiToolbarLayout(&chrome->toolbar, theme, width, strip_h);
     chrome->address_edit = chrome->toolbar.edit;
@@ -678,6 +678,12 @@ static int tickButton(UiChrome* chrome, UiButton* button, unsigned now_ms)
         chromeMarkDirty(chrome, button->rect);
 
     return 0;
+}
+
+void uiChromeStamp(UiChrome* chrome, unsigned now_ms)
+{
+    if (chrome)
+        chrome->anim_now = now_ms;
 }
 
 int uiChromeTick(UiChrome* chrome, unsigned now_ms)

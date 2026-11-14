@@ -348,14 +348,14 @@ headless 测试只覆盖菜单的几何与模型（`--ui-shot --ui-menu`），**
 
 ## 已完成：B6 第四步 — 关闭滑动改成“目标 + 插值”（2026-11-14）
 
-- `UiTabStrip` 增加 `anim[128]` + `anim_ready[128]`：布局**不感知时间**，仍只写 `tab[]` 目标；
-  `uiTabStripTick` 负责发现目标变化并从当前值重新起段；绘制读 `anim`，命中/关闭键读 `tab[]`。
+- `UiTabStrip` 增加 `anim[128]` + `anim_ready[128]`：**状态变化时起动画**——
+  `uiTabStripLayout(..., now_ms)` 在布局算出新状态的那一刻调用 `uiAnimRectTarget`，
+  `uiTabStripTick` 只推进、不再“发现目标变了”。`now_ms` 由 `uiChromeStamp` 提供
+  （`layoutAll()` 在布局前盖时间戳）。
+- 绘制读 `anim`，命中/关闭键也读 `anim`（未到位不响应）。
 - 分隔线、active tab 的 base flare 也跟着动画矩形走，滑动时不会“钉”在原地。
-- **窗口缩放直接吸附**：`strip->rect.w` 一变就 snap，所以拖边框时标签跟手，不会慢 150ms。
-- `closeTab` 之后 arm 一次动画时钟（键盘关闭也能看到滑动）。
-- **命中/悬停跟着绘制矩形走**（用户要求）：`uiTabStripHit` 用 `tabPaintedRect` 和随 tab
-  平移的 close chip，所以滑动还没到位时，目标位置的点击不会落到那个 tab 上；
-  到位之后才响应。
+- **窗口缩放直接吸附**：布局比较 strip 宽度，变了就 snap，拖边框时标签跟手。
+- 任何一次布局都会 arm 帧定时器，所以键盘关闭、重排等不依赖鼠标也能动。
 - 冻结语义不变：关掉一个 tab 后目标仍是“下一个 X 落到指针下”，只是现在滑过去。
 
 验证：`--ui-shot --ui-close-slide` `checks=165 fails=0`，新增
