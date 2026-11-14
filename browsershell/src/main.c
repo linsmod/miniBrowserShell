@@ -7229,6 +7229,16 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
          * the keyboard before, instead of always stealing it for the page. A
          * child that asks for the focus itself (the address/find EDIT) gets
          * WM_SETFOCUS of its own, never this one. */
+        if (g_uiEditMode) {
+            /* Offscreen fields: the shell keeps the keyboard and paints the
+             * text itself. Bouncing focus to the hidden native EDITs would send
+             * every key to a control nobody can see (and the address field
+             * would never receive them). */
+            if (g_focusOwner == FOCUS_PAGE)
+                focusPage();
+            return 0;
+        }
+
         if (g_focusOwner == FOCUS_ADDRESS && g_address) {
             SetFocus(g_address);
         } else if (g_focusOwner == FOCUS_FIND && g_findEdit && g_findVisible) {

@@ -1,0 +1,168 @@
+# 待办：framebuffer 视图后端收尾（todo-framebuffer-migration）
+
+最后核对：2026-11-15 · 基线提交 `d2276ba`（engine 默认走 framebuffer）
+
+本文是自包含的收尾清单：背景、现状、待办项（含验收标准与验证命令）、建议顺序。
+会话中断后从这里恢复，不需要先读别的文档。
+
+---
+
+## 1. 背景与目标
+
+产品形态只剩一种：**引擎不创建控件窗口**，渲染结果以像素交给宿主，宿主自己拥有窗口、
+合成和绘制（细节与实测见 `docs/arch-mb-offscreen.md`）。旧的“引擎控件窗口 + 引擎自己吃
+Win32 消息”的模式只是迁移期的回退（`AGB_SHELL_VIEW=windowed`），最终删除。
+
+视图后端选择在 `browsershell/src/view_backend.h`：
+
+- `engine`（默认）：真实引擎；当前实现就是 framebuffer 模式。
+- `offline`：不创建引擎，每个标签一个普通子窗口（`MiniShellOfflineView`），只用于 UI 开发/回归。
+
+`offline` 的完整实现见 `browsershell/src/mb_view.c` 的 `engineDisabled()` 分支；
+选择来源优先级：`viewBackendSelect()`（保存的偏好 `engine=engine|offline`）>
+`AGB_SHELL_OFFLINE` > 旧名 `AGB_SHELL_NO_ENGINE` > engine。
+
+## 2. 现在的实现（framebuffer）
+
+`browsershell/src/mb_view.c`：
+
+- 创建：`mbCreateWebView()` + 宿主子窗口 `MiniShellViewHost`（WndProc = `mbvViewProc`，
+  `originalProc` 为空）；`mbSetAutoDrawToHwnd(FALSE)`；首次 `mbSetZoomFactor(1.0f)` +
+  `mbResize`（文档 §6 的初始布局 workaround）。
+- 绘制：`mbOnPaintUpdated` → `BitBlt` 到每个 view 的 DIB（`fbDc/fbBitmap/fbBits`）；
+  `WM_PAINT` → `viewFramebufferPaint`；`WM_ERASEBKGND` 返回 1。
+- 尺寸：`agave_webview_set_rect` → `viewFramebufferResize` + `mbResize` + `SetWindowPos`。
+- 输入：宿主窗口的 `WM_MOUSE*`/`WM_KEY*`/`WM_CHAR`/`WM_MOUSEWHEEL` → `mbFire*`，
+  `WM_IME_*` → `mbFireWindowsMessage`；转换后仍走原来的 focus/右键菜单处理。
+- 调试：`AGB_TEST_FB_DUMP=<png>` 把宿主 DIB 存图（`framebuffer: first frame WxH` 日志）。
+- 回退：`AGB_SHELL_VIEW=windowed` 走旧的 `mbCreateWebWindowEx(MB_WINDOW_TYPE_CONTROL)`。
+
+构建（只允许这个目录）：
+
+```powershell
+cd browsershell
+Get-Process minishell -ErrorAction SilentlyContinue | Stop-Process -Force
+cmake --build build-msvc --config Release
+```
+
+一次性检查（全部 headless）：
+
+```powershell
+pwsh -File tools\offline-mode-check.ps1
+pwsh -File tools\address-uiedit-check.ps1
+pwsh -File tools\newtab-check.ps1
+pwsh -File tools\settings-check.ps1
+pwsh -File tools\tabsearch-live-check.ps1
+pwsh -File tools\window-frame-check.ps1
+.\build-msvc\Release\minishell.exe --ui-shot %TEMP%\ui.png   # 194 checks
+pwsh -File tools\screenshot.ps1 -Url file:///<本地页面> -Out %TEMP%\shot.png
+```
+
+## 3. 待办项（按建议顺序）
+
+### T1. 复测 B2 的“真引擎卡死”是否已被 framebuffer 解决
+
+背景：`issues/ui-edit-focus-deadlock.md` —— 旧的控件窗口模式下，`AGB_SHELL_UI_EDIT=1`
+激活地址字段后隐藏壳会卡死（进程存活、无崩溃）。现在引擎不再有控件窗口，死锁前提可能
+已经不存在。
+
+验证：
+
+```powershell
+$env:AGB_SHELL_HIDDEN='1'; $env:AGB_SHELL_UI_EDIT='1'; $env:AGB_TEST_UI_EDIT='<本地 file:// URL>'
+build-msvc\Release\minishell.exe --userdata <临时目录> file:///<另一本地页面>
+# 期望日志：address ui-edit submit: <URL>  →  navigate (enter) url=<URL>
+```
+
+验收：能稳定出现 `navigate (enter)`，进程不卡；连续跑 3 次。
+
+### T2. 人工验证 framebuffer 的输入与 IME
+
+headless 只能验证像素与日志，输入必须可见窗口人工确认：
+
+- 鼠标：点击链接、拖选文字、滚轮、右键菜单（shell 自己的菜单）、拖拽滚动条。
+- 键盘：Tab 焦点、空格/回车、Ctrl+C/V、F5、Ctrl+T/W（shell 快捷键仍由 shell 处理）。
+- 光标形状：`mbGetCursorInfoType` 在离屏下恒 -1（`issues/INDEX.md` 已登记），
+  需要宿主用 `elementFromPoint + computedStyle.cursor` 自行判断——目前**未实现**。
+- IME：中文输入（候选窗位置、合成串、上屏）、`mbGetCaretRect` 的 caret。
+
+验收：上述全部正常；光标形状若仍不对，登记为独立问题（宿主侧实现）。
+
+### T3. 让 `has_frame` 变成真实信号
+
+现状：`agave_webview_has_frame()` 恒为 1，`switchTabWarm()` 实际不等绘制。
+framebuffer 已有真实首帧（`fbPainted` + 尺寸），可以按“当前尺寸的首帧到达”返回。
+
+验收：切到一个仍在加载的新标签时，`switchTabWarm` 会在首帧后才切换；
+`tabsearch-check` 与 `tab-close-slide-check` 不回归。
+
+### T4. 删除 windowed 回退路径
+
+条件：T2 通过之后。
+
+- 删除 `AGB_SHELL_VIEW`、`mbSetHandle`/`mbGetHostHWND` 分支、`originalProc` 子类化、
+  `mbCreateWebWindowEx` 的调用点。
+- `mbvViewProc` 成为 `MiniShellViewHost` 的唯一实现（不再有“转发给原窗口过程”）。
+
+验收：`rg "AGB_SHELL_VIEW|mbCreateWebWindowEx|mbGetHostHWND"` 为空；
+全部 headless 检查通过；`--ui-shot` 不变。
+
+### T5. 收口 B2：删掉两处原生 EDIT
+
+- `g_address`、`g_findEdit` 的创建/布局/`WM_CTLCOLOREDIT`/`EM_SETSEL`/`pillEditProc` 全部移除。
+- `ui_theme.h` 的 `HBRUSH`/`HFONT`/`COLORREF` 字段随之删除（`ui_theme.c` 的字体/画刷创建）。
+- `uiChromeSetNative()` 可以整体删除。
+
+验收：地址栏与查找框在 framebuffer 引擎下完全由 `UiTextEdit` 绘制与编辑（含 IME、剪贴板、
+点击/拖选）；`address-uiedit-check` 的 case 改用真引擎跑通；`--ui-shot` 194/194。
+
+### T6. `AgaveWebView` 函数表（vtable）
+
+为“接其他引擎”做准备：把 45 个 `agave_webview_*` 入口收进一张 `AgaveViewOps`，
+`engine`（framebuffer）与 `offline` 各实现一张表，`agave_webview_*` 只做分发。
+
+验收：外壳调用点零改动；两个后端各自有独立实现文件；新增一个“空实现”后端只写一张表即可编译。
+
+### T7. B3 / B5 / B7 / B8（计划表剩余阶段）
+
+- B3：输入路由收归 UI 层（surface hit-test），Win32 后端压平事件。
+- B5：加速器表 + 键事件管线（现在散在 `main.c` 的消息循环里）。
+- B7：合成器最小闭环——framebuffer 已顶替一部分，需要重新界定剩余范围
+  （页面纹理 + chrome 显示列表 + overlay 合成，脏矩形 diff）。
+- B8：第二后端（SDL/GL）只换执行器；依赖 T6。
+
+### T8. 文档与基础设施
+
+- `docs/test-timing.md`：各脚本实测耗时。
+- `workflows/INDEX.md` + 至少一条工作流（本仓库目前没有 `workflows/`）。
+- `tools/INDEX.md`：`browsershell/tools` 下的脚本已登记在 `browsershell/AGENTS.md`，
+  根索引尚未建。
+- 扫一遍文档里的 `fake` 旧措辞（多数已改）。
+
+## 4. 已知限制（沿用 `docs/task-ui-compositor.md`）
+
+- `uiIcon`/`uiShadow` 仍是高层命令；第二后端要复刻或改写为 path。
+- `uiMeasureText` 仍直接调 GDI+；字体 atlas 未做。
+- 显示列表每帧重建，脏矩形 diff 未接；`transform`/`opacity` 命令未加。
+- `uiTextW` 仍用 `wchar_t`；首字母逻辑应按码点。
+- 硬件加速 `mbOnAcceleratedPaint` 未跑通，持续帧率未压测。
+
+## 5. 恢复指引
+
+1. 先跑第 2 节的构建 + 一次性检查，确认基线绿。
+2. 从 T1 开始按序推进；每项完成后在本文件把该项改为“完成（日期）”，并更新
+   `docs/INDEX.md` 不需要（文件名不变）。
+3. 涉及行为变化的项必须补 headless 断言；只能人工验证的项写清“人工验证”。
+
+## 6. 进度记录
+
+| 项 | 状态 |
+|---|---|
+| T1 复测 B2 | 未通过（2026-11-15）：framebuffer 下仍 4–6/8 复现；已确认不是 UI 侧死锁，失败时引擎自己的 `_TimerWindowClass_` 消息占满队列、我们 PostMessage 的按键未被取出。缓解已提交（posted focus、engineFocused、WM_SETFOCUS 不弹回原生 EDIT）。详见 `issues/ui-edit-focus-deadlock.md` |
+| T2 输入/IME 人工验证 | 未开始 |
+| T3 has_frame | 未开始 |
+| T4 删 windowed | 未开始 |
+| T5 删原生 EDIT | 未开始 |
+| T6 vtable | 未开始 |
+| T7 B3/B5/B7/B8 | 未开始 |
+| T8 文档/基础设施 | 未开始 |

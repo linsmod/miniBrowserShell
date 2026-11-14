@@ -5,3 +5,4 @@
 | `task-ui-compositor.md` | task | UI 组件化 + 多后端绘制的总任务文档（分阶段计划、当前进度、恢复指引） |
 | `design-surface-manager.md` | design | 菜单 / 标签搜索 / 对话框的 surface 模型（激活栈、Esc 冒泡、restore token）。不是现状 |
 | `arch-mb-offscreen.md` | arch | miniblink 非控件（离屏）集成：`mbCreateWebView` 生命周期、三种取帧方式、输入坐标/键盘/IME、DPI 坑、实测数据 |
+| `todo-framebuffer-migration.md` | todo | framebuffer 后端的收尾清单（T1–T8）：验 B2 死锁、输入/IME 人工验证、has_frame、删 windowed 与原生 EDIT、vtable、B3/B5/B7/B8、文档基础设施 |

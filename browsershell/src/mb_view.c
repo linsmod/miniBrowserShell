@@ -43,6 +43,9 @@ MB_EXTERN_C void MB_CALL_TYPE mbExecuteContextMenu(mbWebView webView, int itemId
 #define MBV_CTX_MESSAGE   (WM_APP + 0x210)
 #define MBV_DL_MESSAGE    (WM_APP + 0x211)
 #define MBV_CB_MESSAGE    (WM_APP + 0x212)
+/* Posted by agave_webview_set_focus/kill_focus: the engine focus call runs on
+ * the host window's message turn instead of in the caller's stack. */
+#define MBV_FOCUS_MSG     (WM_APP + 0x213)
 #define MBV_CTX_TIMER     2     /* id 1 is the engine's own frame-pump timer */
 
 enum {
@@ -116,6 +119,7 @@ struct MbView {
     void*                fbBits;
     int                  fbW, fbH;
     int                  fbPainted;
+    int                  engineFocused;   /* mbSetFocus was applied, not killed */
 
     char                 url[4096];
     char                 title[1024];
@@ -2110,6 +2114,21 @@ static LRESULT CALLBACK mbvViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
 
     switch (msg) {
+    case MBV_FOCUS_MSG:
+        if (v && v->wv && !v->destroying) {
+            if (wp) {
+                mbSetFocus(v->wv);
+                v->engineFocused = 1;
+            } else if (v->engineFocused) {
+                /* Only tell the engine about a focus it actually received: a
+                 * kill on a view that never had it can block inside the engine
+                 * (issues/ui-edit-focus-deadlock.md). */
+                mbKillFocus(v->wv);
+                v->engineFocused = 0;
+            }
+        }
+        return 0;
+
     /* The page covers the whole content area (including the window's resize
      * border). Report the border strip as HTTRANSPARENT so the hit test falls
      * through to the parent window, whose WM_NCHITTEST turns it into
@@ -3606,6 +3625,19 @@ int agave_webview_paint_to(AgaveWebView* view, void* hdc, int width, int height)
     return 1;
 }
 
+/* Focus changes are posted to the host window instead of called in place: the
+ * engine's set/kill focus can block on its own threads while a navigation or a
+ * paint is in flight, which wedged the UI thread in the offscreen-address tests
+ * (issues/ui-edit-focus-deadlock.md). Posting keeps the caller unblocked and
+ * still lands before any later key message (the queue is FIFO). */
+static void viewPostFocus(MbView* v, int focused)
+{
+    if (!v || !v->wv || !v->hwnd || v->destroying)
+        return;
+
+    PostMessageW(v->hwnd, MBV_FOCUS_MSG, focused ? 1 : 0, 0);
+}
+
 void agave_webview_set_focus(AgaveWebView* view)
 {
     if (!view || !((MbView*)view)->wv)
@@ -3615,13 +3647,10 @@ void agave_webview_set_focus(AgaveWebView* view)
     if (!v || v->destroying)
         return;
 
-    /* mbSetFocus only tells the engine who owns keyboard handling; the Win32
-     * focus has to land on the control's HWND as well, otherwise the keys keep
-     * going to the shell window and the page looks focused but receives
-     * nothing. */
     if (v->hwnd && GetFocus() != v->hwnd)
         SetFocus(v->hwnd);
-    mbSetFocus(v->wv);
+
+    viewPostFocus(v, 1);
 }
 
 void agave_webview_kill_focus(AgaveWebView* view)
@@ -3633,11 +3662,10 @@ void agave_webview_kill_focus(AgaveWebView* view)
     if (!v || v->destroying)
         return;
 
-    /* Focus in this control is the child HWND's: leave it, and tell the engine
-     * so its caret/IME state stops believing it is focused. */
     if (v->hwnd && GetFocus() == v->hwnd)
         SetFocus(NULL);
-    mbKillFocus(v->wv);
+
+    viewPostFocus(v, 0);
 }
 
 int agave_webview_context_command(AgaveWebView* view, int item_id)
