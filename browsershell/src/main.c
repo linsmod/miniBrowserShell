@@ -31,6 +31,7 @@
 #include "ui_paint_gdiplus.h"
 #include "ui_paint_cmd.h"
 #include "ui_surface.h"
+#include "ui_anim.h"
 #include "ui_favicon.h"
 #include "ui_inspect.h"
 #include "ui_menu.h"
@@ -10579,6 +10580,39 @@ static int uiShotMain(void)
                     uiChromePopupClose(&chrome, UI_FOCUS_SURFACE_TABSEARCH) == 1 &&
                     uiChromePopupTop(&chrome) == UI_FOCUS_SURFACE_CHROME &&
                     uiChromePopupClose(&chrome, UI_FOCUS_SURFACE_TABSEARCH) == 0);
+
+            /* Animation primitives: time is a parameter, so the middle frames are
+             * assertable without a timer. */
+            {
+                UiAnimValue v;
+                UiAnimRect r;
+                float mid;
+
+                uiAnimInit(&v, 0.0f);
+                uiAnimTarget(&v, 100.0f, 1000);
+                uiAnimTick(&v, 1050);
+                mid = v.value;
+                uiCheck("anim-eases-out", mid > 50.0f && mid < 100.0f);
+                uiAnimTick(&v, 1075);
+                uiCheck("anim-monotonic", v.value > mid && v.value < 100.0f);
+                uiAnimTick(&v, 1200);
+                uiCheck("anim-settles", v.value == 100.0f && uiAnimActive(&v) == 0);
+
+                mid = -1.0f;
+                uiAnimInit(&v, 0.0f);
+                uiAnimTarget(&v, 100.0f, 2000);
+                uiAnimTick(&v, 2050);
+                mid = v.value;
+                uiAnimTarget(&v, 0.0f, 2050);
+                uiAnimTick(&v, 2050);
+                uiCheck("anim-retarget-no-jump", mid > 0.0f && v.value == mid);
+
+                uiAnimRectInit(&r, 0, 0, 100, 10);
+                uiAnimRectTarget(&r, 200, 0, 50, 10, 3000);
+                uiCheck("anim-rect-moves", uiAnimRectTick(&r, 3075) == 1);
+                uiCheck("anim-rect-settles",
+                        uiAnimRectTick(&r, 3200) == 0 && r.x == 200.0f && r.w == 50.0f);
+            }
 
             /* The native EDIT owning the keyboard switches the active surface:
              * the chrome ring stops painting, the find surface becomes current. */

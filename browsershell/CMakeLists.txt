@@ -28,6 +28,7 @@ set(SHELL_SOURCES
     src/ui_ring.c
     src/ui_focus.c
     src/ui_surface.c
+    src/ui_anim.c
     src/ui_paint.c
     src/ui_paint_gdiplus.c
     src/ui_widgets.c
