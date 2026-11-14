@@ -57,6 +57,12 @@ typedef struct {
     UiAnimRect anim[UI_MAX_TABS];
     unsigned char anim_ready[UI_MAX_TABS];
     int layout_w;                  /* strip width at the last layout: resize snaps */
+
+    /* Deferred close: the tab stays in the model until this animation ends, so
+     * it can be seen collapsing after the next tab took the selection. */
+    int        closing_index;
+    UiAnimValue closing;           /* 0..1 */
+    int        close_finished;     /* 1 on the tick that reached the end */
 } UiTabStrip;
 
 typedef struct {
@@ -102,6 +108,14 @@ void    uiTabStripLeave(UiTabStrip* strip, unsigned now_ms);
 int     uiTabStripTick(UiTabStrip* strip, unsigned now_ms);
 /* Jump every fade to its target (animation disabled / offscreen shots). */
 void    uiTabStripSettle(UiTabStrip* strip);
+
+/* Deferred close. The strip keeps the tab in the model and paints it collapsing
+ * to zero width; when uiTabStripCloseFinished() reports 1, the shell removes the
+ * tab (and only then does the row re-flow). */
+void    uiTabStripBeginClose(UiTabStrip* strip, int index, unsigned now_ms);
+int     uiTabStripCloseFinished(const UiTabStrip* strip);   /* 1 once, then clears */
+int     uiTabStripClosingTab(const UiTabStrip* strip);      /* model index, -1 */
+void    uiTabStripEndClose(UiTabStrip* strip);              /* after removal */
 
 /* Freeze the strip's widths for the close slide: call right before the tab at
  * `closed` is removed from the model (the model still has it). `fill` is the

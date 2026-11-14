@@ -557,6 +557,9 @@ UiPart uiTabStripHit(UiTabStrip* strip, int x, int y, int* model_index)
         chip.x += dx;
         chip.y += dy;
 
+        if (index == strip->closing_index)
+            continue;
+
         if (uiRectContains(chip, x, y)) {
             if (model_index)
                 *model_index = index;
@@ -769,6 +772,32 @@ static void paintTabSeparators(UiPainter* painter, const UiTheme* theme,
     }
 }
 
+/* Paints one tab, clipping the deferred-close one to its shrinking width so the
+ * old tab can be seen collapsing after the next one took the selection. */
+static void paintTabClipped(UiPainter* painter, const UiTheme* theme,
+                            const UiChromeModel* model, UiTabStrip* strip,
+                            int index, int active)
+{
+    int closing = (index == strip->closing_index);
+    UiRect rect = strip->tab[index];
+
+    if (closing) {
+        int w = (int)((float)rect.w * (1.0f - strip->closing.value));
+
+        if (w < 0)
+            w = 0;
+
+        uiPainterClipRect(painter, uiRectMake(rect.x, rect.y, w, rect.h));
+    }
+
+    paintTab(painter, theme, model, strip, index, active,
+             strip->fade_tab[index].value, strip->fade_close[index].value,
+             strip->pressed_tab == index, strip->pressed_close == index);
+
+    if (closing)
+        uiPainterClipReset(painter);
+}
+
 void uiTabStripPaint(UiTabStrip* strip, const UiTheme* theme,
                      const UiChromeModel* model, UiPainter* painter)
 {
@@ -802,15 +831,11 @@ void uiTabStripPaint(UiTabStrip* strip, const UiTheme* theme,
         if (index == active)
             continue;
 
-        paintTab(painter, theme, model, strip, index, 0,
-                 strip->fade_tab[index].value, strip->fade_close[index].value,
-                 strip->pressed_tab == index, strip->pressed_close == index);
+        paintTabClipped(painter, theme, model, strip, index, 0);
     }
 
     if (tabVisible(model, active) && strip->tab[active].w > 0) {
-        paintTab(painter, theme, model, strip, active, 1,
-                 strip->fade_tab[active].value, strip->fade_close[active].value,
-                 strip->pressed_tab == active, strip->pressed_close == active);
+        paintTabClipped(painter, theme, model, strip, active, 1);
     }
 
     /* The two strip buttons: circular hover, glyphs on top. */
@@ -1028,7 +1053,48 @@ int uiTabStripTick(UiTabStrip* strip, unsigned now_ms)
     fadeTick(&strip->fade_new, now_ms, &active);
     fadeTick(&strip->fade_search, now_ms, &active);
 
+    /* Deferred close: report the end once; the shell removes the tab on that
+     * same tick, so the frame timer may stop afterwards. */
+    if (strip->closing_index >= 0) {
+        if (uiAnimTick(&strip->closing, now_ms))
+            active = 1;
+        else
+            strip->close_finished = 1;
+    }
+
     return active;
+}
+
+void uiTabStripBeginClose(UiTabStrip* strip, int index, unsigned now_ms)
+{
+    if (!strip || index < 0 || index >= UI_MAX_TABS || strip->tab[index].w <= 0)
+        return;
+
+    strip->closing_index = index;
+    strip->close_finished = 0;
+
+    uiAnimInit(&strip->closing, 0.0f);
+    strip->closing.duration_ms = TAB_FADE_MS;
+    uiAnimTarget(&strip->closing, 1.0f, now_ms);
+}
+
+int uiTabStripCloseFinished(const UiTabStrip* strip)
+{
+    return strip ? strip->close_finished : 0;
+}
+
+int uiTabStripClosingTab(const UiTabStrip* strip)
+{
+    return strip ? strip->closing_index : -1;
+}
+
+void uiTabStripEndClose(UiTabStrip* strip)
+{
+    if (!strip)
+        return;
+
+    strip->closing_index = -1;
+    strip->close_finished = 0;
 }
 
 void uiTabStripSettle(UiTabStrip* strip)

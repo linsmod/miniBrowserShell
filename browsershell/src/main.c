@@ -1733,6 +1733,10 @@ static void refreshTabHoverFromCursor(void)
     }
 }
 
+/* The tab whose close animation is running; -1 when none. The removal (and the
+ * webview teardown) happens on the tick that finishes the animation. */
+static int g_closePending = -1;
+
 static void closeTab(int index)
 {
     int i;
@@ -1740,7 +1744,6 @@ static void closeTab(int index)
     int slide;
     int fill;
     char url[MAX_PATH_CHARS];
-
     if (index < 0 || index >= MAX_TABS || !g_tabs[index].used)
         return;
 
@@ -1754,6 +1757,23 @@ static void closeTab(int index)
      * with its chip, so the same click can close it too. Captured before the
      * teardown: the strip still has the pre-close geometry. */
     fill = nextUsedTab(index);
+
+    /* Deferred close of the active tab: hand the selection to the neighbour
+     * right away, let the strip paint this tab collapsing, and remove it when
+     * that animation ends (WM_TIMER below). The page keeps rendering during it,
+     * and there is no ghost to bookkeep: the tab is still in the model. */
+    if (wasActive && fill >= 0 && g_closePending < 0 &&
+        index < UI_MAX_TABS && CHROME->tabstrip.tab[index].w > 0) {
+        uiChromeStamp(CHROME, (unsigned)GetTickCount64());
+        uiChromeBeginCloseTab(CHROME, index);
+        setActiveTab(fill);
+        g_closePending = index;
+        armChromeAnimation(g_hwnd);
+        InvalidateRect(g_hwnd, &CHROME->tabstrip.rect, FALSE);
+        agbLog(AGB_LOG_SHELL, "tab close: next tab %d selected, %d collapsing",
+               fill, index);
+        return;
+    }
 
     if (uiChromeCloseSliding(CHROME) ||
         (pointerOnCloseChip(index) && fill >= 0 &&
@@ -6588,6 +6608,16 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
              * advanced, nothing repainted, and hover-in looked dead. */
             invalidateChromeDirty(hwnd);
 
+            if (uiChromeCloseFinished(CHROME)) {
+                int pending = g_closePending;
+
+                g_closePending = -1;
+                uiChromeEndCloseTab(CHROME);
+
+                if (pending >= 0)
+                    closeTab(pending);
+            }
+
             return 0;
         }
 
@@ -10686,6 +10716,35 @@ static int uiShotMain(void)
                 uiCheck("anim-rect-moves", uiAnimRectTick(&r, 3075) == 1);
                 uiCheck("anim-rect-settles",
                         uiAnimRectTick(&r, 3200) == 0 && r.x == 200.0f && r.w == 50.0f);
+            }
+
+            /* Deferred close: the tab stays in the model while it collapses, the
+             * tick reports the end once, and only then does the shell remove it. */
+            {
+                int before_total = chrome.tabstrip.total;
+
+                chrome.animate = 1;
+                uiChromeStamp(&chrome, 9000);
+                uiChromeBeginCloseTab(&chrome, 1);
+
+                uiCheck("close-defers-model",
+                        chrome.tabstrip.total == before_total &&
+                        chrome.tabstrip.closing_index == 1 &&
+                        uiChromeCloseFinished(&chrome) == 0);
+
+                uiChromeTick(&chrome, 9060);
+                uiCheck("close-collapsing",
+                        chrome.tabstrip.closing.value > 0.0f &&
+                        chrome.tabstrip.closing.value < 1.0f &&
+                        uiChromeCloseFinished(&chrome) == 0);
+
+                uiChromeTick(&chrome, 9250);
+                uiCheck("close-finishes", uiChromeCloseFinished(&chrome) == 1);
+
+                uiChromeEndCloseTab(&chrome);
+                uiCheck("close-cleared", chrome.tabstrip.closing_index == -1);
+                chrome.animate = 0;
+                uiChromeSettle(&chrome);
             }
 
             /* The native EDIT owning the keyboard switches the active surface:

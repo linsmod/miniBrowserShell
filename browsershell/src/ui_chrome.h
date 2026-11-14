@@ -114,6 +114,12 @@ int uiChromePopupClose(UiChrome* chrome, int surface);
 int uiChromePopupIsOpen(const UiChrome* chrome, int surface);
 int uiChromePopupTop(const UiChrome* chrome);
 
+/* Deferred close of one tab: the strip paints it collapsing and reports the end
+ * on a tick, the shell then removes it. */
+void uiChromeBeginCloseTab(UiChrome* chrome, int index);
+int  uiChromeCloseFinished(const UiChrome* chrome);
+void uiChromeEndCloseTab(UiChrome* chrome);
+
 /* Hover fades are time based: tick while animating, settle when not. The shell
  * runs one 16 ms timer, feeds it the clock, and stops when the tick returns 0. */
 int  uiChromeTick(UiChrome* chrome, unsigned now_ms);

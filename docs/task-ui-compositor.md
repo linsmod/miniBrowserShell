@@ -466,6 +466,27 @@ $env:AGB_ANIM_SLOW=10; .\build-msvc\Release\minishell.exe
 不设或设 1 时行为与之前完全一致；不要带着这个变量跑 `--ui-shot` 的动画断言
 （它们按 150ms 的绝对时间写死，会被拉长后失效）。
 
+## 已完成：B6 第六步 — 关闭活动标签：先切换，再收起（2026-11-14）
+
+用户要求：关闭活动标签时**先**把选中态交给下一个，**再**让被关的那个消失；不要幽灵。
+
+做法（延迟执行逻辑，不做幽灵）：
+
+- `uiTabStripBeginClose(strip, index, now)`：标签**仍留在 model 里**，strip 记住
+  `closing_index` 并启动 0→1 的进度。
+- 绘制时只把这一个 tab 裁剪到 `w * (1 - t)`，所以看到它横向收窄；其余不动。
+- `main.c` 的 `closeTab` 对**活动**标签先 `setActiveTab(下一个)`、再开始收窄、记下
+  `g_closePending`，然后返回；真正的移除（销毁 webview、冻结宽度、重排）发生在
+  `WM_TIMER` 看到 `uiChromeCloseFinished()` 的那一帧。
+- 后台标签关闭不切换活动标签，走原路径（Chrome 行为）。
+- 收窄期间 `uiTabStripHit` 跳过这个标签，避免重复触发。
+
+断言：`close-defers-model`（收窄期间 model 里还有它）、`close-collapsing`（中间值）、
+`close-finishes`（tick 只报一次结束）、`close-cleared`。
+
+验证：`--ui-shot` 147/147、`--ui-close-slide` 171/171，PNG 与基线逐字节相同，
+`tab-close-slide-check.ps1` PASS（真实窗口里三次连点关闭仍然工作）。
+
 ## 恢复指引
 
 - surface 模型（菜单/标签搜索/对话框）的设计和待确认的行为变化见

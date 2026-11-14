@@ -96,6 +96,7 @@ void uiChromeInit(UiChrome* chrome, UiThemeKind kind, unsigned dpi,
     chrome->tabstrip.hover_close = -1;
     chrome->tabstrip.pressed_tab = -1;
     chrome->tabstrip.pressed_close = -1;
+    chrome->tabstrip.closing_index = -1;
 
     if (callbacks)
         chrome->cb = *callbacks;
@@ -188,6 +189,25 @@ int uiChromePopupIsOpen(const UiChrome* chrome, int surface)
 int uiChromePopupTop(const UiChrome* chrome)
 {
     return chrome ? uiSurfaceTop(&chrome->surfaces) : UI_FOCUS_SURFACE_CHROME;
+}
+
+void uiChromeBeginCloseTab(UiChrome* chrome, int index)
+{
+    if (!chrome)
+        return;
+
+    uiTabStripBeginClose(&chrome->tabstrip, index, chrome->anim_now);
+}
+
+int uiChromeCloseFinished(const UiChrome* chrome)
+{
+    return chrome ? uiTabStripCloseFinished(&chrome->tabstrip) : 0;
+}
+
+void uiChromeEndCloseTab(UiChrome* chrome)
+{
+    if (chrome)
+        uiTabStripEndClose(&chrome->tabstrip);
 }
 
 void uiChromeBeginCloseSlide(UiChrome* chrome, int closed, int fill)
