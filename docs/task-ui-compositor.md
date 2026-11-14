@@ -27,7 +27,7 @@
 | 阶段 | 内容 | 状态 |
 |---|---|---|
 | B0.1 | 绘制接口去 GDI+：`UiPainter` 不透明、`UiFont` 不透明、三处 overlay 绘制入口收 `UiPainter*`、clip API | 完成（2026-11-14） |
-| B0.2 | 显示列表：`UiPainter` 变成命令缓冲，GDI+ 执行器独立成 `ui_paint_gdiplus.c` | 未开始 |
+| B0.2 | 显示列表：`UiPainter` 变成命令缓冲，GDI+ 执行器独立成 `ui_paint_gdiplus.c` | 完成（2026-11-14） |
 | B0.3 | record 后端：命令序列可断言，几何测试迁过去 | 未开始 |
 | B1 | 组件拆分（tabstrip / toolbar / findbar / statusbar / windowctrl） | 未开始 |
 | B2 | `UiTextEdit`：offscreen 可编辑模式，替换原生 EDIT | 未开始 |
@@ -81,6 +81,31 @@
   `tools/settings-check.ps1` PASS；`tools/inspect-check.ps1` PASS；`tools/newtab-check.ps1` PASS。
 - 未跑：`zoom-check`、`navguard-check`、`startup-check` 等与绘制接口无关的用例。
 
+## 已完成：B0.2（2026-11-14）
+
+改动文件：`src/ui_paint_cmd.h`（新）、`src/ui_paint.c`（新）、
+`src/ui_paint_gdiplus.c`（新）、`ui_theme.c`、`main.c`、`CMakeLists.txt`。
+
+结构：
+
+- 一个 painter 现在就是一张命令表（`ui_paint_cmd.h` 里的 `UiPaintCmd` + 文本 arena）。
+  `uiFillRect` / `uiText` / `uiIcon` / `uiPaintImage` / `uiPainterClipRect` 全部只是 append。
+- `ui_paint.c` 是纯录制层：不调 GDI+、不碰设备上下文。
+- `ui_paint_gdiplus.c` 是执行器：遍历命令表，用 GDI+ 画；图标和 shadow 的高层命令也在这里展开。
+- `uiPaintBeginHdc` / `uiPaintBeginGraphics` 仍然保持“一次 begin/end”的旧用法：内部先录、
+  到 `uiPaintEnd` 再执行，所以 8 个调用点一行都不用改。
+- `ui_theme.c` 只剩 token、字体、度量；painter 和图标代码整段搬走。
+
+验证（2026-11-14，Release）：
+
+- 构建通过，输出 `build-msvc\Release\minishell.exe`；新增 7 条 `GpSolidFill*→GpBrush*` 警告，
+  与搬迁前 ui_theme.c 里同样的调用一一对应（非新增类型问题）。
+- `minishell.exe --ui-shot --ui-menu`：`checks=138 fails=0`，其中新增 4 条命令表断言
+  （`cmdlist-count` / `cmdlist-rect` / `cmdlist-clip` / `cmdlist-text-owned`）。
+- `tools/favicon-check.ps1` PASS（走 `uiPaintImage` 命令 → GDI+ 执行）；`tab-close-slide` PASS；
+  `tabsearch-check` PASS（layered graphics 路径）；`inspect-check` PASS。
+- 像素结果与 B0.1 一致：原有 134 条 UI 检查全部仍然通过。
+
 ## 恢复指引
 
 - 构建：`browsershell/build.bat` 或
@@ -98,4 +123,9 @@
 
 - `ui_theme.h` 仍暴露 `HBRUSH` / `HFONT` / `COLORREF`：那是原生 EDIT 的颜色和字体，等 `UiTextEdit` 落地后消失。
 - `uiTextW` 仍用 `wchar_t`：`ui_widgets.c` 的“首字母”应改成码点输入，属后面的 P0 项。
-- 显示列表还没做，所以 `UiPainter` 仍然是立即模式；后端能力位（transform / opacity）在 B0.2 一起加。
+- `uiIcon` / `uiShadow` 仍是**高层命令**（执行器里有图标几何）。第二后端要么复刻这 18 个图标，
+  要么把它们改写成 path/arc 命令——等真接第二个后端时再决定。
+- 文本度量（`uiMeasureText`）还在 `ui_theme.c` 里直接调 GDI+；字体 atlas 要等 B2/B8 一起搬。
+- 显示列表目前每帧重建；脏矩形 diff（用前后两帧命令表算并集）还没接上。
+- `transform` / `opacity` 命令**还没加**（B0.2 只落了 `clip`）。加的时候要在执行器里做
+  push/pop 栈，命令表里多两个 op 即可，组件签名不变。

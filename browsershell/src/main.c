@@ -29,6 +29,7 @@
 #include "shell_ops.h"
 #include "ui_chrome.h"
 #include "ui_paint_gdiplus.h"
+#include "ui_paint_cmd.h"
 #include "ui_favicon.h"
 #include "ui_inspect.h"
 #include "ui_menu.h"
@@ -9601,6 +9602,39 @@ static int uiShotMain(void)
                 chrome.content.w == width - border * 2 &&
                 chrome.content.y == content_top &&
                 chrome.content.h == height - content_top - border);
+    }
+
+    /* The painter is a command list now (docs/task-ui-compositor.md, B0.2).
+     * Lock the recording itself: order, geometry, and that text is copied into
+     * the painter's arena instead of pointing at the caller's buffer. */
+    {
+        UiPainter* list = uiPaintBegin(&chrome.theme, 100, 100);
+
+        uiFillRect(list, uiRectMake(1, 2, 3, 4), 0xFF112233u);
+        uiPainterClipRect(list, uiRectMake(5, 6, 7, 8));
+        uiText(list, "hi", uiRectMake(0, 0, 40, 12), chrome.theme.font_ui,
+               0xFFFFFFFFu, UI_ALIGN_LEFT);
+
+        uiCheck("cmdlist-count", uiPaintCommandCount(list) == 3);
+        uiCheck("cmdlist-rect",
+                uiPaintCommandAt(list, 0) &&
+                uiPaintCommandAt(list, 0)->op == UI_OP_RECT &&
+                uiPaintCommandAt(list, 0)->rect.x == 1 &&
+                uiPaintCommandAt(list, 0)->rect.w == 3 &&
+                uiPaintCommandAt(list, 0)->argb == 0xFF112233u);
+        uiCheck("cmdlist-clip",
+                uiPaintCommandAt(list, 1) &&
+                uiPaintCommandAt(list, 1)->op == UI_OP_CLIP_RECT &&
+                uiPaintCommandAt(list, 1)->rect.h == 8);
+        uiCheck("cmdlist-text-owned",
+                uiPaintCommandAt(list, 2) &&
+                uiPaintCommandAt(list, 2)->op == UI_OP_TEXT &&
+                uiPaintCommandAt(list, 2)->text &&
+                uiPaintCommandAt(list, 2)->text[0] == L'h' &&
+                uiPaintCommandAt(list, 2)->text[1] == L'i' &&
+                uiPaintCommandAt(list, 2)->text[2] == 0);
+
+        uiPaintFree(list);
     }
 
     memset(&info, 0, sizeof(info));
