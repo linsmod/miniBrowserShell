@@ -55,3 +55,15 @@ void uiWindowCtrlPaint(UiWindowCtrl* ctrl, const UiTheme* theme,
     uiButtonPaint(&ctrl->max, theme, painter);
     uiButtonPaint(&ctrl->close, theme, painter);
 }
+
+UiPart uiWindowCtrlHit(const UiWindowCtrl* ctrl, int x, int y)
+{
+    if (!ctrl)
+        return UI_PART_NONE;
+
+    if (uiButtonHit(&ctrl->min, x, y)) return UI_PART_WINDOW_MIN;
+    if (uiButtonHit(&ctrl->max, x, y)) return UI_PART_WINDOW_MAX;
+    if (uiButtonHit(&ctrl->close, x, y)) return UI_PART_WINDOW_CLOSE;
+
+    return UI_PART_NONE;
+}

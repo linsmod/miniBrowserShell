@@ -199,3 +199,20 @@ void uiToolbarPaint(const UiToolbarPaint* ctx, UiPainter* painter)
                    theme->accent);
     }
 }
+
+UiPart uiToolbarHit(const UiToolbar* bar, int x, int y)
+{
+    if (!bar)
+        return UI_PART_NONE;
+
+    if (uiButtonHit(&bar->back, x, y)) return UI_PART_BACK;
+    if (uiButtonHit(&bar->forward, x, y)) return UI_PART_FORWARD;
+    if (uiButtonHit(&bar->reload, x, y)) return UI_PART_RELOAD;
+    if (uiButtonHit(&bar->go, x, y)) return UI_PART_GO;
+    if (uiButtonHit(&bar->menu, x, y)) return UI_PART_MENU;
+
+    if (uiRectContains(bar->address, x, y))
+        return UI_PART_ADDRESS;
+
+    return UI_PART_NONE;
+}

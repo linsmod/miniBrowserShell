@@ -29,7 +29,7 @@
 | B0.1 | 绘制接口去 GDI+：`UiPainter` 不透明、`UiFont` 不透明、三处 overlay 绘制入口收 `UiPainter*`、clip API | 完成（2026-11-14） |
 | B0.2 | 显示列表：`UiPainter` 变成命令缓冲，GDI+ 执行器独立成 `ui_paint_gdiplus.c` | 完成（2026-11-14） |
 | B0.3 | record 后端：命令序列可断言，几何测试迁过去 | 完成（2026-11-14，文本 dump + `--ui-cmdlist`） |
-| B1 | 组件拆分（tabstrip / toolbar / findbar / statusbar / windowctrl） | 进行中（五个组件的布局+绘制都已归位；剩 window ctrl 的输入/dirty、hit、焦点环，2026-11-14） |
+| B1 | 组件拆分（tabstrip / toolbar / findbar / statusbar / windowctrl） | 进行中（五个组件的布局+绘制+命中都已归位；剩 window ctrl 的输入/dirty、焦点环，2026-11-14） |
 | B2 | `UiTextEdit`：offscreen 可编辑模式，替换原生 EDIT | 未开始 |
 | B3 | 输入路由收归 UI 层（surface hit-test），Win32 后端压平事件 | 未开始 |
 | B4 | surface + FocusManager + ring（纯逻辑，headless 可测） | 进行中（S1–S3 完成，S4a 菜单登记；S4b 去模态待专项，2026-11-14） |
@@ -651,6 +651,20 @@ slot 索引可能指向已经不存在的标签。现在由 `syncChrome()`（本
 验证：`--ui-shot` `checks=166 fails=0`，chrome 帧 PNG 与拆分前 **SHA-256 相同**
 （`95B8E12B…E70657C`），`--ui-cmdlist` 逐字节相同；
 `tab-close-slide-check.ps1`、`window-frame-check.ps1` 均 PASS。
+
+## 已完成：B1 切片 7 — 命中归位（2026-11-14）
+
+`uiChromeHitTest()` 不再内联一堆 `buttonAt` 判断，改成按顺序组合各组件自己的命中：
+
+- `uiWindowCtrlHit` / `uiToolbarHit`（五个按钮 + address pill）/ `uiFindBarHit`（`visible` 进门闸，
+  隐藏时旧几何不参与命中）/ `uiStatusBarHit`（零矩形自然不可命中）。
+- `uiTabStripHit` 本来就是组件的（带 model index 出参），保持不变。
+- 判定顺序与拆分前一致：窗口键 → 标签条 → 工具栏 → find bar → 状态气泡；`buttonAt` 那种
+  "visible + rect contains" 现在只用共享的 `uiButtonHit`。
+
+验证：`--ui-shot` `checks=166 fails=0`（`hit-back` / `hit-menu` / `hit-address` / `hit-tab*` /
+`hit-find-prev` / `hit-win-*` 都是走新的组合路径），chrome 帧 PNG 与基线 **SHA-256 相同**，
+`--ui-cmdlist` 逐字节相同；`tab-close-slide-check.ps1` PASS。
 
 ## 恢复指引
 - surface 模型（菜单/标签搜索/对话框）的设计和待确认的行为变化见

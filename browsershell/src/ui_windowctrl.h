@@ -36,4 +36,7 @@ void uiWindowCtrlLayout(UiWindowCtrl* ctrl, const UiTheme* theme, int width,
 void uiWindowCtrlPaint(UiWindowCtrl* ctrl, const UiTheme* theme,
                        UiPainter* painter);
 
+/* UI_PART_WINDOW_MIN/MAX/CLOSE over the buttons, UI_PART_NONE elsewhere. */
+UiPart uiWindowCtrlHit(const UiWindowCtrl* ctrl, int x, int y);
+
 #endif /* AGAVE_UI_WINDOWCTRL_H */

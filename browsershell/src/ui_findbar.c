@@ -214,3 +214,18 @@ void uiFindBarPaint(const UiFindBarPaint* ctx, UiPainter* painter)
     uiButtonPaint(&next, theme, painter);
     uiButtonPaint(&close, theme, painter);
 }
+
+UiPart uiFindBarHit(const UiFindBar* bar, int visible, int x, int y)
+{
+    if (!bar || !visible)
+        return UI_PART_NONE;
+
+    if (uiButtonHit(&bar->prev, x, y)) return UI_PART_FIND_PREV;
+    if (uiButtonHit(&bar->next, x, y)) return UI_PART_FIND_NEXT;
+    if (uiButtonHit(&bar->close, x, y)) return UI_PART_FIND_CLOSE;
+
+    if (uiRectContains(bar->field, x, y))
+        return UI_PART_FIND_FIELD;
+
+    return UI_PART_NONE;
+}

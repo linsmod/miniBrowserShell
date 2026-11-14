@@ -91,3 +91,11 @@ void uiStatusBarPaint(const UiStatusBarPaint* ctx, UiPainter* painter)
     uiText(painter, ctx->status, text, theme->font_small,
            theme->text, UI_ALIGN_LEFT);
 }
+
+UiPart uiStatusBarHit(const UiStatusBar* bar, int x, int y)
+{
+    if (bar && uiRectContains(bar->rect, x, y))
+        return UI_PART_STATUS;
+
+    return UI_PART_NONE;
+}

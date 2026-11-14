@@ -51,4 +51,8 @@ void uiToolbarPaint(const UiToolbarPaint* ctx, UiPainter* painter);
  * every button/pill rect including the address EDIT box (bar->edit). */
 void uiToolbarLayout(UiToolbar* bar, const UiTheme* theme, int width, int top);
 
+/* Which part of the row is at (x,y): the five buttons, then the address pill.
+ * UI_PART_NONE outside the row. */
+UiPart uiToolbarHit(const UiToolbar* bar, int x, int y);
+
 #endif /* AGAVE_UI_TOOLBAR_H */

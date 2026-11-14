@@ -49,4 +49,8 @@ void uiFindBarPaint(const UiFindBarPaint* ctx, UiPainter* painter);
 void uiFindBarLayout(UiFindBar* bar, const UiTheme* theme, UiRect content,
                      int inset, int visible);
 
+/* Which part of the bar is at (x,y). `visible` gates the whole bar: a hidden
+ * bar keeps stale geometry that must not take a hit. */
+UiPart uiFindBarHit(const UiFindBar* bar, int visible, int x, int y);
+
 #endif /* AGAVE_UI_FINDBAR_H */

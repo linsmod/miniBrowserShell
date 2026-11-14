@@ -32,4 +32,8 @@ void uiStatusBarPaint(const UiStatusBarPaint* ctx, UiPainter* painter);
 void uiStatusBarLayout(UiStatusBar* bar, const UiTheme* theme,
                        const UiChromeModel* model, UiRect content, int height);
 
+/* UI_PART_STATUS inside the bubble, UI_PART_NONE outside it (a zero rect is
+ * never hit). */
+UiPart uiStatusBarHit(const UiStatusBar* bar, int x, int y);
+
 #endif /* AGAVE_UI_STATUSBAR_H */

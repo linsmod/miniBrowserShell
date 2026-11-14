@@ -424,11 +424,6 @@ void uiChromePaint(UiChrome* chrome, UiPainter* painter)
 /* hit testing / input                                                       */
 /* ------------------------------------------------------------------------- */
 
-static int buttonAt(UiButton* button, int x, int y)
-{
-    return button && button->visible && uiRectContains(button->rect, x, y);
-}
-
 /* ------------------------------------------------------------------------- */
 /* dirty rectangles                                                          */
 /* ------------------------------------------------------------------------- */
@@ -777,35 +772,23 @@ UiPart uiChromeHitTest(UiChrome* chrome, int x, int y)
     if (!chrome)
         return UI_PART_NONE;
 
-    if (buttonAt(&chrome->windowctrl.min, x, y)) return UI_PART_WINDOW_MIN;
-    if (buttonAt(&chrome->windowctrl.max, x, y)) return UI_PART_WINDOW_MAX;
-    if (buttonAt(&chrome->windowctrl.close, x, y)) return UI_PART_WINDOW_CLOSE;
-
-    part = uiTabStripHit(&chrome->tabstrip, x, y, &index);
-
+    part = uiWindowCtrlHit(&chrome->windowctrl, x, y);
     if (part != UI_PART_NONE)
         return part;
 
-    if (buttonAt(&chrome->toolbar.back, x, y)) return UI_PART_BACK;
-    if (buttonAt(&chrome->toolbar.forward, x, y)) return UI_PART_FORWARD;
-    if (buttonAt(&chrome->toolbar.reload, x, y)) return UI_PART_RELOAD;
-    if (buttonAt(&chrome->toolbar.go, x, y)) return UI_PART_GO;
-    if (buttonAt(&chrome->toolbar.menu, x, y)) return UI_PART_MENU;
+    part = uiTabStripHit(&chrome->tabstrip, x, y, &index);
+    if (part != UI_PART_NONE)
+        return part;
 
-    if (chrome->model.find_visible) {
-        if (buttonAt(&chrome->findbar.prev, x, y)) return UI_PART_FIND_PREV;
-        if (buttonAt(&chrome->findbar.next, x, y)) return UI_PART_FIND_NEXT;
-        if (buttonAt(&chrome->findbar.close, x, y)) return UI_PART_FIND_CLOSE;
-        if (uiRectContains(chrome->findbar.field, x, y)) return UI_PART_FIND_FIELD;
-    }
+    part = uiToolbarHit(&chrome->toolbar, x, y);
+    if (part != UI_PART_NONE)
+        return part;
 
-    if (uiRectContains(chrome->toolbar.address, x, y))
-        return UI_PART_ADDRESS;
+    part = uiFindBarHit(&chrome->findbar, chrome->model.find_visible, x, y);
+    if (part != UI_PART_NONE)
+        return part;
 
-    if (uiRectContains(chrome->statusbar.rect, x, y))
-        return UI_PART_STATUS;
-
-    return UI_PART_NONE;
+    return uiStatusBarHit(&chrome->statusbar, x, y);
 }
 
 int uiChromeTabAt(UiChrome* chrome, int x, int y)
