@@ -72,6 +72,10 @@ typedef struct UiChrome {
     UiFindBar findbar;
     UiStatusBar statusbar;
 
+    /* Set while the offscreen address field owns the text (AGB_SHELL_UI_EDIT=1):
+     * the toolbar paints the pill from it instead of model->address. */
+    const UiTextEdit* address_field;
+
     /* Title-bar controls, drawn at the top-right of the tab strip. The tab
      * layout reserves their width so a shrinking tab never runs under them. */
     UiWindowCtrl windowctrl;

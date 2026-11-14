@@ -311,6 +311,7 @@ static void paintToolbar(UiChrome* chrome, UiPainter* painter)
     ctx.content = chrome->content;
     ctx.address_state = uiChromeFieldState(chrome, 1);
     ctx.native_address = !(chrome->offscreen || !chrome->address_hwnd);
+    ctx.address_edit = chrome->address_field;
 
     uiToolbarPaint(&ctx, painter);
 }

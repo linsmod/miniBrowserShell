@@ -30,7 +30,7 @@
 | B0.2 | 显示列表：`UiPainter` 变成命令缓冲，GDI+ 执行器独立成 `ui_paint_gdiplus.c` | 完成（2026-11-14） |
 | B0.3 | record 后端：命令序列可断言，几何测试迁过去 | 完成（2026-11-14，文本 dump + `--ui-cmdlist`） |
 | B1 | 组件拆分（tabstrip / toolbar / findbar / statusbar / windowctrl） | 完成（2026-11-14：五个组件的布局/绘制/命中/输入/dirty 全归位，焦点环收进 `ui_ring`） |
-| B2 | `UiTextEdit`：offscreen 可编辑模式，替换原生 EDIT | 进行中（模型/绘制/词删除/IME 合成串/按键映射完成，2026-11-14；尚未接到地址栏） |
+| B2 | `UiTextEdit`：offscreen 可编辑模式，替换原生 EDIT | 进行中（模型/绘制/词删除/IME/按键映射完成；接线被 `issues/ui-edit-focus-deadlock.md` 阻塞，2026-11-14） |
 | B3 | 输入路由收归 UI 层（surface hit-test），Win32 后端压平事件 | 未开始 |
 | B4 | surface + FocusManager + ring（纯逻辑，headless 可测） | 进行中（S1–S3 完成，S4a 菜单登记；S4b 去模态待专项，2026-11-14） |
 | B5 | 加速器表 + 键事件管线 | 未开始 |
@@ -771,6 +771,21 @@ B1 到此收口：接下来是 B2 `UiTextEdit`（offscreen 可编辑模式，替
 `--ui-shot` 全量 `checks=192 fails=0`，chrome 帧 PNG 不变。
 
 下一步 B2.4：把这个模型接到地址栏（开关 `AGB_SHELL_UI_EDIT=1`，原生 EDIT 先保留）。
+
+## 阻塞：B2.4 地址栏接线（2026-11-14）
+
+把 `UiTextEdit` 接到地址栏（`AGB_SHELL_UI_EDIT=1`：隐藏原生 EDIT、shell 窗口持有焦点、
+WM_CHAR/WM_KEYDOWN 转发给 `uiTextEditKey`）已经实现并跑到"按键注入 → submit → 导航"，
+但隐藏壳里会在 focus/重绘之后**卡死**（进程存活、无崩溃报告）。日志停在
+`ui-edit: shell focused` 或 `address ui-edit submit` 之后，300ms 和 3s 两种注入延时都一样。
+
+按"挖不动就登记"的规则，接线已回退，问题登记在 `issues/ui-edit-focus-deadlock.md`
+（含复现命令、已排掉的方向、怀疑点）。保留的干净接口：
+
+- `UiToolbarPaint.address_edit`：非空时 pill 用 `uiTextEditPaint` 画（选区 + 光标）；
+- `UiChrome.address_field`：由宿主设置；为空时行为与以前完全一致。
+
+模型/绘制/按键映射（B2.1–B2.3）不受影响，`--ui-shot` 仍全绿。
 
 ## 恢复指引
 - surface 模型（菜单/标签搜索/对话框）的设计和待确认的行为变化见

@@ -12,6 +12,7 @@
 #define AGAVE_UI_TOOLBAR_H
 
 #include "ui_widgets.h"
+#include "ui_textedit.h"
 
 /* Toolbar geometry: the row itself, the three nav buttons, the address pill
  * (+ its icon) and the separator before the menu button. Filled by
@@ -43,6 +44,10 @@ typedef struct {
 
     /* 1 = a native EDIT owns the address text, so only the pill is painted. */
     int native_address;
+
+    /* Non-NULL while the offscreen address field owns the text: the pill is
+     * painted from it (text + selection + caret) instead of model->address. */
+    const UiTextEdit* address_edit;
 } UiToolbarPaint;
 
 void uiToolbarPaint(const UiToolbarPaint* ctx, UiPainter* painter);

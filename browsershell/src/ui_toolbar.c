@@ -62,15 +62,25 @@ static void paintAddress(const UiToolbarPaint* ctx, UiPainter* painter)
 
     if (!ctx->native_address) {
         int pad = uiThemeScale(theme, 8);
-        const char* text = ctx->model->address[0] ? ctx->model->address
-                                                  : "Search or enter address";
         UiRect text_rect = uiRectMake(icon.x + icon.w + pad, pill.y,
                                       bar->go.rect.x - (icon.x + icon.w + pad) -
                                           uiThemeScale(theme, 6),
                                       pill.h);
 
-        uiText(painter, text, text_rect, theme->font_address,
-               ctx->model->address[0] ? theme->text : theme->text_faint, UI_ALIGN_LEFT);
+        if (ctx->address_edit) {
+            /* Offscreen field: selection, text and caret are part of the pill. */
+            uiTextEditPaint((UiTextEdit*)ctx->address_edit, painter, theme,
+                            theme->font_address, text_rect,
+                            "Search or enter address", theme->text,
+                            theme->text_faint);
+        } else {
+            const char* text = ctx->model->address[0] ? ctx->model->address
+                                                      : "Search or enter address";
+
+            uiText(painter, text, text_rect, theme->font_address,
+                   ctx->model->address[0] ? theme->text : theme->text_faint,
+                   UI_ALIGN_LEFT);
+        }
     }
 
     uiButtonPaint(&bar->go, theme, painter);
