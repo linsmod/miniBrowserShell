@@ -53,6 +53,7 @@ try {
 
     $closed = @($all | Where-Object { $_ -match 'tab close index=' })
     $deferred = @($lines | Where-Object { $_ -match 'tab close: next tab .* collapsing' })
+    $landed = @($lines | Where-Object { $_ -match 'close landed: active=(\d+) chip=\d+,\d+ cursor=\d+,\d+ hover_close=(\d+) hit=(\d+)' })
     $ended = @($lines | Where-Object { $_ -match 'close slide: pointer left' })
 
     if ($shell.HasExited) {
@@ -69,7 +70,23 @@ try {
         exit 1
     }
 
-    "three closes: next tab selected first, old one collapsing; pointer left the strip"
+    # The point of the whole thing: after the animation the active tab's X is
+    # under the pointer, so the same spot closes the next tab too.
+    if ($landed.Count -lt 3) {
+        "FAIL: only $($landed.Count) closes reported where the X landed (want 3)"
+        $lines | Select-Object -Last 12 | ForEach-Object { "  $_" }
+        exit 1
+    }
+    $bad = @($landed | Where-Object {
+        $null = $_ -match 'active=(\d+) .*hover_close=(-?\d+) hit=(-?\d+)'
+        ($Matches[1] -ne $Matches[2]) -or ($Matches[1] -ne $Matches[3])
+    })
+    if ($bad.Count -gt 0) {
+        "FAIL: the X did not land under the pointer: $($bad[0])"
+        exit 1
+    }
+
+    "three closes: next tab selected first, old one collapsing, X lands under the pointer"
     'PASS: closing the active tab hands the selection over before it disappears'
     exit 0
 } finally {

@@ -1762,17 +1762,41 @@ static void closeTab(int index)
      * right away, let the strip paint this tab collapsing, and remove it when
      * that animation ends (WM_TIMER below). The page keeps rendering during it,
      * and there is no ghost to bookkeep: the tab is still in the model. */
-    if (wasActive && fill >= 0 && g_closePending < 0 &&
+    if (wasActive && g_closePending < 0 &&
         index < UI_MAX_TABS && CHROME->tabstrip.tab[index].w > 0) {
-        uiChromeStamp(CHROME, (unsigned)GetTickCount64());
-        uiChromeBeginCloseTab(CHROME, index, fill);
-        setActiveTab(fill);
-        g_closePending = index;
-        armChromeAnimation(g_hwnd);
-        InvalidateRect(g_hwnd, &CHROME->tabstrip.rect, FALSE);
-        agbLog(AGB_LOG_SHELL, "tab close: next tab %d selected, %d collapsing (pid=%lu)",
-               fill, index, (unsigned long)GetCurrentProcessId());
-        return;
+        int target = fill;
+
+        /* Rightmost tab: no right neighbour to inherit the slot, so the left
+         * one takes over (the row grows into the freed space). */
+        if (target < 0) {
+            int k;
+
+            for (k = index - 1; k >= 0; --k) {
+                if (g_tabs[k].used) {
+                    target = k;
+                    break;
+                }
+            }
+        }
+
+        if (target >= 0) {
+            uiChromeStamp(CHROME, (unsigned)GetTickCount64());
+            uiChromeBeginCloseTab(CHROME, index, fill);
+
+            /* The selection change is part of the close, not a user tab switch:
+             * setActiveTab() ends the close slide for a user switch, and the
+             * frozen widths must survive this one. */
+            g_closingTab = 1;
+            setActiveTab(target);
+            g_closingTab = 0;
+
+            g_closePending = index;
+            armChromeAnimation(g_hwnd);
+            InvalidateRect(g_hwnd, &CHROME->tabstrip.rect, FALSE);
+            agbLog(AGB_LOG_SHELL, "tab close: next tab %d selected, %d collapsing (pid=%lu)",
+                   target, index, (unsigned long)GetCurrentProcessId());
+            return;
+        }
     }
 
     if (uiChromeCloseSliding(CHROME)) {
@@ -1855,8 +1879,28 @@ static void closeTab(int index)
     /* The pointer did not move, so the chip that just landed under it has no
      * hover from a mouse message: set it here. */
     if (slide) {
+        POINT cursor;
+        UiRect chip;
+        int hit = -1;
+
         refreshTabHoverFromCursor();
-        agbLog(AGB_LOG_SHELL, "close slide: widths frozen, next tab under pointer (pid=%lu)",
+
+        /* Where the pointer actually is relative to the chip that should now be
+         * under it. Logged so the headless close-chip runs can assert the real
+         * path instead of only the layout model. */
+        if (g_testCursorSet) {
+            cursor = g_testCursor;
+        } else {
+            GetCursorPos(&cursor);
+            ScreenToClient(g_hwnd, &cursor);
+        }
+
+        chip = CHROME->tabstrip.close[g_activeTab];
+        uiTabStripHit(&CHROME->tabstrip, cursor.x, cursor.y, &hit);
+        agbLog(AGB_LOG_SHELL,
+               "close landed: active=%d chip=%d,%d cursor=%d,%d hover_close=%d hit=%d (pid=%lu)",
+               g_activeTab, chip.x, chip.y, cursor.x, cursor.y,
+               CHROME->tabstrip.hover_close, hit,
                (unsigned long)GetCurrentProcessId());
         InvalidateRect(g_hwnd, &CHROME->tabstrip.rect, FALSE);
     }
@@ -10767,6 +10811,18 @@ static int uiShotMain(void)
                         chrome.tabstrip.tab[1].w > 0 &&
                         uiChromeCloseFinished(&chrome) == 0);
 
+                /* While it is in motion the strip takes no clicks: a rapid
+                 * second click must not hit a tab that is still travelling. */
+                {
+                    int idx = -1;
+
+                    uiCheck("close-collapsing-blocks-input",
+                            uiTabStripHit(&chrome.tabstrip,
+                                          chrome.tabstrip.tab[0].x + 4,
+                                          chrome.tabstrip.tab[0].y + 4, &idx) ==
+                                UI_PART_NONE);
+                }
+
                 uiChromeTick(&chrome, 9250);
                 uiCheck("close-finishes", uiChromeCloseFinished(&chrome) == 1);
                 uiCheck("close-collapsed", chrome.tabstrip.tab[1].w == 0);
@@ -13713,6 +13769,20 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
      * close a tab while its favicon download is in flight. */
     {
         const char* closeMs = getenv("AGB_TEST_CLOSE_TAB_MS");
+
+        /* A rightmost-close regression needs the last tab active while the
+         * others stay: activate it before the close timer starts. */
+        if (getenv("AGB_TEST_CLOSE_LAST")) {
+            int i;
+            int last = -1;
+
+            for (i = 0; i < MAX_TABS; ++i)
+                if (g_tabs[i].used)
+                    last = i;
+
+            if (last >= 0 && last != g_activeTab)
+                setActiveTab(last);
+        }
 
         if (closeMs && closeMs[0]) {
             int ms = atoi(closeMs);

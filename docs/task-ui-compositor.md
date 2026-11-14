@@ -511,7 +511,23 @@ $env:AGB_ANIM_SLOW=10; .\build-msvc\Release\minishell.exe
 验证：`--ui-shot` 150/150、`--ui-close-slide` 174/174，PNG 与基线逐字节相同，
 `tab-close-slide-check.ps1` 改成断言“三次关闭都是先选中下一个再收窄”，PASS。
 
-## 恢复指引
+## 已完成：B6 第八步 — 修复两处关闭交互（2026-11-14）
+
+1. **左侧被重排的根因**：`setActiveTab()` 有一条规则“用户切换标签会结束 close slide”
+   （`g_closingTab` 白名单里只有 closeTab 自己那次激活）。延迟关闭路径直接调了
+   `setActiveTab`，冻结当场解除，布局回到自然等分——左边因此变宽、右边按等分移动。
+   修法：延迟路径里激活下一个时同样置 `g_closingTab`，冻结得以保留。
+2. **动画期间不接收输入**：收窄/滑动期间 `uiTabStripHit` 一律返回 `UI_PART_NONE`，
+   连点不会命中还在路上的标签，落位后才恢复响应。
+3. **关最右标签**：`fill < 0` 时延迟路径以前直接跳过（走自然重排）；现在也进入延迟路径，
+   选中态交给左邻居，走冻结表的 grow 分支（剩余标签向被关标签的右边缘生长）。
+
+验证：`--ui-shot` 154/154、`--ui-close-slide` 178/178，PNG 与基线逐字节相同；
+`tab-close-slide-check.ps1` 现在要求三次关闭的 `close landed` 行里
+`active == hover_close == hit`（指针确实落在 X 上）。
+
+已知几何限制：**关最右标签时 X 不可能落在指针下**——指针在行的右端，没有任何标签在那里；
+grow 只能把行撑到自然宽度上限。真实日志（4 个标签、关最右）：`chip=851 cursor=1127`。
 
 - surface 模型（菜单/标签搜索/对话框）的设计和待确认的行为变化见
   `docs/design-surface-manager.md`；实现前先读它。

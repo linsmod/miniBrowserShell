@@ -243,8 +243,9 @@ void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
                 sliding = 0;
         }
 
-        if (!sliding)
+        if (!sliding) {
             strip->slide = 0;   /* stale: this layout is the normal one */
+        }
     }
 
     /* A frozen row whose hole is at the right edge has nothing to slide into
@@ -547,6 +548,12 @@ UiPart uiTabStripHit(UiTabStrip* strip, int x, int y, int* model_index)
         *model_index = -1;
 
     if (!strip || !uiRectContains(strip->rect, x, y))
+        return UI_PART_NONE;
+
+    /* While a close is animating the row is in motion: nothing in the strip
+     * takes a click until it lands, so a rapid second click cannot hit a tab
+     * that is still travelling. */
+    if (strip->closing_index >= 0)
         return UI_PART_NONE;
 
     /* The search entry and "+" before the tabs: both stay clickable where they
