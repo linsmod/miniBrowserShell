@@ -9944,6 +9944,40 @@ static int uiShotMain(void)
         uiTextEditSetComposition(&edit, NULL);
         uiCheck("textedit-composition-clears", edit.comp_len == 0);
 
+        /* Key mapping: the shell hands Win32 keys to the model through this. */
+        uiTextEditSetText(&edit, "alpha beta");
+        uiCheck("textedit-key-left",
+                uiTextEditKey(&edit, VK_LEFT, 0, 0, 0) == UI_TEXTEDIT_ACTION_CARET &&
+                edit.caret == 9);
+        uiCheck("textedit-key-shift-left",
+                uiTextEditKey(&edit, VK_LEFT, 0, 0, 1) == UI_TEXTEDIT_ACTION_CARET &&
+                uiTextEditHasSelection(&edit));
+        uiCheck("textedit-key-backspace-selection",
+                uiTextEditKey(&edit, VK_BACK, 0, 0, 0) == UI_TEXTEDIT_ACTION_CHANGED &&
+                strcmp(edit.text, "alpha bea") == 0 && edit.caret == 8);
+        uiTextEditSetText(&edit, "alpha beta");
+        uiCheck("textedit-key-ctrl-left",
+                uiTextEditKey(&edit, VK_LEFT, 0, 1, 0) == UI_TEXTEDIT_ACTION_CARET &&
+                edit.caret == 6);
+        uiCheck("textedit-key-home",
+                uiTextEditKey(&edit, VK_HOME, 0, 0, 0) == UI_TEXTEDIT_ACTION_CARET &&
+                edit.caret == 0);
+        uiCheck("textedit-key-ctrl-a",
+                uiTextEditKey(&edit, 'A', 0, 1, 0) == UI_TEXTEDIT_ACTION_CARET &&
+                edit.anchor == 0 && edit.caret == edit.len);
+        uiTextEditSetText(&edit, "");
+        uiCheck("textedit-key-char",
+                uiTextEditKey(&edit, 0, 0x4E2D, 0, 0) == UI_TEXTEDIT_ACTION_CHANGED &&
+                edit.len == 3 && strcmp(edit.text, "\xE4\xB8\xAD") == 0);
+        uiCheck("textedit-key-enter",
+                uiTextEditKey(&edit, VK_RETURN, 0, 0, 0) == UI_TEXTEDIT_ACTION_SUBMIT);
+        uiCheck("textedit-key-escape",
+                uiTextEditKey(&edit, VK_ESCAPE, 0, 0, 0) == UI_TEXTEDIT_ACTION_CANCEL);
+        uiCheck("textedit-key-clipboard",
+                uiTextEditKey(&edit, 'C', 0, 1, 0) == UI_TEXTEDIT_ACTION_COPY &&
+                uiTextEditKey(&edit, 'V', 0, 1, 0) == UI_TEXTEDIT_ACTION_PASTE &&
+                uiTextEditKey(&edit, 'X', 0, 1, 0) == UI_TEXTEDIT_ACTION_CUT);
+
         before = edit.len;
         uiTextEditInit(&edit);
         uiCheck("textedit-init-empty",

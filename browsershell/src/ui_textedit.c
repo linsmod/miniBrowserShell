@@ -488,3 +488,107 @@ void uiTextEditPaint(UiTextEdit* edit, UiPainter* painter, const UiTheme* theme,
 
     uiPainterClipReset(painter);
 }
+
+/* UTF-8 length and encoding for one codepoint; anything outside the BMP is
+ * rejected (the field is single-line input, not a text corpus). */
+static int encodeCodepoint(unsigned cp, char* out)
+{
+    if (cp < 0x80) {
+        out[0] = (char)cp;
+        return 1;
+    }
+
+    if (cp < 0x800) {
+        out[0] = (char)(0xC0 | (cp >> 6));
+        out[1] = (char)(0x80 | (cp & 0x3F));
+        return 2;
+    }
+
+    if (cp >= 0xD800 && cp <= 0xDFFF)
+        return 0;
+
+    out[0] = (char)(0xE0 | (cp >> 12));
+    out[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+    out[2] = (char)(0x80 | (cp & 0x3F));
+    return 3;
+}
+
+UiTextEditAction uiTextEditKey(UiTextEdit* edit, int vk, unsigned codepoint,
+                               int ctrl, int shift)
+{
+    int caret;
+
+    if (!edit)
+        return UI_TEXTEDIT_ACTION_NONE;
+
+    switch (vk) {
+    case VK_BACK:
+        if (ctrl)
+            return uiTextEditDeleteWord(edit, -1) ? UI_TEXTEDIT_ACTION_CHANGED
+                                                  : UI_TEXTEDIT_ACTION_NONE;
+        return uiTextEditBackspace(edit) ? UI_TEXTEDIT_ACTION_CHANGED
+                                         : UI_TEXTEDIT_ACTION_NONE;
+
+    case VK_DELETE:
+        if (ctrl)
+            return uiTextEditDeleteWord(edit, 1) ? UI_TEXTEDIT_ACTION_CHANGED
+                                                 : UI_TEXTEDIT_ACTION_NONE;
+        return uiTextEditDelete(edit) ? UI_TEXTEDIT_ACTION_CHANGED
+                                      : UI_TEXTEDIT_ACTION_NONE;
+
+    case VK_LEFT:
+    case VK_RIGHT:
+        caret = edit->caret;
+        uiTextEditMove(edit, vk == VK_LEFT ? -1 : 1, ctrl, shift);
+        return edit->caret != caret ? UI_TEXTEDIT_ACTION_CARET
+                                    : UI_TEXTEDIT_ACTION_NONE;
+
+    case VK_HOME:
+    case VK_END:
+        caret = edit->caret;
+        if (vk == VK_HOME)
+            uiTextEditHome(edit, shift);
+        else
+            uiTextEditEnd(edit, shift);
+        return edit->caret != caret ? UI_TEXTEDIT_ACTION_CARET
+                                    : UI_TEXTEDIT_ACTION_NONE;
+
+    case VK_RETURN:
+        return shift ? UI_TEXTEDIT_ACTION_NONE : UI_TEXTEDIT_ACTION_SUBMIT;
+
+    case VK_ESCAPE:
+        return UI_TEXTEDIT_ACTION_CANCEL;
+    }
+
+    if (vk == 'A' && ctrl) {
+        uiTextEditSelectAll(edit);
+        return UI_TEXTEDIT_ACTION_CARET;
+    }
+    if (vk == 'C' && ctrl)
+        return UI_TEXTEDIT_ACTION_COPY;
+    if (vk == 'X' && ctrl)
+        return UI_TEXTEDIT_ACTION_CUT;
+    if (vk == 'V' && ctrl)
+        return UI_TEXTEDIT_ACTION_PASTE;
+
+    /* A real key with no command meaning does not insert anything. */
+    if (vk != 0)
+        return UI_TEXTEDIT_ACTION_NONE;
+
+    /* Text input: control characters (Enter/Tab as \r/\t) never reach the
+     * buffer; the shell sends them as command keys instead. */
+    if (codepoint < 0x20 || codepoint == 0x7F)
+        return UI_TEXTEDIT_ACTION_NONE;
+
+    {
+        char utf8[4];
+        int len = encodeCodepoint(codepoint, utf8);
+
+        if (len <= 0)
+            return UI_TEXTEDIT_ACTION_NONE;
+
+        utf8[len] = 0;
+        return uiTextEditInsert(edit, utf8) ? UI_TEXTEDIT_ACTION_CHANGED
+                                            : UI_TEXTEDIT_ACTION_NONE;
+    }
+}

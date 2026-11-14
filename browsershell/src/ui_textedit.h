@@ -72,6 +72,25 @@ void uiTextEditClick(UiTextEdit* edit, const UiTheme* theme, const UiFont* font,
 void uiTextEditDrag(UiTextEdit* edit, const UiTheme* theme, const UiFont* font,
                     int x);
 
+/* What one key press did, so the shell knows whether to repaint, submit or
+ * restore its own value. */
+typedef enum {
+    UI_TEXTEDIT_ACTION_NONE = 0,   /* key not handled */
+    UI_TEXTEDIT_ACTION_CHANGED,    /* text changed */
+    UI_TEXTEDIT_ACTION_CARET,      /* caret/selection moved only */
+    UI_TEXTEDIT_ACTION_SUBMIT,     /* Enter: caller navigates with the text */
+    UI_TEXTEDIT_ACTION_CANCEL,     /* Escape: caller restores its value */
+    UI_TEXTEDIT_ACTION_COPY,       /* Ctrl+C: caller writes the selection */
+    UI_TEXTEDIT_ACTION_CUT,        /* Ctrl+X: caller writes, then inserts "" */
+    UI_TEXTEDIT_ACTION_PASTE       /* Ctrl+V: caller inserts the clipboard */
+} UiTextEditAction;
+
+/* Maps one key press onto the model. `vk` is a Win32 virtual key for command
+ * keys, or 0 with `codepoint` for text input (the shell decodes WM_CHAR).
+ * Clipboard actions are reported, not performed: the shell owns the clipboard. */
+UiTextEditAction uiTextEditKey(UiTextEdit* edit, int vk, unsigned codepoint,
+                               int ctrl, int shift);
+
 /* Paints the field inside `box`: selection, text (or `placeholder` when empty),
  * then the caret. The text is scrolled so the caret stays inside the box. */
 void uiTextEditPaint(UiTextEdit* edit, UiPainter* painter, const UiTheme* theme,

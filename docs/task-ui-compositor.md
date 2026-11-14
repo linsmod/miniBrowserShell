@@ -30,7 +30,7 @@
 | B0.2 | 显示列表：`UiPainter` 变成命令缓冲，GDI+ 执行器独立成 `ui_paint_gdiplus.c` | 完成（2026-11-14） |
 | B0.3 | record 后端：命令序列可断言，几何测试迁过去 | 完成（2026-11-14，文本 dump + `--ui-cmdlist`） |
 | B1 | 组件拆分（tabstrip / toolbar / findbar / statusbar / windowctrl） | 完成（2026-11-14：五个组件的布局/绘制/命中/输入/dirty 全归位，焦点环收进 `ui_ring`） |
-| B2 | `UiTextEdit`：offscreen 可编辑模式，替换原生 EDIT | 进行中（模型/绘制/词删除/IME 合成串完成，2026-11-14；尚未接到地址栏/查找框） |
+| B2 | `UiTextEdit`：offscreen 可编辑模式，替换原生 EDIT | 进行中（模型/绘制/词删除/IME 合成串/按键映射完成，2026-11-14；尚未接到地址栏） |
 | B3 | 输入路由收归 UI 层（surface hit-test），Win32 后端压平事件 | 未开始 |
 | B4 | surface + FocusManager + ring（纯逻辑，headless 可测） | 进行中（S1–S3 完成，S4a 菜单登记；S4b 去模态待专项，2026-11-14） |
 | B5 | 加速器表 + 键事件管线 | 未开始 |
@@ -746,6 +746,31 @@ B1 到此收口：接下来是 B2 `UiTextEdit`（offscreen 可编辑模式，替
   chrome 帧 PNG 不变。
 
 接下来才是接线：B2.3 让地址栏用这个模型 + 由 shell 转发按键/鼠标（原生 EDIT 先保留回退开关）。
+
+## 已完成：B2 第三步 — 按键映射（2026-11-14）
+
+`uiTextEditKey(edit, vk, codepoint, ctrl, shift)` 把 Win32 键映射到模型，返回
+`UiTextEditAction`（NONE / CHANGED / CARET / SUBMIT / CANCEL / COPY / CUT / PASTE），
+外壳照着它决定“重绘、导航、还是恢复自己的值”：
+
+| 键 | 行为 |
+|---|---|
+| Backspace / Delete | 删一个码点；带 Ctrl 删一个词（`uiTextEditDeleteWord`） |
+| ← / → | 按码点移动；Ctrl 按词；Shift 保留锚点（extend） |
+| Home / End | 行首/行尾；Shift 保留锚点 |
+| Enter | `SUBMIT`（Shift+Enter 不提交） |
+| Esc | `CANCEL` |
+| Ctrl+A | 全选 |
+| Ctrl+C / X / V | `COPY` / `CUT` / `PASTE`——**只报告，不碰剪贴板**（剪贴板归外壳） |
+| 可打印码点 | 编成 UTF-8 后 `Insert()`；控制字符（<0x20、0x7F）和没有命令含义的 vk 忽略 |
+
+码点编码拒绝代理区（单个 UTF-16 半字符不会写出半个 UTF-8 序列）。
+
+验证（新增 10 条）：`textedit-key-left`、`-shift-left`、`-backspace-selection`、`-ctrl-left`、
+`-home`、`-ctrl-a`、`-char`（输入 U+4E2D 得到 3 字节的中）、`-enter`、`-escape`、`-clipboard`。
+`--ui-shot` 全量 `checks=192 fails=0`，chrome 帧 PNG 不变。
+
+下一步 B2.4：把这个模型接到地址栏（开关 `AGB_SHELL_UI_EDIT=1`，原生 EDIT 先保留）。
 
 ## 恢复指引
 - surface 模型（菜单/标签搜索/对话框）的设计和待确认的行为变化见
