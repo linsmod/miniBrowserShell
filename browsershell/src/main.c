@@ -179,6 +179,7 @@ typedef struct ShellWindow {
     UiTextEdit    addressEdit;
     int           addressActive;
     int           addressSwallow;   /* drop the WM_CHAR that follows Enter/Esc */
+    int           addressDragging;  /* the pointer is selecting inside the pill */
     HWND          findBar;       /* find overlay: child window above the view */
     HWND          statusBar;     /* status bubble: bottom-left overlay */
     UiChrome      chrome;
@@ -6534,6 +6535,110 @@ static void closeAddressField(ShellWindow* win)
 
 /* One key press for the offscreen address field: the shell keeps the keyboard,
  * so WM_CHAR/WM_KEYDOWN arrive here instead of a native EDIT. */
+/* Clipboard for the offscreen field. The shell owns it (the model only reports
+ * COPY/CUT/PASTE), so the same code will serve the find box. */
+static int clipboardWriteText(const char* utf8)
+{
+    wchar_t wide[UI_TEXTEDIT_CAP];
+    HGLOBAL memory;
+    void* dst;
+    size_t bytes;
+
+    if (!utf8 || !utf8[0])
+        return 0;
+
+    utf8ToWide(utf8, wide, UI_TEXTEDIT_CAP);
+    bytes = (wcslen(wide) + 1) * sizeof(wchar_t);
+
+    memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (!memory)
+        return 0;
+
+    dst = GlobalLock(memory);
+    if (!dst) {
+        GlobalFree(memory);
+        return 0;
+    }
+
+    memcpy(dst, wide, bytes);
+    GlobalUnlock(memory);
+
+    if (!OpenClipboard(g_hwnd)) {
+        GlobalFree(memory);
+        return 0;
+    }
+
+    EmptyClipboard();
+
+    if (!SetClipboardData(CF_UNICODETEXT, memory)) {
+        GlobalFree(memory);
+        CloseClipboard();
+        return 0;
+    }
+
+    CloseClipboard();
+    return 1;
+}
+
+static int clipboardReadText(char* utf8, size_t cap)
+{
+    HANDLE memory;
+    const wchar_t* wide;
+
+    if (!utf8 || cap < 2)
+        return 0;
+
+    utf8[0] = 0;
+
+    if (!OpenClipboard(g_hwnd))
+        return 0;
+
+    memory = GetClipboardData(CF_UNICODETEXT);
+
+    if (memory) {
+        wide = (const wchar_t*)GlobalLock(memory);
+
+        if (wide) {
+            wideToUtf8(wide, utf8, (int)cap);
+            GlobalUnlock(memory);
+        }
+    }
+
+    CloseClipboard();
+
+    return utf8[0] != 0;
+}
+
+/* Ctrl+C / Ctrl+X: copy the selection (a cut also removes it). */
+static void addressCopy(ShellWindow* win, int cut)
+{
+    char text[UI_TEXTEDIT_CAP];
+    int from;
+    int to;
+
+    if (!win || !uiTextEditHasSelection(&win->addressEdit))
+        return;
+
+    from = win->addressEdit.caret < win->addressEdit.anchor
+               ? win->addressEdit.caret
+               : win->addressEdit.anchor;
+    to = win->addressEdit.caret < win->addressEdit.anchor
+             ? win->addressEdit.anchor
+             : win->addressEdit.caret;
+
+    if (to <= from || to - from >= (int)sizeof(text))
+        return;
+
+    memcpy(text, win->addressEdit.text + from, (size_t)(to - from));
+    text[to - from] = 0;
+    clipboardWriteText(text);
+
+    if (cut) {
+        uiTextEditDelete(&win->addressEdit);
+        InvalidateRect(win->hwnd, &win->chrome.toolbar.address, FALSE);
+    }
+}
+
 static void addressFieldKey(ShellWindow* win, UINT message, WPARAM key)
 {
     UiTextEditAction action;
@@ -6595,8 +6700,24 @@ static void addressFieldKey(ShellWindow* win, UINT message, WPARAM key)
         closeAddressField(win);
         break;
 
+    case UI_TEXTEDIT_ACTION_COPY:
+        addressCopy(win, 0);
+        break;
+
+    case UI_TEXTEDIT_ACTION_CUT:
+        addressCopy(win, 1);
+        break;
+
+    case UI_TEXTEDIT_ACTION_PASTE: {
+        char text[UI_TEXTEDIT_CAP];
+
+        if (clipboardReadText(text, sizeof(text)) &&
+            uiTextEditInsert(&win->addressEdit, text))
+            InvalidateRect(win->hwnd, &win->chrome.toolbar.address, FALSE);
+        break;
+    }
+
     default:
-        /* COPY / CUT / PASTE stay with the shell (B2.5). */
         break;
     }
 }
@@ -6976,6 +7097,18 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
                    (unsigned long)GetCurrentProcessId());
 
             focusAddressField(win);
+
+            /* AGB_TEST_UI_EDIT_CLICK=1: click the right end of the pill first,
+             * so the typed text is appended at the caret the click placed
+             * instead of replacing the selected URL. */
+            if (getenv("AGB_TEST_UI_EDIT_CLICK")) {
+                UiRect pill = CHROME->toolbar.address;
+                LPARAM at = MAKELPARAM(pill.x + pill.w - 60, pill.y + pill.h / 2);
+
+                PostMessageA(hwnd, WM_MOUSEMOVE, 0, at);
+                PostMessageA(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, at);
+                PostMessageA(hwnd, WM_LBUTTONUP, 0, at);
+            }
 
             for (i = 0; g_testUiEditText[i]; ++i)
                 PostMessageA(hwnd, WM_CHAR,
@@ -14556,6 +14689,44 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
             (msg.message == WM_CHAR || msg.message == WM_KEYDOWN)) {
             addressFieldKey(g_cur, msg.message, msg.wParam);
             continue;
+        }
+
+        /* The offscreen address field owns the mouse inside the pill too: a
+         * click places the caret, dragging selects. A click outside drops the
+         * field and then goes through the normal chrome handling. */
+        if (g_uiEditMode && g_cur && g_cur->addressActive &&
+            (msg.message == WM_LBUTTONDOWN || msg.message == WM_LBUTTONUP ||
+             msg.message == WM_MOUSEMOVE)) {
+            POINT point;
+            UiRect box = CHROME->toolbar.edit;
+            int field_x;
+
+            point.x = (int)(short)LOWORD(msg.lParam);
+            point.y = (int)(short)HIWORD(msg.lParam);
+            field_x = point.x - box.x + g_cur->addressEdit.scroll_x;
+
+            if (msg.message == WM_LBUTTONDOWN) {
+                if (uiRectContains(CHROME->toolbar.address, point.x, point.y)) {
+                    uiTextEditClick(&g_cur->addressEdit, &CHROME->theme,
+                                    CHROME->theme.font_address, field_x,
+                                    (GetKeyState(VK_SHIFT) & 0x8000) != 0);
+                    g_cur->addressDragging = 1;
+                    SetCapture(msg.hwnd);
+                    InvalidateRect(msg.hwnd, &CHROME->toolbar.address, FALSE);
+                    continue;
+                }
+
+                closeAddressField(g_cur);
+            } else if (msg.message == WM_MOUSEMOVE && g_cur->addressDragging) {
+                uiTextEditDrag(&g_cur->addressEdit, &CHROME->theme,
+                               CHROME->theme.font_address, field_x);
+                InvalidateRect(msg.hwnd, &CHROME->toolbar.address, FALSE);
+                continue;
+            } else if (msg.message == WM_LBUTTONUP && g_cur->addressDragging) {
+                g_cur->addressDragging = 0;
+                ReleaseCapture();
+                continue;
+            }
         }
 
         /* The tab-search popup owns the keyboard and the wheel while it is

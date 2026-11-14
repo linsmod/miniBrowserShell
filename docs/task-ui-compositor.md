@@ -816,10 +816,15 @@ pwsh -File tools\fake-engine-check.ps1        # 断言存活 + fake view + 无�
   `navigateActive(text, 0, "enter")`。
 - 页面焦点恢复用 `PostMessage(SHELL_RESTORE_PAGE_FOCUS)` 延后一次消息，避免在字段提交的
   调用栈里直接 `SetFocus` 控件。
-- 合成串、剪贴板（COPY/CUT/PASTE）仍是 B2.5。
+- 合成串与剪贴板：`WM_CHAR`/`WM_KEYDOWN` 里的 Ctrl+C/X/V 直接落到 shell 的
+  `clipboardWriteText` / `clipboardReadText`（CF_UNICODETEXT），剪切复用
+  `uiTextEditDelete()`；鼠标在 pill 内按下按 `uiToolbar.edit` 的文本框换算成 caret 位置，
+  拖动扩选，`Shift+点击` 保留锚点，点在 pill 外则关闭字段并继续正常点击处理。
+- 还没做：IME 合成串（`uiTextEditSetComposition` 已有模型与绘制，缺外壳的 WM_IME_* 转发）。
 
-验证：`tools/address-uiedit-check.ps1`（fake 引擎 + 隐藏壳 + 注入按键）断言
-`address ui-edit submit:` 与 `navigate (enter) url=`；全量 `--ui-shot` 192/192 不受影响。
+验证：`tools/address-uiedit-check.ps1`（fake 引擎 + 隐藏壳）两个 case：
+输入 URL 替换选中内容并 `navigate (enter)`；先点 pill 右端再输入 `Z`，提交文本为
+`<原 URL>Z`（证明点击换算的 caret 生效）。`--ui-shot` 192/192 不受影响。
 
 真引擎下仍然会在激活后卡死，原因与后续见 `issues/ui-edit-focus-deadlock.md`，
 所以这个模式默认关闭、只在 fake 引擎下验证过。
