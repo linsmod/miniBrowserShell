@@ -175,14 +175,21 @@ void uiFindBarPaint(const UiFindBarPaint* ctx, UiPainter* painter)
 
     if (!ctx->native_edit) {
         int pad = uiThemeScale(theme, 8);
-        const char* text = ctx->model->find_text[0] ? ctx->model->find_text
-                                                    : "Find in page";
         UiRect text_rect = uiRectMake(field.x + pad, field.y,
                                       field.w - uiThemeScale(theme, 16), field.h);
 
-        uiText(painter, text, text_rect, theme->font_ui,
-               ctx->model->find_text[0] ? theme->text : theme->text_faint,
-               UI_ALIGN_LEFT);
+        if (ctx->field_edit) {
+            uiTextEditPaint((UiTextEdit*)ctx->field_edit, painter, theme,
+                            theme->font_ui, text_rect, "Find in page",
+                            theme->text, theme->text_faint);
+        } else {
+            const char* text = ctx->model->find_text[0] ? ctx->model->find_text
+                                                        : "Find in page";
+
+            uiText(painter, text, text_rect, theme->font_ui,
+                   ctx->model->find_text[0] ? theme->text : theme->text_faint,
+                   UI_ALIGN_LEFT);
+        }
     }
 
     /* "3/12", or "0/0" while nothing matches - the same shape Chrome shows. */

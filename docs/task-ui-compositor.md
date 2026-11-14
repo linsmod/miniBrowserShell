@@ -852,6 +852,25 @@ WM_CHAR/WM_KEYDOWN 转发给 `uiTextEditKey`）已经实现并跑到"按键注�
 
 模型/绘制/按键映射（B2.1–B2.3）不受影响，`--ui-shot` 仍全绿。
 
+## 已完成：B2.5 — 查找框切到同一组件（fake 引擎下验证，2026-11-14/15）
+
+`AGB_SHELL_UI_EDIT=1` 时查找框和地址栏共用 `UiTextEdit`：
+
+- 原生查找 EDIT 隐藏（`uiChromeSetNative(..., find=NULL)`），`UiFindBarPaint.field_edit`
+  非空时查找 pill 用 `uiTextEditPaint` 画（文本/选区/光标）。
+- `focusFindField()` / `closeFindField()`：Ctrl+F 或打开查找条时 shell 持键盘、字段填入
+  上次查询并全选；关闭时清空合成串、恢复页面焦点（沿用地址栏的延后恢复）。
+- 键：可打印字符 → 边打边搜（`findQueryChanged`），Enter / Shift+Enter → `doFind(±1)`，
+  Esc → 关闭查找条，Tab → 离开字段。
+- 鼠标：点 pill 内按 `bar->edit` 换算 caret。
+- IME：`WM_IME_*` 转给 `findFieldIme()`，合成串画在字段里，提交才写入并触发搜索，
+  候选窗锚在 caret（`uiTextEditCaretX` + `ImmSetCompositionWindow`）。
+- 查找读文本统一走 `readFindQuery()`：ui-edit 模式读字段，否则读原生 EDIT。
+
+验证：`tools/address-uiedit-check.ps1` 新增 find case（`AGB_SHELL_FIND=1` +
+`AGB_TEST_FIND_TEXT=alpha`）：日志依次出现边打边搜，最后 `find text='alpha' forward=1`；
+其余三个 case 与 `--ui-shot` 194/194、`fake-engine-check`、`tabsearch-live-check` 均通过。
+
 ## 恢复指引
 - surface 模型（菜单/标签搜索/对话框）的设计和待确认的行为变化见
   `docs/design-surface-manager.md`；实现前先读它。

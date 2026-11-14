@@ -328,6 +328,7 @@ void uiChromePaintFindOverlay(UiChrome* chrome, UiPainter* painter)
     ctx.model = &chrome->model;
     ctx.field_state = uiChromeFieldState(chrome, 2);
     ctx.native_edit = !(chrome->offscreen || !chrome->find_hwnd);
+    ctx.field_edit = chrome->find_field;
     ctx.dx = -chrome->findbar.rect.x;
     ctx.dy = -chrome->findbar.rect.y;
 

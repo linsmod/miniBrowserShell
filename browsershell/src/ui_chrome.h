@@ -76,6 +76,9 @@ typedef struct UiChrome {
      * the toolbar paints the pill from it instead of model->address. */
     const UiTextEdit* address_field;
 
+    /* Same for the find bar's query field. */
+    const UiTextEdit* find_field;
+
     /* Title-bar controls, drawn at the top-right of the tab strip. The tab
      * layout reserves their width so a shrinking tab never runs under them. */
     UiWindowCtrl windowctrl;

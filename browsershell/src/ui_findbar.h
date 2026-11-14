@@ -12,6 +12,7 @@
 #define AGAVE_UI_FINDBAR_H
 
 #include "ui_widgets.h"
+#include "ui_textedit.h"
 
 typedef struct {
     UiRect rect;        /* the card */
@@ -34,6 +35,10 @@ typedef struct {
 
     /* 1 = a native EDIT owns the query text, so only the pill is painted. */
     int native_edit;
+
+    /* Non-NULL while the offscreen find field owns the text: the pill is painted
+     * from it (text + selection + caret) instead of model->find_text. */
+    const UiTextEdit* field_edit;
 
     /* Overlay origin offset: pass -bar->rect.x / -bar->rect.y to paint the
      * card at the overlay window's 0,0. */

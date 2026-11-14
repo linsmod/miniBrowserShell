@@ -125,6 +125,40 @@ if ($imeCase.Text -ne 'abc') {
 "click: '$($clickCase.Text)'"
 "ime:   '$($imeCase.Text)'"
 
+# Case 4: the find bar's query field runs on the same offscreen component.
+$findWork = Join-Path $env:TEMP ('mb-find-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory -Force $findWork | Out-Null
+$findPage = Join-Path $findWork 'page.html'
+'<!DOCTYPE html><html><body>alpha beta alpha</body></html>' | Set-Content -Encoding UTF8 $findPage
+$findBefore = if (Test-Path $log) { (Get-Content $log).Count } else { 0 }
+
+$env:AGB_SHELL_HIDDEN = '1'
+$env:AGB_SHELL_NO_ENGINE = '1'
+$env:AGB_SHELL_UI_EDIT = '1'
+$env:AGB_SHELL_FIND = '1'
+$env:AGB_TEST_FIND_TEXT = 'alpha'
+$findShell = Start-Process -FilePath $exe `
+    -ArgumentList @('--userdata', (Join-Path $findWork 'profile'),
+                    ('file:///' + ($findPage -replace '\\', '/'))) `
+    -WorkingDirectory $findWork -PassThru -WindowStyle Hidden
+
+try {
+    Start-Sleep -Milliseconds $WaitMs
+
+    $findLines = @(Get-Content $log | Select-Object -Skip $findBefore)
+    $searched = @($findLines | Where-Object { $_ -match "find text='alpha' forward=1" })
+
+    if ($searched.Count -eq 0) {
+        $problems += 'find: typing in the offscreen find field never ran the search'
+    }
+
+    "find:  $($searched.Count) search(es)"
+} finally {
+    if (-not $findShell.HasExited) { Stop-Process -Id $findShell.Id -Force -ErrorAction SilentlyContinue }
+    Remove-Item Env:AGB_SHELL_HIDDEN, Env:AGB_SHELL_NO_ENGINE, Env:AGB_SHELL_UI_EDIT, Env:AGB_SHELL_FIND, Env:AGB_TEST_FIND_TEXT -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force $findWork -ErrorAction SilentlyContinue
+}
+
 if ($problems.Count -gt 0) {
     'FAIL: ' + ($problems -join '; ')
     $typedCase.Lines | Select-Object -Last 10 | ForEach-Object { "  $_" }

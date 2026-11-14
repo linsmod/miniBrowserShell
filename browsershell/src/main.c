@@ -181,6 +181,11 @@ typedef struct ShellWindow {
     int           addressActive;
     int           addressSwallow;   /* drop the WM_CHAR that follows Enter/Esc */
     int           addressDragging;  /* the pointer is selecting inside the pill */
+
+    /* Same for the find bar's query field. */
+    UiTextEdit    findField;
+    int           findActive;
+    int           findSwallow;
     HWND          findBar;       /* find overlay: child window above the view */
     HWND          statusBar;     /* status bubble: bottom-left overlay */
     UiChrome      chrome;
@@ -310,6 +315,7 @@ static int g_uiEditMode;
 
 /* AGB_TEST_UI_EDIT: URL typed by the headless hook (see WinMain). */
 static char g_testUiEditText[MAX_PATH_CHARS];
+static char g_testFindText[256];
 
 /* Posted by closeAddressField(): the page regains the keyboard once the current
  * message is done (SetFocus on a view mid-navigation blocks in the engine). */
@@ -1206,8 +1212,16 @@ static void syncChrome(void)
     model->find_total = g_findTotal;
     model->maximized = g_hwnd && IsZoomed(g_hwnd) ? 1 : 0;
 
-    if (g_findVisible && g_findEdit)
-        readControlText(g_findEdit, model->find_text, sizeof(model->find_text));
+    if (g_findVisible && g_findEdit) {
+        if (g_uiEditMode && g_cur && g_cur->findActive)
+            _snprintf(model->find_text, sizeof(model->find_text), "%s",
+                      g_cur->findField.text);
+        else
+            readControlText(g_findEdit, model->find_text, sizeof(model->find_text));
+
+        g_cur->chrome.find_field =
+            (g_uiEditMode && g_cur->findActive) ? &g_cur->findField : NULL;
+    }
 
     for (i = 0; i < MAX_TABS; ++i) {
         if (!g_tabs[i].used)
@@ -1387,10 +1401,16 @@ static void layoutAll(void)
         }
 
         edit = CHROME->find_edit;
-        ShowWindow(g_findEdit, SW_SHOW);
-        placeChild(g_findEdit, edit.x, edit.y, edit.w, edit.h);
-        SetWindowPos(g_findEdit, HWND_TOP, 0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+
+        if (g_uiEditMode) {
+            /* The offscreen field paints the query; the native EDIT never shows. */
+            ShowWindow(g_findEdit, SW_HIDE);
+        } else {
+            ShowWindow(g_findEdit, SW_SHOW);
+            placeChild(g_findEdit, edit.x, edit.y, edit.w, edit.h);
+            SetWindowPos(g_findEdit, HWND_TOP, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
     } else {
         if (g_cur->findBar)
             ShowWindow(g_cur->findBar, SW_HIDE);
@@ -5107,6 +5127,8 @@ static void addBookmarkCurrent(void)
 }
 
 static void findQueryChanged(void);
+static void focusFindField(ShellWindow* win);
+static void closeFindField(ShellWindow* win);
 
 /* One search per burst of edits: an IME word commit arrives as several
  * EN_CHANGEs inside the same message, and each one used to run the page. The
@@ -5151,7 +5173,8 @@ static void toggleFind(void)
 
     /* The find bar is painted by UiChrome now; only the native EDIT is shown or
      * hidden, and the layout follows the model's find_visible flag. */
-    ShowWindow(g_findEdit, g_findVisible ? SW_SHOW : SW_HIDE);
+    ShowWindow(g_findEdit,
+               (g_findVisible && !g_uiEditMode) ? SW_SHOW : SW_HIDE);
 
     syncChrome();
     layoutAll();
@@ -5159,12 +5182,12 @@ static void toggleFind(void)
     if (g_findVisible) {
         releasePageFocus();
         g_focusOwner = FOCUS_FIND;
-        SetFocus(g_findEdit);
-
+        focusFindField(g_cur);
         /* Re-run whatever is in the field: the marks in the page may belong to
          * a previous session, and the counter must match what is highlighted. */
         findQueryChanged();
     } else {
+        closeFindField(g_cur);
         focusPage();
     }
 
@@ -5181,10 +5204,66 @@ static void openFind(void)
         return;
     }
 
-    if (g_findEdit) {
-        SetFocus(g_findEdit);
-        SendMessageW(g_findEdit, EM_SETSEL, (WPARAM)0, (LPARAM)-1);
+    focusFindField(g_cur);
+}
+
+/* Reads the query the find bar is showing: the offscreen field when that mode
+ * owns it, otherwise the native EDIT. */
+static void readFindQuery(char* text, size_t cap)
+{
+    if (g_uiEditMode && g_cur && g_cur->findActive) {
+        _snprintf(text, cap, "%s", g_cur->findField.text);
+        text[cap - 1] = 0;
+        return;
     }
+
+    readControlText(g_findEdit, text, cap);
+}
+
+/* Hands the keyboard to the find field. Mirrors focusAddressField(): with the
+ * offscreen field on, the native EDIT is never focused and the shell routes the
+ * keys itself. */
+static void focusFindField(ShellWindow* win)
+{
+    if (!win)
+        return;
+
+    if (!g_uiEditMode) {
+        if (win->findEdit) {
+            g_focusOwner = FOCUS_FIND;
+            SetFocus(win->findEdit);
+            SendMessageW(win->findEdit, EM_SETSEL, (WPARAM)0, (LPARAM)-1);
+        }
+        return;
+    }
+
+    releasePageFocus();
+    g_focusOwner = FOCUS_FIND;
+    win->findActive = 1;
+    win->findSwallow = 0;
+
+    {
+        char query[sizeof(win->findField.text)];
+
+        readFindQuery(query, sizeof(query));
+        uiTextEditSetText(&win->findField, query);
+        uiTextEditSelectAll(&win->findField);
+    }
+
+    SetFocus(win->hwnd);
+    win->chrome.find_field = &win->findField;
+    invalidateFindOverlay();
+}
+
+static void closeFindField(ShellWindow* win)
+{
+    if (!win || !win->findActive)
+        return;
+
+    win->findActive = 0;
+    win->chrome.find_field = NULL;
+    uiTextEditSetComposition(&win->findField, NULL);
+    invalidateFindOverlay();
 }
 
 static void doFind(int forward)
@@ -5195,7 +5274,7 @@ static void doFind(int forward)
     if (!tab->used || !tab->view)
         return;
 
-    readControlText(g_findEdit, text, sizeof(text));
+    readFindQuery(text, sizeof(text));
 
     if (!text[0]) {
         agbLog(AGB_LOG_SHELL, "find: empty query, ignored");
@@ -5211,6 +5290,185 @@ static void doFind(int forward)
     agave_webview_search(tab->view, text, forward, 0);
 }
 
+/* One key press for the offscreen find field: typing searches as you type,
+ * Enter steps forward/backward, Esc closes the bar, Tab leaves the field. */
+static void findFieldKey(ShellWindow* win, UINT message, WPARAM key)
+{
+    UiTextEditAction action;
+    int ctrl;
+    int shift;
+
+    if (!win || !win->findActive)
+        return;
+
+    if (message == WM_CHAR) {
+        if (win->findSwallow) {
+            win->findSwallow = 0;
+            return;
+        }
+
+        if (key < 32 || key == 127)
+            return;
+
+        if (uiTextEditKey(&win->findField, 0, (unsigned)key, 0, 0) ==
+            UI_TEXTEDIT_ACTION_CHANGED) {
+            findQueryChanged();
+            invalidateFindOverlay();
+        }
+
+        return;
+    }
+
+    if (key == VK_TAB) {
+        closeFindField(win);
+        focusPage();
+        return;
+    }
+
+    if (key == VK_ESCAPE) {
+        win->findSwallow = 1;
+        closeFindField(win);
+
+        if (g_findVisible)
+            toggleFind();
+
+        return;
+    }
+
+    ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+
+    action = uiTextEditKey(&win->findField, (int)key, 0, ctrl, shift);
+
+    switch (action) {
+    case UI_TEXTEDIT_ACTION_CHANGED:
+        findQueryChanged();
+        invalidateFindOverlay();
+        break;
+
+    case UI_TEXTEDIT_ACTION_CARET:
+        invalidateFindOverlay();
+        break;
+
+    case UI_TEXTEDIT_ACTION_SUBMIT:
+        win->findSwallow = 1;
+        doFind(shift ? -1 : 1);
+        break;
+
+    default:
+        break;
+    }
+}
+
+/* IME for the find field: same contract as the address one. */
+static void findFieldComposition(ShellWindow* win, const char* utf8, int commit)
+{
+    if (!win || !win->findActive)
+        return;
+
+    if (commit) {
+        uiTextEditSetComposition(&win->findField, NULL);
+
+        if (utf8 && utf8[0] && uiTextEditInsert(&win->findField, utf8))
+            findQueryChanged();
+
+        invalidateFindOverlay();
+    } else {
+        uiTextEditSetComposition(&win->findField, utf8);
+        invalidateFindOverlay();
+    }
+}
+
+static void findFieldImeAnchor(ShellWindow* win)
+{
+    COMPOSITIONFORM form;
+    HIMC context;
+    POINT point;
+    UiRect box;
+
+    if (!win || !win->findActive)
+        return;
+
+    context = ImmGetContext(win->hwnd);
+
+    if (!context)
+        return;
+
+    box = win->chrome.findbar.field;
+    point.x = box.x + uiTextEditCaretX(&win->findField, &win->chrome.theme,
+                                       win->chrome.theme.font_ui);
+    point.y = box.y + box.h;
+    ClientToScreen(win->hwnd, &point);
+
+    memset(&form, 0, sizeof(form));
+    form.dwStyle = CFS_POINT;
+    form.ptCurrentPos.x = point.x;
+    form.ptCurrentPos.y = point.y;
+
+    ImmSetCompositionWindow(context, &form);
+    ImmReleaseContext(win->hwnd, context);
+}
+
+static void findFieldIme(ShellWindow* win, UINT message, LPARAM flags)
+{
+    HIMC context;
+    wchar_t wide[UI_TEXTEDIT_COMP];
+    char utf8[UI_TEXTEDIT_COMP * 4];
+    LONG bytes;
+
+    if (!win || !win->findActive)
+        return;
+
+    if (message == WM_IME_STARTCOMPOSITION) {
+        findFieldComposition(win, NULL, 0);
+        findFieldImeAnchor(win);
+        return;
+    }
+
+    if (message == WM_IME_ENDCOMPOSITION) {
+        findFieldComposition(win, NULL, 0);
+        return;
+    }
+
+    if (message != WM_IME_COMPOSITION)
+        return;
+
+    findFieldImeAnchor(win);
+
+    context = ImmGetContext(win->hwnd);
+
+    if (!context)
+        return;
+
+    if (flags & GCS_RESULTSTR) {
+        bytes = ImmGetCompositionStringW(context, GCS_RESULTSTR, wide,
+                                         (DWORD)(sizeof(wide) - sizeof(wchar_t)));
+
+        if (bytes > 0) {
+            int chars = (int)(bytes / (LONG)sizeof(wchar_t));
+
+            wide[chars] = 0;
+            wideToUtf8(wide, utf8, (int)sizeof(utf8));
+            findFieldComposition(win, utf8, 1);
+        }
+    } else if (flags & GCS_COMPSTR) {
+        bytes = ImmGetCompositionStringW(context, GCS_COMPSTR, wide,
+                                         (DWORD)(sizeof(wide) - sizeof(wchar_t)));
+
+        if (bytes > 0) {
+            int chars = (int)(bytes / (LONG)sizeof(wchar_t));
+
+            wide[chars] = 0;
+            wideToUtf8(wide, utf8, (int)sizeof(utf8));
+            findFieldComposition(win, utf8, 0);
+        } else {
+            findFieldComposition(win, NULL, 0);
+        }
+    }
+
+    ImmReleaseContext(win->hwnd, context);
+}
+
 /* Search as you type, like Chrome: without it the counter and the highlights
  * only changed after pressing Enter, so the bar looked dead while typing. */
 static void findQueryChanged(void)
@@ -5221,7 +5479,7 @@ static void findQueryChanged(void)
     if (!g_findVisible || !tab->used || !tab->view)
         return;
 
-    readControlText(g_findEdit, text, sizeof(text));
+    readFindQuery(text, sizeof(text));
     agbLog(AGB_LOG_SHELL, "find query: current='%s' last='%s'", text, g_findQuery);
 
     if (strcmp(text, g_findQuery) == 0)
@@ -7211,6 +7469,22 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
 
             agbLog(AGB_LOG_SHELL, "test: ui-edit start (pid=%lu)",
                    (unsigned long)GetCurrentProcessId());
+
+            /* Find-field run: open/focus that field only (the bar is opened by
+             * AGB_SHELL_FIND at startup), type, Enter. */
+            if (g_testFindText[0]) {
+                agbLog(AGB_LOG_SHELL, "test: find typing %s (pid=%lu)",
+                       g_testFindText, (unsigned long)GetCurrentProcessId());
+
+                focusFindField(win);
+
+                for (i = 0; g_testFindText[i]; ++i)
+                    PostMessageA(hwnd, WM_CHAR,
+                                 (WPARAM)(unsigned char)g_testFindText[i], 0);
+
+                PostMessageA(hwnd, WM_KEYDOWN, VK_RETURN, 0);
+                return 0;
+            }
 
             focusAddressField(win);
 
@@ -13956,6 +14230,7 @@ static ShellWindow* createShellWindow(const char* title)
     ShowWindow(win->findEdit, SW_HIDE);
 
     uiTextEditInit(&win->addressEdit);
+    uiTextEditInit(&win->findField);
 
     if (g_uiEditMode) {
         /* Offscreen address field: the native EDIT stays a hidden text holder,
@@ -13975,7 +14250,8 @@ static ShellWindow* createShellWindow(const char* title)
     installPillEditHandler(win->findEdit);
 
     uiChromeSetNative(&win->chrome, win->hwnd,
-                      g_uiEditMode ? NULL : win->address, win->findEdit);
+                      g_uiEditMode ? NULL : win->address,
+                      g_uiEditMode ? NULL : win->findEdit);
     uiChromeSetDpi(&win->chrome, shellOps()->dpi_for_window(NULL, win->hwnd));
 
     g_cur = win;
@@ -14709,11 +14985,17 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
     if (g_uiEditMode) {
         const char* typed = getenv("AGB_TEST_UI_EDIT");
         const char* compose = getenv("AGB_TEST_UI_EDIT_COMPOSE");
+        const char* findText = getenv("AGB_TEST_FIND_TEXT");
 
-        if ((typed && typed[0]) || (compose && compose[0])) {
+        if ((typed && typed[0]) || (compose && compose[0]) || (findText && findText[0])) {
             if (typed) {
                 _snprintf(g_testUiEditText, sizeof(g_testUiEditText), "%s", typed);
                 g_testUiEditText[sizeof(g_testUiEditText) - 1] = 0;
+            }
+
+            if (findText && findText[0]) {
+                _snprintf(g_testFindText, sizeof(g_testFindText), "%s", findText);
+                g_testFindText[sizeof(g_testFindText) - 1] = 0;
             }
 
             agbLog(AGB_LOG_SHELL, "test: ui-edit typing %s (pid=%lu)",
@@ -14841,6 +15123,21 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
             continue;
         }
 
+        /* The offscreen find field owns the keys while it is active. */
+        if (g_uiEditMode && g_cur && g_cur->findActive && g_findVisible &&
+            (msg.message == WM_CHAR || msg.message == WM_KEYDOWN)) {
+            findFieldKey(g_cur, msg.message, msg.wParam);
+            continue;
+        }
+
+        if (g_uiEditMode && g_cur && g_cur->findActive && g_findVisible &&
+            (msg.message == WM_IME_STARTCOMPOSITION ||
+             msg.message == WM_IME_COMPOSITION ||
+             msg.message == WM_IME_ENDCOMPOSITION)) {
+            findFieldIme(g_cur, msg.message, msg.lParam);
+            continue;
+        }
+
         /* IME while the field is active: compose in the field, insert the
          * committed result. */
         if (g_uiEditMode && g_cur && g_cur->addressActive &&
@@ -14885,6 +15182,27 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
             } else if (msg.message == WM_LBUTTONUP && g_cur->addressDragging) {
                 g_cur->addressDragging = 0;
                 ReleaseCapture();
+                continue;
+            }
+        }
+
+        /* A click into the find field places the caret there too. */
+        if (g_uiEditMode && g_cur && g_cur->findActive && g_findVisible &&
+            msg.message == WM_LBUTTONDOWN) {
+            POINT point;
+            UiRect field = CHROME->findbar.field;
+
+            point.x = (int)(short)LOWORD(msg.lParam);
+            point.y = (int)(short)HIWORD(msg.lParam);
+
+            if (uiRectContains(field, point.x, point.y)) {
+                UiRect box = CHROME->findbar.edit;
+
+                uiTextEditClick(&g_cur->findField, &CHROME->theme,
+                                CHROME->theme.font_ui,
+                                point.x - box.x + g_cur->findField.scroll_x,
+                                (GetKeyState(VK_SHIFT) & 0x8000) != 0);
+                invalidateFindOverlay();
                 continue;
             }
         }
