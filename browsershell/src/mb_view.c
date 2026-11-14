@@ -412,8 +412,50 @@ static void ensureSystemProxy(void)
         GlobalFree(config.lpszAutoConfigUrl);
 }
 
+/* AGB_SHELL_NO_ENGINE=1: create a plain child window instead of a miniblink
+ * control. The shell's tab / chrome / focus / address-field path runs exactly as
+ * in a real build, which is how the offscreen address bar is developed: the real
+ * control's focus handover deadlocks with a hidden shell
+ * (issues/ui-edit-focus-deadlock.md). Nothing loads - this is not for browsing. */
+static int engineDisabled(void)
+{
+    static int off = -1;
+
+    if (off < 0) {
+        const char* env = getenv("AGB_SHELL_NO_ENGINE");
+
+        off = (env && env[0] && !(env[0] == '0' && env[1] == 0)) ? 1 : 0;
+
+        if (off)
+            agbLog(AGB_LOG_SHELL, "engine disabled: fake views only");
+    }
+
+    return off;
+}
+
+static void registerFakeViewClass(void)
+{
+    static int registered;
+    WNDCLASSEXW wc;
+
+    if (registered)
+        return;
+
+    memset(&wc, 0, sizeof(wc));
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.hbrBackground = CreateSolidBrush(RGB(245, 246, 247));
+    wc.lpszClassName = L"MiniShellFakeView";
+    RegisterClassExW(&wc);
+    registered = 1;
+}
+
 static void ensureMbInit(void)
 {
+    if (engineDisabled())
+        return;
+
     if (InterlockedCompareExchange(&g_mbInitOnce, 1, 0) != 0)
         return;
 
@@ -1083,6 +1125,9 @@ static void mbvFetchFinish(mbWebView wv, void* param, mbWebUrlRequestPtr request
 int agave_webview_fetch(AgaveWebView* view, const char* url,
                         AgaveWebViewFetchFn done, void* user)
 {
+    if (!view || !((MbView*)view)->wv)
+        return 0;
+
     MbView* v = (MbView*)view;
     MvFetch* f;
     mbWebUrlRequestPtr request;
@@ -2006,6 +2051,32 @@ AgaveWebView* agave_webview_create(void* parent, int x, int y, int width, int he
      * would be a hole straight through to the desktop.  Let the engine own the
      * placeholder: mbViewSettings.bgColor is what the view shows before any
      * document pixels exist, and it is also the page canvas afterwards. */
+    if (engineDisabled()) {
+        registerFakeViewClass();
+        v->hwnd = CreateWindowExW(0, L"MiniShellFakeView", L"",
+                                  WS_CHILD | WS_CLIPSIBLINGS, x, y, width, height,
+                                  v->parent, NULL, GetModuleHandleW(NULL), NULL);
+
+        if (!v->hwnd) {
+            if (v->backdrop)
+                DestroyWindow(v->backdrop);
+            free(v);
+            return NULL;
+        }
+
+        if (v->backdrop)
+            ShowWindow(v->backdrop, SW_HIDE);
+
+        v->rect.left = x;
+        v->rect.top = y;
+        v->rect.right = x + width;
+        v->rect.bottom = y + height;
+
+        agbLog(AGB_LOG_SHELL, "fake view hwnd=%p (no engine, pid=%lu)",
+               (void*)v->hwnd, (unsigned long)GetCurrentProcessId());
+        return (AgaveWebView*)v;
+    }
+
     {
         mbViewSettings settings;
 
@@ -2124,6 +2195,10 @@ static void viewFinishDestroy(MbView* v)
         mbDestroyWebView(v->wv);
         v->wv = NULL;
         v->hwnd = NULL;
+    } else if (v->hwnd) {
+        /* Fake view (AGB_SHELL_NO_ENGINE): no engine teardown, just the window. */
+        DestroyWindow(v->hwnd);
+        v->hwnd = NULL;
     }
 
     if (v->backdrop) {
@@ -2172,6 +2247,9 @@ void agave_webview_set_user(AgaveWebView* view, void* user)
 
 void agave_webview_set_rect(AgaveWebView* view, int x, int y, int width, int height)
 {
+    if (!view || !((MbView*)view)->wv)
+        return;
+
     MbView* v = (MbView*)view;
     int oldW;
     int oldH;
@@ -2706,6 +2784,9 @@ static void markLoading(MbView* v, int percent)
 
 void agave_webview_navigate(AgaveWebView* view, const char* url)
 {
+    if (!view || !((MbView*)view)->wv)
+        return;
+
     MbView* v = (MbView*)view;
 
     if (!v || v->destroying || !url)
@@ -2746,6 +2827,9 @@ void agave_webview_navigate(AgaveWebView* view, const char* url)
 
 void agave_webview_load_html(AgaveWebView* view, const char* html, const char* base_url)
 {
+    if (!view || !((MbView*)view)->wv)
+        return;
+
     MbView* v = (MbView*)view;
     if (!v || v->destroying || !html)
         return;
@@ -2758,6 +2842,9 @@ void agave_webview_load_html(AgaveWebView* view, const char* html, const char* b
 
 void agave_webview_back(AgaveWebView* view)
 {
+    if (!view || !((MbView*)view)->wv)
+        return;
+
     MbView* v = (MbView*)view;
     if (v && !v->destroying) {
         markLoading(v, 5);
@@ -2767,6 +2854,9 @@ void agave_webview_back(AgaveWebView* view)
 
 void agave_webview_forward(AgaveWebView* view)
 {
+    if (!view || !((MbView*)view)->wv)
+        return;
+
     MbView* v = (MbView*)view;
     if (v && !v->destroying) {
         markLoading(v, 5);
@@ -2800,6 +2890,9 @@ static int reloadInternalPage(MbView* v)
 
 void agave_webview_reload(AgaveWebView* view)
 {
+    if (!view || !((MbView*)view)->wv)
+        return;
+
     MbView* v = (MbView*)view;
     if (v && !v->destroying) {
         trace("reload (engine url=%s loading=%d progress=%d committed=%d)",
@@ -2833,6 +2926,9 @@ void agave_webview_reload(AgaveWebView* view)
  * load and restored by mbvOnLoadingFinish(). */
 void agave_webview_reload_hard(AgaveWebView* view)
 {
+    if (!view || !((MbView*)view)->wv)
+        return;
+
     MbView* v = (MbView*)view;
 
     if (!v || v->destroying)
@@ -2862,6 +2958,9 @@ void agave_webview_reload_hard(AgaveWebView* view)
 
 void agave_webview_stop(AgaveWebView* view)
 {
+    if (!view || !((MbView*)view)->wv)
+        return;
+
     MbView* v = (MbView*)view;
     if (v && !v->destroying) {
         trace("stop");
@@ -2871,11 +2970,17 @@ void agave_webview_stop(AgaveWebView* view)
 
 void agave_webview_interrupt(AgaveWebView* view)
 {
+    if (!view || !((MbView*)view)->wv)
+        return;
+
     (void)view;
 }
 
 int agave_webview_busy(AgaveWebView* view, int minMs)
 {
+    if (!view || !((MbView*)view)->wv)
+        return 0;
+
     (void)view;
     (void)minMs;
     return 0;
@@ -2886,6 +2991,9 @@ int agave_webview_busy(AgaveWebView* view, int minMs)
  * frame the engine is about to replace, which faults inside mb132. */
 int agave_webview_has_document(AgaveWebView* view)
 {
+    if (!view || !((MbView*)view)->wv)
+        return 0;
+
     MbView* v = (MbView*)view;
 
     return v && !v->destroying && v->docReady;
@@ -2893,6 +3001,9 @@ int agave_webview_has_document(AgaveWebView* view)
 
 int agave_webview_eval(AgaveWebView* view, const char* script)
 {
+    if (!view || !((MbView*)view)->wv)
+        return 0;
+
     MbView* v = (MbView*)view;
     mbWebFrameHandle frame;
 
@@ -2908,6 +3019,9 @@ int agave_webview_eval(AgaveWebView* view, const char* script)
 
 int agave_webview_editor_command(AgaveWebView* view, const char* command)
 {
+    if (!view || !((MbView*)view)->wv)
+        return 0;
+
     MbView* v = (MbView*)view;
 
     if (!v || !command)
@@ -2978,6 +3092,9 @@ void agave_webview_set_resize_edge(AgaveWebView* view, int pixels)
 
 void agave_webview_set_zoom(AgaveWebView* view, int percent)
 {
+    if (!view || !((MbView*)view)->wv)
+        return;
+
     MbView* v = (MbView*)view;
 
     if (!v || percent <= 0)
@@ -2997,11 +3114,17 @@ void agave_webview_set_zoom(AgaveWebView* view, int percent)
 
 int agave_webview_zoom(AgaveWebView* view)
 {
+    if (!view || !((MbView*)view)->wv)
+        return 0;
+
     return view ? ((MbView*)view)->zoom : 100;
 }
 
 void agave_webview_set_device_scale(AgaveWebView* view, int percent)
 {
+    if (!view || !((MbView*)view)->wv)
+        return;
+
     MbView* v = (MbView*)view;
     if (!v || percent <= 0)
         return;
@@ -3013,11 +3136,17 @@ void agave_webview_set_device_scale(AgaveWebView* view, int percent)
 
 int agave_webview_device_scale(AgaveWebView* view)
 {
+    if (!view || !((MbView*)view)->wv)
+        return 0;
+
     return view ? ((MbView*)view)->deviceScale : 100;
 }
 
 void agave_webview_set_visible(AgaveWebView* view, int visible)
 {
+    if (!view || !((MbView*)view)->wv)
+        return;
+
     MbView* v = (MbView*)view;
 
     if (!v || v->destroying)
@@ -3030,26 +3159,41 @@ void agave_webview_set_visible(AgaveWebView* view, int visible)
 
 void agave_webview_request_frame(AgaveWebView* view)
 {
+    if (!view || !((MbView*)view)->wv)
+        return;
+
     (void)view;
 }
 
 int agave_webview_has_frame(AgaveWebView* view)
 {
+    if (!view || !((MbView*)view)->wv)
+        return 0;
+
     return view ? 1 : 0;
 }
 
 const char* agave_webview_url(AgaveWebView* view)
 {
+    if (!view || !((MbView*)view)->wv)
+        return "";
+
     return view ? ((MbView*)view)->url : "";
 }
 
 const char* agave_webview_title(AgaveWebView* view)
 {
+    if (!view || !((MbView*)view)->wv)
+        return "";
+
     return view ? ((MbView*)view)->title : "";
 }
 
 int agave_webview_paint_to(AgaveWebView* view, void* hdc, int width, int height)
 {
+    if (!view || !((MbView*)view)->wv)
+        return 0;
+
     MbView* v = (MbView*)view;
     mbRect rc;
     HDC src;
@@ -3098,6 +3242,9 @@ int agave_webview_paint_to(AgaveWebView* view, void* hdc, int width, int height)
 
 void agave_webview_set_focus(AgaveWebView* view)
 {
+    if (!view || !((MbView*)view)->wv)
+        return;
+
     MbView* v = (MbView*)view;
     if (!v || v->destroying)
         return;
@@ -3113,6 +3260,9 @@ void agave_webview_set_focus(AgaveWebView* view)
 
 void agave_webview_kill_focus(AgaveWebView* view)
 {
+    if (!view || !((MbView*)view)->wv)
+        return;
+
     MbView* v = (MbView*)view;
     if (!v || v->destroying)
         return;
@@ -3126,6 +3276,9 @@ void agave_webview_kill_focus(AgaveWebView* view)
 
 int agave_webview_context_command(AgaveWebView* view, int item_id)
 {
+    if (!view || !((MbView*)view)->wv)
+        return;
+
     MbView* v = (MbView*)view;
 
     if (!v || v->destroying || item_id == 0)
@@ -3146,6 +3299,9 @@ void agave_webview_set_probe_modifiers(unsigned modifiers)
 void agave_webview_set_input_capture(AgaveWebView* view, int enabled,
                                      AgaveWebViewInputFn fn, void* user)
 {
+    if (!view || !((MbView*)view)->wv)
+        return;
+
     MbView* v = (MbView*)view;
 
     if (!v || v->destroying)
@@ -3160,6 +3316,9 @@ void agave_webview_set_input_capture(AgaveWebView* view, int enabled,
 
 int agave_webview_post_message(AgaveWebView* view, const char* message)
 {
+    if (!view || !((MbView*)view)->wv)
+        return 0;
+
     MbView* v = (MbView*)view;
     char quoted[4096];
     char script[4300];
@@ -3258,6 +3417,9 @@ static const char kFindJs[] =
 
 int agave_webview_search(AgaveWebView* view, const char* text, int forward, int case_sensitive)
 {
+    if (!view || !((MbView*)view)->wv)
+        return 0;
+
     MbView* v = (MbView*)view;
     char quoted[2048];
     char script[sizeof(kFindJs) + 2300];
@@ -3280,6 +3442,9 @@ int agave_webview_search(AgaveWebView* view, const char* text, int forward, int 
  * mirror those and never re-enter the engine from the UI path. */
 int agave_webview_can_back(AgaveWebView* view)
 {
+    if (!view || !((MbView*)view)->wv)
+        return 0;
+
     MbView* v = (MbView*)view;
     if (!v || v->destroying)
         return 0;
@@ -3288,6 +3453,9 @@ int agave_webview_can_back(AgaveWebView* view)
 
 int agave_webview_can_forward(AgaveWebView* view)
 {
+    if (!view || !((MbView*)view)->wv)
+        return 0;
+
     MbView* v = (MbView*)view;
     if (!v || v->destroying)
         return 0;
@@ -3296,6 +3464,9 @@ int agave_webview_can_forward(AgaveWebView* view)
 
 void agave_webview_set_user_agent(AgaveWebView* view, const char* user_agent)
 {
+    if (!view || !((MbView*)view)->wv)
+        return;
+
     MbView* v = (MbView*)view;
     if (v && user_agent && user_agent[0])
         mbSetUserAgent(v->wv, user_agent);
@@ -3303,6 +3474,9 @@ void agave_webview_set_user_agent(AgaveWebView* view, const char* user_agent)
 
 void agave_webview_set_download_dir(AgaveWebView* view, const char* directory)
 {
+    if (!view || !((MbView*)view)->wv)
+        return;
+
     MbView* v = (MbView*)view;
     if (!v || !directory || !directory[0])
         return;
@@ -3312,6 +3486,9 @@ void agave_webview_set_download_dir(AgaveWebView* view, const char* directory)
 
 void agave_webview_cancel_download(AgaveWebView* view, int id)
 {
+    if (!view || !((MbView*)view)->wv)
+        return;
+
     (void)view;
     (void)id;
 }

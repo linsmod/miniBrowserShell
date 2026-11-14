@@ -772,6 +772,22 @@ B1 到此收口：接下来是 B2 `UiTextEdit`（offscreen 可编辑模式，替
 
 下一步 B2.4：把这个模型接到地址栏（开关 `AGB_SHELL_UI_EDIT=1`，原生 EDIT 先保留）。
 
+## 开发模式：无引擎（`AGB_SHELL_NO_ENGINE=1`，2026-11-14）
+
+`mb_view.c` 在该环境下不创建 miniblink 控件：每个标签是一个普通子窗口（`MiniShellFakeView`），
+`wv` 为空，所有引擎入口在 `view == NULL / wv == NULL` 时直接返回。外壳的标签、chrome、
+焦点、地址栏、键鼠路径完全照常运行，所以可以在**没有引擎**的前提下开发 UI。
+
+```powershell
+$env:AGB_SHELL_HIDDEN='1'; $env:AGB_SHELL_NO_ENGINE='1'
+build-msvc\Release\minishell.exe --userdata <临时目录> file:///<任意页面>
+pwsh -File tools\fake-engine-check.ps1        # 断言存活 + fake view + 无崩溃
+```
+
+为什么需要它：把 `UiTextEdit` 接到地址栏时，真实控件在隐藏壳里的 focus 交接会把进程卡死
+（见 `issues/ui-edit-focus-deadlock.md`）。假控件把引擎从等式里拿掉，UI 侧可以先跑通。
+注意这个模式**不能浏览**：页面不会加载，`agave_webview_*` 的加载类调用都是空实现。
+
 ## 阻塞：B2.4 地址栏接线（2026-11-14）
 
 把 `UiTextEdit` 接到地址栏（`AGB_SHELL_UI_EDIT=1`：隐藏原生 EDIT、shell 窗口持有焦点、
