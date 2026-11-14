@@ -1321,3 +1321,34 @@ void uiTabStripSettle(UiTabStrip* strip)
                    (float)strip->new_tab.h);
     strip->new_anim_ready = 1;
 }
+
+/* Rect of a strip part, for the keyboard ring and the dirty pass. Deliberately
+ * generous: a tab maps to the whole slot (the close chip changes the title's
+ * ellipsis width and lives inside it) grown by the hairline separators in the
+ * strip's gaps, so hovering a tab also repaints the separators next to it. */
+UiRect uiTabStripPartRect(const UiTabStrip* strip, const UiTheme* theme,
+                          UiPart part, int index)
+{
+    if (!strip || !theme)
+        return uiRectMake(0, 0, 0, 0);
+
+    switch (part) {
+    case UI_PART_TAB:
+    case UI_PART_TAB_CLOSE:
+        if (index >= 0 && index < UI_MAX_TABS) {
+            int grow = theme->tab_gap + uiTabStripSeparatorWidth(theme);
+            UiRect tab = strip->tab[index];
+
+            return uiRectMake(tab.x - grow, tab.y, tab.w + grow * 2, tab.h);
+        }
+        break;
+    case UI_PART_TAB_NEW:
+        return strip->new_tab;
+    case UI_PART_TAB_SEARCH:
+        return strip->search;
+    default:
+        break;
+    }
+
+    return uiRectMake(0, 0, 0, 0);
+}

@@ -141,4 +141,9 @@ void    uiTabStripSlideAfterClose(UiTabStrip* strip, int closed, int fill);
 void    uiTabStripSlideEnd(UiTabStrip* strip);
 int     uiTabStripSliding(const UiTabStrip* strip);
 
+/* Rect of a strip part (tab slot, "+" or the search entry), grown by the
+ * separator gap for tabs; empty for parts of other components. */
+UiRect uiTabStripPartRect(const UiTabStrip* strip, const UiTheme* theme,
+                          UiPart part, int index);
+
 #endif /* AGAVE_UI_TABSTRIP_H */

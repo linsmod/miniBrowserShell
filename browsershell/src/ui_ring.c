@@ -56,3 +56,22 @@ int uiRingStep(const UiRing* ring, UiRingVisibleFn visible, void* user,
 
     return UI_PART_NONE;
 }
+
+void uiRingPaint(UiPainter* painter, const UiTheme* theme, UiRect rect, int dx,
+                 int dy)
+{
+    int inset;
+
+    if (!painter || !theme)
+        return;
+
+    inset = uiThemeScale(theme, 2);
+    rect = uiRectMake(rect.x + dx + inset, rect.y + dy + inset,
+                      rect.w - inset * 2, rect.h - inset * 2);
+
+    if (rect.w <= 0 || rect.h <= 0)
+        return;
+
+    uiStrokeRoundRect(painter, rect, uiThemeScale(theme, 8), theme->focus_ring,
+                      2.0f);
+}

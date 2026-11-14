@@ -36,4 +36,7 @@ void uiStatusBarLayout(UiStatusBar* bar, const UiTheme* theme,
  * never hit). */
 UiPart uiStatusBarHit(const UiStatusBar* bar, int x, int y);
 
+/* The bubble's rect (empty when it is not shown). */
+UiRect uiStatusBarPartRect(const UiStatusBar* bar);
+
 #endif /* AGAVE_UI_STATUSBAR_H */

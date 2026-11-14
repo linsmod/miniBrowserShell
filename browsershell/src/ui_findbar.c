@@ -229,3 +229,19 @@ UiPart uiFindBarHit(const UiFindBar* bar, int visible, int x, int y)
 
     return UI_PART_NONE;
 }
+
+UiRect uiFindBarPartRect(const UiFindBar* bar, UiPart part)
+{
+    if (!bar)
+        return uiRectMake(0, 0, 0, 0);
+
+    switch (part) {
+    case UI_PART_FIND_FIELD: return bar->field;
+    case UI_PART_FIND_PREV:  return bar->prev.rect;
+    case UI_PART_FIND_NEXT:  return bar->next.rect;
+    case UI_PART_FIND_CLOSE: return bar->close.rect;
+    default:                 break;
+    }
+
+    return uiRectMake(0, 0, 0, 0);
+}

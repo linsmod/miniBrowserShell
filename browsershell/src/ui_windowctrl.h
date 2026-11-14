@@ -58,4 +58,7 @@ int uiWindowCtrlMouse(UiWindowCtrl* ctrl, const UiMouseEvent* event,
 void uiWindowCtrlSnap(UiWindowCtrl* ctrl);
 void uiWindowCtrlLeave(UiWindowCtrl* ctrl, unsigned now_ms);
 
+/* Rect of a caption button; empty for parts of other components. */
+UiRect uiWindowCtrlPartRect(const UiWindowCtrl* ctrl, UiPart part);
+
 #endif /* AGAVE_UI_WINDOWCTRL_H */

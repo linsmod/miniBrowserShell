@@ -216,3 +216,23 @@ UiPart uiToolbarHit(const UiToolbar* bar, int x, int y)
 
     return UI_PART_NONE;
 }
+
+UiRect uiToolbarPartRect(const UiToolbar* bar, UiPart part)
+{
+    if (!bar)
+        return uiRectMake(0, 0, 0, 0);
+
+    switch (part) {
+    case UI_PART_BACK:    return bar->back.rect;
+    case UI_PART_FORWARD: return bar->forward.rect;
+    case UI_PART_RELOAD:  return bar->reload.rect;
+    /* The Go button lives inside the pill and hovering it also tints the pill,
+     * so the pill is the unit. */
+    case UI_PART_GO:      return bar->address;
+    case UI_PART_MENU:    return bar->menu.rect;
+    case UI_PART_ADDRESS: return bar->address;
+    default:              break;
+    }
+
+    return uiRectMake(0, 0, 0, 0);
+}

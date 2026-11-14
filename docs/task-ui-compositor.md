@@ -29,7 +29,7 @@
 | B0.1 | 绘制接口去 GDI+：`UiPainter` 不透明、`UiFont` 不透明、三处 overlay 绘制入口收 `UiPainter*`、clip API | 完成（2026-11-14） |
 | B0.2 | 显示列表：`UiPainter` 变成命令缓冲，GDI+ 执行器独立成 `ui_paint_gdiplus.c` | 完成（2026-11-14） |
 | B0.3 | record 后端：命令序列可断言，几何测试迁过去 | 完成（2026-11-14，文本 dump + `--ui-cmdlist`） |
-| B1 | 组件拆分（tabstrip / toolbar / findbar / statusbar / windowctrl） | 进行中（五个组件的布局+绘制+命中+windowctrl 的输入/dirty 都已归位；剩焦点环，2026-11-14） |
+| B1 | 组件拆分（tabstrip / toolbar / findbar / statusbar / windowctrl） | 完成（2026-11-14：五个组件的布局/绘制/命中/输入/dirty 全归位，焦点环收进 `ui_ring`） |
 | B2 | `UiTextEdit`：offscreen 可编辑模式，替换原生 EDIT | 未开始 |
 | B3 | 输入路由收归 UI 层（surface hit-test），Win32 后端压平事件 | 未开始 |
 | B4 | surface + FocusManager + ring（纯逻辑，headless 可测） | 进行中（S1–S3 完成，S4a 菜单登记；S4b 去模态待专项，2026-11-14） |
@@ -681,6 +681,24 @@ slot 索引可能指向已经不存在的标签。现在由 `syncChrome()`（本
 验证：`--ui-shot` `checks=166 fails=0`（含 `hit-win-*`、`pixel-address-hover`、`hover-fade-*`
 和窗口按钮的点击事件断言），chrome 帧 PNG 与基线 **SHA-256 相同**，`--ui-cmdlist` 逐字节相同；
 `tab-close-slide-check.ps1` PASS。
+
+## 已完成：B1 切片 9 — 焦点环（2026-11-14）
+
+- `partRect()` 不再自己 switch 所有组件的私有矩形：各组件提供
+  `uiTabStripPartRect`（含“标签槽 + 分隔线间隙”的加宽规则）、`uiToolbarPartRect`（含
+  GO 用整条 pill 作为单位）、`uiFindBarPartRect`、`uiStatusBarPartRect`、
+  `uiWindowCtrlPartRect`，chrome 只按 `UiPart` 分组转发。
+- 画环的几何（2 DIP 内缩、圆角、2 px 描边）从 `ui_chrome.c` 收进 `ui_ring.c` 的
+  `uiRingPaint(painter, theme, rect, dx, dy)`：ring 现在 = 数据 + 走位 + 画。
+  哪些 part 在哪个窗口画（find 按钮只在 overlay 窗口、find field 用原生 EDIT 自己的环）仍是
+  chrome 的组合知识，留在 `paintKeyboardFocus`。
+- `chrome->dirty` 也改用公共 `uiRectUnion()`，删除 chrome 里的 static `rectUnion`。
+
+验证：`--ui-shot` `checks=166 fails=0`（`dark-focus-ring`、`focus-ring-separate`、
+`focus-ring-left` / `focus-ring-top` 像素断言），chrome 帧 PNG 与基线 **SHA-256 相同**，
+`--ui-cmdlist` 逐字节相同。
+
+B1 到此收口：接下来是 B2 `UiTextEdit`（offscreen 可编辑模式，替换原生 EDIT）。
 
 ## 恢复指引
 - surface 模型（菜单/标签搜索/对话框）的设计和待确认的行为变化见

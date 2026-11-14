@@ -355,9 +355,7 @@ void uiChromePaintStatusOverlay(UiChrome* chrome, UiPainter* painter)
  * button, not a dotted rect: a 2px accent outline inset by 2px. */
 static void paintKeyboardFocus(UiChrome* chrome, UiPainter* painter, int dx, int dy)
 {
-    UiTheme* theme = &chrome->theme;
     UiRect rect;
-    int inset;
     int part = uiFocusCurrent(&chrome->focus);
 
     if (part == UI_PART_NONE)
@@ -379,16 +377,11 @@ static void paintKeyboardFocus(UiChrome* chrome, UiPainter* painter, int dx, int
     }
 
     rect = partRect(chrome, part, -1);
+
     if (rect.w <= 0 || rect.h <= 0)
         return;
 
-    inset = scale(theme, 2);
-    rect = uiRectMake(rect.x + dx + inset, rect.y + dy + inset,
-                      rect.w - inset * 2, rect.h - inset * 2);
-    if (rect.w <= 0 || rect.h <= 0)
-        return;
-
-    uiStrokeRoundRect(painter, rect, scale(theme, 8), theme->focus_ring, 2.0f);
+    uiRingPaint(painter, &chrome->theme, rect, dx, dy);
 }
 
 void uiChromePaint(UiChrome* chrome, UiPainter* painter)
@@ -438,95 +431,51 @@ static int rectIsEmpty(UiRect r)
     return r.w <= 0 || r.h <= 0;
 }
 
-static UiRect rectUnion(UiRect a, UiRect b)
-{
-    int left;
-    int top;
-    int right;
-    int bottom;
-
-    if (rectIsEmpty(a))
-        return b;
-    if (rectIsEmpty(b))
-        return a;
-
-    left = a.x < b.x ? a.x : b.x;
-    top = a.y < b.y ? a.y : b.y;
-    right = a.x + a.w > b.x + b.w ? a.x + a.w : b.x + b.w;
-    bottom = a.y + a.h > b.y + b.h ? a.y + a.h : b.y + b.h;
-
-    return uiRectMake(left, top, right - left, bottom - top);
-}
-
 static void chromeMarkDirty(UiChrome* chrome, UiRect rect)
 {
     if (!chrome || rectIsEmpty(rect))
         return;
 
-    chrome->dirty = chrome->dirty_pending ? rectUnion(chrome->dirty, rect) : rect;
+    chrome->dirty = chrome->dirty_pending ? uiRectUnion(chrome->dirty, rect) : rect;
     chrome->dirty_pending = 1;
 }
 
-/* Screen-independent rect a part occupies. Deliberately generous: a tab maps
- * to the whole tab slot (the close chip changes the title's ellipsis width and
- * the chip itself lives inside it), a find-bar control to the whole pill (the
- * chevrons sit inside its border). */
 static UiRect partRect(UiChrome* chrome, UiPart part, int index)
 {
-    UiTabStrip* strip = &chrome->tabstrip;
-    UiToolbar* bar = &chrome->toolbar;
-    UiFindBar* find = &chrome->findbar;
-
     switch (part) {
     case UI_PART_TAB:
     case UI_PART_TAB_CLOSE:
-        if (index >= 0 && index < UI_MAX_TABS) {
-            /* Grow sideways: the hairline separators that have to vanish next to
-             * a hovered tab live in the strip's gaps, i.e. just outside the tab
-             * rect. Without this they stayed painted until something else
-             * repainted the strip. */
-            int grow = chrome->theme.tab_gap + uiTabStripSeparatorWidth(&chrome->theme);
-            UiRect tab = strip->tab[index];
-
-            return uiRectMake(tab.x - grow, tab.y, tab.w + grow * 2, tab.h);
-        }
-        return emptyRect();
-
     case UI_PART_TAB_NEW:
-        return strip->new_tab;
-
     case UI_PART_TAB_SEARCH:
-        return strip->search;
+        return uiTabStripPartRect(&chrome->tabstrip, &chrome->theme, part, index);
 
-    case UI_PART_BACK:     return bar->back.rect;
-    case UI_PART_FORWARD:  return bar->forward.rect;
-    case UI_PART_RELOAD:   return bar->reload.rect;
-    /* The Go button lives inside the pill and hovering it also tints the pill
-     * (paintAddress keys its hover off go.hover), so the pill is the unit. */
-    case UI_PART_GO:       return bar->address;
-    case UI_PART_MENU:     return bar->menu.rect;
-    case UI_PART_ADDRESS:  return bar->address;
+    case UI_PART_BACK:
+    case UI_PART_FORWARD:
+    case UI_PART_RELOAD:
+    case UI_PART_GO:
+    case UI_PART_MENU:
+    case UI_PART_ADDRESS:
+        return uiToolbarPartRect(&chrome->toolbar, part);
 
     case UI_PART_FIND_FIELD:
-        return find->field;
-
     case UI_PART_FIND_PREV:
-        return find->prev.rect;
-
     case UI_PART_FIND_NEXT:
-        return find->next.rect;
-
     case UI_PART_FIND_CLOSE:
-        return find->close.rect;
+        return uiFindBarPartRect(&chrome->findbar, part);
 
-    case UI_PART_STATUS:       return chrome->statusbar.rect;
-    case UI_PART_WINDOW_MIN:   return chrome->windowctrl.min.rect;
-    case UI_PART_WINDOW_MAX:   return chrome->windowctrl.max.rect;
-    case UI_PART_WINDOW_CLOSE: return chrome->windowctrl.close.rect;
+    case UI_PART_STATUS:
+        return uiStatusBarPartRect(&chrome->statusbar);
+
+    case UI_PART_WINDOW_MIN:
+    case UI_PART_WINDOW_MAX:
+    case UI_PART_WINDOW_CLOSE:
+        return uiWindowCtrlPartRect(&chrome->windowctrl, part);
 
     default:
-        return emptyRect();
+        break;
     }
+
+    return emptyRect();
 }
 
 /* ------------------------------------------------------------------------- */

@@ -181,3 +181,18 @@ void uiWindowCtrlLeave(UiWindowCtrl* ctrl, unsigned now_ms)
     uiButtonLeave(&ctrl->max, now_ms);
     uiButtonLeave(&ctrl->close, now_ms);
 }
+
+UiRect uiWindowCtrlPartRect(const UiWindowCtrl* ctrl, UiPart part)
+{
+    if (!ctrl)
+        return uiRectMake(0, 0, 0, 0);
+
+    switch (part) {
+    case UI_PART_WINDOW_MIN:   return ctrl->min.rect;
+    case UI_PART_WINDOW_MAX:   return ctrl->max.rect;
+    case UI_PART_WINDOW_CLOSE: return ctrl->close.rect;
+    default:                   break;
+    }
+
+    return uiRectMake(0, 0, 0, 0);
+}

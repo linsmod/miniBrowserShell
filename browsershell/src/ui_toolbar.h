@@ -55,4 +55,8 @@ void uiToolbarLayout(UiToolbar* bar, const UiTheme* theme, int width, int top);
  * UI_PART_NONE outside the row. */
 UiPart uiToolbarHit(const UiToolbar* bar, int x, int y);
 
+/* Rect of a row part (buttons, address pill); empty for parts of other
+ * components. */
+UiRect uiToolbarPartRect(const UiToolbar* bar, UiPart part);
+
 #endif /* AGAVE_UI_TOOLBAR_H */

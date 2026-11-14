@@ -53,4 +53,8 @@ void uiFindBarLayout(UiFindBar* bar, const UiTheme* theme, UiRect content,
  * bar keeps stale geometry that must not take a hit. */
 UiPart uiFindBarHit(const UiFindBar* bar, int visible, int x, int y);
 
+/* Rect of a bar part (pill, prev/next/close); empty for parts of other
+ * components. */
+UiRect uiFindBarPartRect(const UiFindBar* bar, UiPart part);
+
 #endif /* AGAVE_UI_FINDBAR_H */

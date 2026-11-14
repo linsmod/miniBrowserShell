@@ -99,3 +99,8 @@ UiPart uiStatusBarHit(const UiStatusBar* bar, int x, int y)
 
     return UI_PART_NONE;
 }
+
+UiRect uiStatusBarPartRect(const UiStatusBar* bar)
+{
+    return bar ? bar->rect : uiRectMake(0, 0, 0, 0);
+}

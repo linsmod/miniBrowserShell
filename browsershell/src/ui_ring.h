@@ -38,4 +38,10 @@ typedef int (*UiRingVisibleFn)(void* user, int part);
 int uiRingStep(const UiRing* ring, UiRingVisibleFn visible, void* user,
                int current, int anchor, int forward);
 
+/* Paints the keyboard ring inside `rect`: 2 DIP inset, rounded like a tab, 2 px
+ * stroke. (dx,dy) is the overlay origin offset for the surfaces that paint into
+ * their own window (the find bar, the status bubble); pass 0,0 for the chrome. */
+void uiRingPaint(UiPainter* painter, const UiTheme* theme, UiRect rect, int dx,
+                 int dy);
+
 #endif /* AGAVE_UI_RING_H */
