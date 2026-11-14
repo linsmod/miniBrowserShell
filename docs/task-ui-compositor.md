@@ -32,7 +32,7 @@
 | B1 | 组件拆分（tabstrip / toolbar / findbar / statusbar / windowctrl） | 进行中（四个组件的布局+绘制都已归位；剩 window ctrl / dirty / hit / 焦点环，2026-11-14） |
 | B2 | `UiTextEdit`：offscreen 可编辑模式，替换原生 EDIT | 未开始 |
 | B3 | 输入路由收归 UI 层（surface hit-test），Win32 后端压平事件 | 未开始 |
-| B4 | surface + FocusManager + ring（纯逻辑，headless 可测） | 未开始 |
+| B4 | surface + FocusManager + ring（纯逻辑，headless 可测） | 进行中（ring 已成数据 + 共用 walk，2026-11-14） |
 | B5 | 加速器表 + 键事件管线 | 未开始 |
 | B6 | 动效：`UiAnim` + 单时钟，接到 ring/surface | 未开始 |
 | B7 | 合成器最小闭环（页面纹理 + chrome 列表 + 一个 overlay 层） | 未开始 |
@@ -199,6 +199,35 @@ content 矩形、以及三个组件 layout 调用。chrome->address_edit / find_
 - `--ui-shot`：`checks=115 fails=0`。
 - PNG `SHA-256` 与拆分前相同（`154103ED…02D763`），`--ui-cmdlist` 51 条命令**逐字节相同**。
 - `tools/tab-close-slide-check.ps1` PASS（布局 + close slide 行为）。
+
+## 已完成：B4 第一步 — 把 ring 变成数据（2026-11-14）
+
+新增 `src/ui_ring.h/.c`（纯逻辑）：
+
+```c
+typedef struct {
+    const int* order;              /* UiPart 顺序表 */
+    int        count;
+    int        wrap;               /* 1 = 圈内循环；0 = 走出端点交给上层 */
+    int        empty_anchor_forward;   /* 什么都没有时的起点 */
+    int        empty_anchor_backward;
+} UiRing;
+int uiRingStep(const UiRing*, UiRingVisibleFn, void* user,
+               int current, int anchor, int forward);
+```
+
+- chrome ring：7 个 stop、不 wrap、空起点为“圈外”。
+- find bar ring：4 个 stop、wrap、空起点 forward=field / backward=close。
+- 可见性仍是回调（按钮隐藏/禁用、find 未打开、原生 EDIT 在 offscreen 模式下不算 stop）。
+- `ui_chrome.c` 的 `uiChromeFocusStepFrom` / `uiChromeFindFocusStepFrom` 各自变成 3 行，
+  共用一个 `applyRingStep`（移动 + 标脏）。
+
+顺手锁住两条以前没测过的路径：`find-ring-empty-forward`（空 ring 按 Tab → prev）、
+`find-ring-empty-backward`（→ next）。旧注释声称 Shift+Tab 会落到 close，实际是 next；
+新注释按实际行为写。
+
+验证：`--ui-shot` `checks=117 fails=0`（115 + 2 条新断言），PNG SHA-256 与改动前相同，
+`--ui-cmdlist` **逐字节相同**。
 
 ## 恢复指引
 

@@ -10449,6 +10449,15 @@ static int uiShotMain(void)
                     uiChromeFindFocusStep(&chrome, 1) == UI_PART_FIND_FIELD);
             uiCheck("find-ring-backward",
                     uiChromeFindFocusStep(&chrome, 0) == UI_PART_FIND_CLOSE);
+
+            /* Nothing focused (the native EDIT had it): Tab lands on prev, and
+             * Shift+Tab on next - the ring's empty-anchor rule. */
+            uiChromeFocusClear(&chrome);
+            uiCheck("find-ring-empty-forward",
+                    uiChromeFindFocusStep(&chrome, 1) == UI_PART_FIND_PREV);
+            uiChromeFocusClear(&chrome);
+            uiCheck("find-ring-empty-backward",
+                    uiChromeFindFocusStep(&chrome, 0) == UI_PART_FIND_NEXT);
             uiChromeFocusClear(&chrome);
 
             /* The card is painted into its own window, not into the chrome. */

@@ -4,6 +4,7 @@
 
 #include "ui_chrome.h"
 #include "ui_toolbar.h"
+#include "ui_ring.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -447,15 +448,43 @@ static UiRect partRect(UiChrome* chrome, UiPart part, int index)
  * The find bar is NOT part of this ring: it has its own cycle (see
  * uiChromeFindFocusStep), which wraps inside the bar so Tab never leaks from one
  * ring into the other. */
-static const int kFocusOrder[] = {
+static const int kChromeRingOrder[] = {
     UI_PART_TAB_SEARCH, UI_PART_TAB_NEW,
     UI_PART_BACK, UI_PART_FORWARD, UI_PART_RELOAD,
     UI_PART_ADDRESS,
     UI_PART_MENU
 };
 
-static int focusStopVisible(UiChrome* chrome, int part)
+/* The find bar's own ring: field, prev, next, close, and back to the field. It
+ * wraps inside the bar - the two rings never hand focus to each other, so Tab in
+ * the find bar cannot walk into the toolbar (and vice versa: the chrome ring no
+ * longer carries the find buttons). */
+static const int kFindRingOrder[] = {
+    UI_PART_FIND_FIELD, UI_PART_FIND_PREV,
+    UI_PART_FIND_NEXT, UI_PART_FIND_CLOSE
+};
+
+/* No wrap: running off an end means "leave the ring" and the shell decides
+ * which node is next (tab search <-> page <-> chrome stops <-> address). */
+static const UiRing kChromeRing = {
+    kChromeRingOrder,
+    (int)(sizeof(kChromeRingOrder) / sizeof(kChromeRingOrder[0])),
+    0, UI_PART_NONE, UI_PART_NONE
+};
+
+/* Wraps, and with nothing focused it starts at the field (forward) or the close
+ * button (backward), so Tab from the native EDIT lands on prev and Shift+Tab on
+ * next. */
+static const UiRing kFindRing = {
+    kFindRingOrder,
+    (int)(sizeof(kFindRingOrder) / sizeof(kFindRingOrder[0])),
+    1, UI_PART_FIND_FIELD, UI_PART_FIND_CLOSE
+};
+
+static int focusStopVisible(void* user, int part)
 {
+    UiChrome* chrome = (UiChrome*)user;
+
     switch (part) {
     case UI_PART_TAB_SEARCH: return chrome->tabstrip.search.w > 0;
     case UI_PART_TAB_NEW:    return chrome->tabstrip.new_tab.w > 0;
@@ -498,54 +527,31 @@ void uiChromeFocusClear(UiChrome* chrome)
     chrome->focus_part = UI_PART_NONE;
 }
 
+/* Move the ring one stop and repaint old/new. Returns the new stop (or
+ * UI_PART_NONE when the walk left the ring). */
+static int applyRingStep(UiChrome* chrome, const UiRing* ring, int anchor, int forward)
+{
+    int next = uiRingStep(ring, focusStopVisible, chrome, chrome->focus_part,
+                          anchor, forward);
+
+    if (next == chrome->focus_part)
+        return next;
+
+    focusMarkDirty(chrome, chrome->focus_part);
+    chrome->focus_part = next;
+
+    if (next != UI_PART_NONE)
+        focusMarkDirty(chrome, next);
+
+    return next;
+}
+
 int uiChromeFocusStepFrom(UiChrome* chrome, int anchor, int forward)
 {
-    int count = (int)(sizeof(kFocusOrder) / sizeof(kFocusOrder[0]));
-    int start = -1;
-    int i, step;
-
     if (!chrome)
         return UI_PART_NONE;
 
-    /* Where to start walking: the current ring position, else the caller's
-     * anchor (UI_PART_ADDRESS when Tab leaves the native address field), else
-     * the stop before/after the whole cycle. */
-    if (chrome->focus_part != UI_PART_NONE)
-        anchor = chrome->focus_part;
-
-    for (i = 0; i < count; ++i) {
-        if (kFocusOrder[i] == anchor) {
-            start = i;
-            break;
-        }
-    }
-
-    i = (start >= 0) ? start : (forward ? -1 : count);
-
-    /* No internal wrap: the ends are the page's neighbours in the shell's
-     * focus cycle (page <-> chrome stops <-> address <-> page), so running off
-     * an end means "leave the ring" and the shell decides which node is next.
-     * Within the ring the walk is a plain sequence, so Tab and Shift+Tab are
-     * the same list read in opposite directions. */
-    for (step = 0; step < count; ++step) {
-        i += forward ? 1 : -1;
-        if (i < 0 || i >= count)
-            break;
-
-        if (!focusStopVisible(chrome, kFocusOrder[i]))
-            continue;
-
-        if (chrome->focus_part != kFocusOrder[i]) {
-            focusMarkDirty(chrome, chrome->focus_part);
-            chrome->focus_part = kFocusOrder[i];
-            focusMarkDirty(chrome, chrome->focus_part);
-        }
-
-        return chrome->focus_part;
-    }
-
-    uiChromeFocusClear(chrome);
-    return UI_PART_NONE;
+    return applyRingStep(chrome, &kChromeRing, anchor, forward);
 }
 
 int uiChromeFocusStep(UiChrome* chrome, int forward)
@@ -559,37 +565,10 @@ int uiChromeFocusStep(UiChrome* chrome, int forward)
  * longer carries the find buttons). */
 int uiChromeFindFocusStepFrom(UiChrome* chrome, int anchor, int forward)
 {
-    static const int order[] = {
-        UI_PART_FIND_FIELD, UI_PART_FIND_PREV,
-        UI_PART_FIND_NEXT, UI_PART_FIND_CLOSE
-    };
-    int count = (int)(sizeof(order) / sizeof(order[0]));
-    int index = -1;
-    int i;
-
     if (!chrome || !chrome->model.find_visible)
         return UI_PART_NONE;
 
-    if (chrome->focus_part != UI_PART_NONE)
-        anchor = chrome->focus_part;
-
-    for (i = 0; i < count; ++i) {
-        if (order[i] == anchor) {
-            index = i;
-            break;
-        }
-    }
-
-    /* No anchor (the native EDIT had the focus): start from the field so the
-     * first Tab lands on prev and Shift+Tab on close. */
-    i = index >= 0 ? index : (forward ? 0 : 3);
-    i = (i + (forward ? 1 : -1) + count) % count;
-
-    focusMarkDirty(chrome, chrome->focus_part);
-    chrome->focus_part = order[i];
-    focusMarkDirty(chrome, order[i]);
-
-    return chrome->focus_part;
+    return applyRingStep(chrome, &kFindRing, anchor, forward);
 }
 
 int uiChromeFindFocusStep(UiChrome* chrome, int forward)
