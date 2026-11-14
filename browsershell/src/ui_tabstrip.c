@@ -474,6 +474,7 @@ void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
                 /* The closing tab is painted from tab[] with the width the tick
                  * shrinks; it must never get an "appearing" transition. */
                 strip->anim_ready[i] = 0;
+                strip->opening[i] = 0;
                 continue;
             }
 
@@ -492,6 +493,7 @@ void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
                                  (float)strip->tab[i].y, (float)strip->tab[i].w,
                                  (float)strip->tab[i].h, now_ms);
                 strip->anim_ready[i] = 1;
+                strip->opening[i] = 1;
             } else if (resize || !animate || !strip->anim_ready[i]) {
                 uiAnimRectInit(&strip->anim[i], (float)strip->tab[i].x,
                                (float)strip->tab[i].y, (float)strip->tab[i].w,
@@ -559,6 +561,11 @@ int uiTabStripSliding(const UiTabStrip* strip)
 static UiRect tabPaintedRect(const UiTabStrip* strip, int index)
 {
     UiRect rect = strip->tab[index];
+
+    /* An opening tab is laid out at its final width (see paintTabClipped); the
+     * clip reveals it from the right. */
+    if (strip->opening[index])
+        return rect;
 
     if (strip->anim_ready[index]) {
         int x, y, w, h;
@@ -839,19 +846,33 @@ static void paintTabClipped(UiPainter* painter, const UiTheme* theme,
                             int index, int active)
 {
     int closing = (index == strip->closing_index);
+    int opening = strip->opening[index] != 0;
 
     if (closing) {
         UiRect r = strip->closing_rect;
 
         uiPainterClipRect(painter,
                           uiRectMake(r.x, r.y, strip->closing_w, r.h));
+    } else if (opening) {
+        /* Reveal from the right: the close chip is visible first and the text
+         * grows leftwards (X, cX, bcX, abcX). */
+        UiRect r = strip->tab[index];
+        int w = (int)strip->anim[index].w;
+
+        if (w < 0)
+            w = 0;
+        if (w > r.w)
+            w = r.w;
+
+        uiPainterClipRect(painter,
+                          uiRectMake(r.x + r.w - w, r.y, w, r.h));
     }
 
     paintTab(painter, theme, model, strip, index, active,
              strip->fade_tab[index].value, strip->fade_close[index].value,
              strip->pressed_tab == index, strip->pressed_close == index);
 
-    if (closing)
+    if (closing || opening)
         stripClip(painter, strip);   /* restore the strip's clip */
 }
 
@@ -883,10 +904,26 @@ void uiTabStripPaint(UiTabStrip* strip, const UiTheme* theme,
 
     /* Under every tab: the active tab's base flare reaches into its neighbours'
      * rects, so it must be painted first or it eats a notch out of their pills.
-     * A hidden active tab has a zero rect - nothing to flare. */
-    if (tabVisible(model, active) && strip->tab[active].w > 0)
-        paintTabBaseFlare(painter, theme, tabPaintedRect(strip, active),
-                          theme->surface);
+     * A hidden active tab has a zero rect - nothing to flare. An opening tab's
+     * flare follows its moving left edge (the right one stays at the slot's
+     * right edge), so both bottom corners are part of the animation. */
+    if (tabVisible(model, active) && strip->tab[active].w > 0) {
+        UiRect flare_rect = tabPaintedRect(strip, active);
+
+        if (strip->opening[active]) {
+            UiRect r = strip->tab[active];
+            int w = (int)strip->anim[active].w;
+
+            if (w < 0)
+                w = 0;
+            if (w > r.w)
+                w = r.w;
+
+            flare_rect = uiRectMake(r.x + r.w - w, r.y, w, r.h);
+        }
+
+        paintTabBaseFlare(painter, theme, flare_rect, theme->surface);
+    }
 
     for (i = 0; i < strip->count; ++i) {
         int index = strip->slot_of[i];
@@ -1112,8 +1149,15 @@ int uiTabStripTick(UiTabStrip* strip, unsigned now_ms)
         fadeTick(&strip->fade_tab[i], now_ms, &active);
         fadeTick(&strip->fade_close[i], now_ms, &active);
 
-        if (strip->anim_ready[i] && uiAnimRectTick(&strip->anim[i], now_ms))
-            active = 1;
+        if (strip->anim_ready[i]) {
+            if (uiAnimRectTick(&strip->anim[i], now_ms)) {
+                active = 1;
+            } else if (strip->opening[i] &&
+                       strip->anim[i].w >= (float)strip->tab[i].w) {
+                /* The reveal finished: paint from the animated rect again. */
+                strip->opening[i] = 0;
+            }
+        }
     }
 
     fadeTick(&strip->fade_new, now_ms, &active);
@@ -1187,8 +1231,10 @@ void uiTabStripSettle(UiTabStrip* strip)
                            (float)strip->tab[i].y, (float)strip->tab[i].w,
                            (float)strip->tab[i].h);
             strip->anim_ready[i] = 1;
+            strip->opening[i] = 0;
         } else {
             strip->anim_ready[i] = 0;
+            strip->opening[i] = 0;
         }
     }
 
