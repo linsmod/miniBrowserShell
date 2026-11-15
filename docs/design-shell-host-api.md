@@ -1,21 +1,20 @@
-# 设计：Shell 向视图提供的主机服务 API（立项，2026-11-15 修订）
+# 设计：Shell 向视图提供的主机服务 API（立项，2026-11-15 修订 2）
 
 > **设计记录，冻结在 2026-11-15 的提议上，不是现状。**
 > 现状见 `browsershell/src/main.c`（`__agb_*` 字符串协议）、
 > `browsershell/src/mb_view.c`（内部页 HTML + `minishell://` scheme handler）、
-> `docs/design-backend-abi.md`（视图侧 ABI）。
+> `browsershell/src/ui_surface.*`（surface 栈）、`docs/design-backend-abi.md`（视图侧 ABI）。
 
-## 0. 修订说明（重要）
+## 0. 定下来的四件事
 
-第一版把这件事写成了"给网页提供 JS 接口"。现按实际边界修正：
-
-- **视图不一定有页面**，也不一定有 JS 引擎。默认后端就可能是 `nullengine`
-  （无窗口、无文档、无网络），它照样要能参与设置页、下载、菜单这些流程。
-- 所以**主体是 C 接口**：一张由壳实现、交给视图调用的主机服务表。
-- **渲染方式、要不要 JS，是视图自己的事**：视图可以用 HTML + JS 引擎，也可以自己画
-  原生界面，也可以什么都不画。壳只提供**数据**和**壳自身的界面动作**。
-- 因此不存在"内置引擎"这个特权：`engine` / `agaveengine` / `nullengine` 以及将来任何
-  后端，拿到的都是同一张表，没有谁是特例。
+1. **不分组**：一张扁平的函数表，就是普通 ABI（`size`/`version` + 函数指针），
+   不按 data / ui 分节。
+2. **内部页怎么画由视图决定**：壳只给两个常量（URL 与数据键）和可选默认 HTML；
+   视图可以用 HTML + JS，也可以自己画原生界面，也可以什么都不画。
+3. **没有模态循环**：菜单/对话框由壳自绘在 overlay/surface 上，立即返回，
+   选择结果通过回调送回；壳绝不在视图的调用栈里跑模态循环。
+4. **数据按 origin 限制**：只有壳自己发起的内部页（或视图声明的可信来源）能读
+   history / session 等；普通网页即使有 JS 投影也读不到。
 
 ## 1. 为什么要立这个项
 
@@ -26,38 +25,33 @@
   `newtab` / `downloads` 由 miniblink 的 scheme handler 现场生成，页面再用
   `agavePostMessage("__agb_settings_set__…")` 反过来问壳要数据。
 - **界面在壳里**：菜单、标签搜索弹窗、查找条、状态气泡、对话框、窗口按钮。
-- **协议是临时字符串**：`__agb_settings_get__`、`__agb_newtab_get__`、
-  `__agb_findcount__`、`__agb_exit__` …… 没有版本、没有错误码、没有线程约定，
-  且只有"有页面、有 JS"的视图能用。
+- **协议是临时字符串**：没有版本、没有错误码、没有线程约定，且只有"有页面、有 JS"的
+  视图能用。
 
-一句话：**视图不知道自己该问谁要数据，也不知道能让壳做哪些界面动作**，而壳把这些知识
-写进了"某一个视图的适配层"。这个项把它变成显式、可版本化、与渲染方式无关的接口。
+约束（上一轮确认）：
 
-## 2. 边界（评估结论）
+- 视图**不一定有页面**，也不一定有 JS 引擎；默认后端就可能是 `nullengine`。
+- **渲染方式、要不要 JS 是视图自己的事**；壳只提供数据与壳自身的 UI 动作。
+- 没有"内置引擎"特权：任何后端拿到的都是同一张表。
 
-| 归属 | 内容 | 现状载体 |
-|---|---|---|
-| 视图 | 渲染方式（HTML/原生/空白）、输入/IME、JS 运行时、网络、cookie/缓存 | `AgaveViewOps`（`agave_webview.h`） |
-| 壳 | 设置、历史、书签、下载、会话/标签、主题、缩放、剪贴板 | `main.c` 的 `g_prefs` / `g_history` / `g_closed` / 下载 job 表 |
-| 壳 | 菜单、标签搜索、查找条、状态气泡、对话框、窗口按钮 | `ui_menu*` / `ui_tabsearch` / `ui_findbar` / `ui_statusbar` |
-| 壳 | 内部页的**内容与数据**（HTML 只是默认形态之一） | 内容错位在 `mb_view.c` |
+## 2. 边界
 
-约束：
+| 归属 | 内容 |
+|---|---|
+| 视图 | 渲染方式（HTML/原生/空白）、输入/IME、JS 运行时、网络、cookie/缓存 |
+| 壳 | 数据：settings、history、bookmarks、downloads、session/tabs、theme、zoom、剪贴板 |
+| 壳 | 界面：菜单、标签搜索、查找条、状态气泡、对话框、窗口按钮（**全部自绘 surface**） |
 
-- **视图可以完全无页面**：所有主机方法必须在"没有文档、没有 JS 引擎"的视图上也能调用
-  （`nullengine` 就是验收用例）。
-- **壳不要求视图渲染任何东西**：壳的菜单/设置/下载界面不依赖某个视图的存在。
-- **渲染决策属于视图**：壳给数据、给可选内容，不规定怎么画。
+## 3. 接口
 
-## 3. 接口形态
-
-### 3.1 主接口：C 主机服务表
-
-壳在视图创建后（或创建时）交给视图一张表；视图在自己的 UI 线程调用，壳实现。
-线程约定与现有回调一致：**全部在 UI 线程**；视图若在自己的引擎线程上，必须 `post` 过来。
+### 3.1 扁平 C 表
 
 ```c
 #define SHELL_HOST_VERSION 1u
+
+/* 异步结果：壳在 UI 线程调用，绝不在 get/set/menu 的调用栈里重入。 */
+typedef void (*ShellIntDone)(void* ctx, int value);
+typedef void (*ShellTextDone)(void* ctx, const char* text);
 
 typedef struct ShellMenuItem {
     const char* label;      /* UTF-8 */
@@ -68,103 +62,108 @@ typedef struct ShellMenuItem {
 } ShellMenuItem;
 
 typedef struct ShellHost {
-    unsigned size;          /* sizeof(ShellHost)，用于字段级别的向后兼容 */
+    unsigned size;          /* sizeof(ShellHost)，字段级向后兼容 */
     unsigned version;
     void*    user;
 
-    /* --- 数据（JSON 进、JSON 出，与渲染方式无关） ------------------------- */
-    /* key: "settings" | "history?q=…" | "downloads" | "bookmarks" | "session"
-     *      | "tabs" | "page?name=settings"（可选的默认内容）
-     * 返回写出的字节数；0 = 无此数据；<0 = 错误。 */
-    int (*data_get)(void* user, const char* key, char* out, int cap);
-    /* 写回（按 key 定义的合并语义）。返回 0 成功。 */
-    int (*data_set)(void* user, const char* key, const char* json);
-    /* 动作：history.clear / downloads.cancel / downloads.reveal / session.restore … */
-    int (*data_do)(void* user, const char* action, const char* json);
+    /* --- 数据：叶子粒度，避免整块覆盖丢数据 -------------------------------- */
+    /* key 是路径，例如 "settings.theme"、"settings.pages"、"downloads.dir"。
+     * 返回写出的字节数；0 = 无此键；<0 = 错误。
+     * 容器键（"settings"）只允许 get/query，不允许 set。 */
+    int (*get)(void* user, const char* key, char* out, int cap);
+    /* 写一个叶子。json 是值本身。返回 0 成功；SHELL_ERR_STALE 表示 rev 过期。 */
+    int (*set)(void* user, const char* key, const char* json);
+    int (*del)(void* user, const char* key);
+    /* 只读查询（集合类）："history?limit=50&q=foo"、"tabs"、"downloads"。
+     * 结果写 JSON 数组；返回字节数。 */
+    int (*query)(void* user, const char* q, char* out, int cap);
+    /* 动作：history.clear / downloads.cancel / downloads.reveal /
+     * session.restore / settings.reset … */
+    int (*action)(void* user, const char* name, const char* json);
 
-    /* --- 壳的界面动作 ---------------------------------------------------- */
-    /* kind: 0 应用菜单、1 右键菜单、2 下拉。返回选中 id / 0 取消 / <0 错误。 */
-    int (*ui_menu)(void* user, int kind, const ShellMenuItem* items, int count,
-                   int x, int y);
-    /* panel: 0 查找条、1 下载、2 设置…（壳定义）；visible 0/1。 */
-    int (*ui_panel)(void* user, int panel, int visible);
-    /* 状态气泡 / toast；ms=0 用默认时长。 */
-    int (*ui_popup)(void* user, int kind, const char* text, int ms);
-    /* 对话框：0 alert、1 confirm、2 prompt；返回 1 接受。 */
-    int (*ui_dialog)(void* user, int kind, const char* text, const char* initial,
-                     char* result, int cap);
+    /* --- 壳的界面：全部异步，无模态循环 ----------------------------------- */
+    int (*menu)(void* user, const ShellMenuItem* items, int count, int x, int y,
+                ShellIntDone done, void* ctx);   /* done(id)，0 = 取消 */
+    int (*dialog)(void* user, int kind, const char* text, const char* initial,
+                  ShellTextDone done, void* ctx); /* kind 0 alert 1 confirm 2 prompt */
+    int (*panel)(void* user, int panel, int visible);
+    int (*popup)(void* user, int kind, const char* text, int ms);
 
-    /* --- 标签 / 导航 ----------------------------------------------------- */
-    /* action: 0 新标签、1 关闭、2 激活、3 当前标签导航；index<0 = 当前。 */
-    int (*tabs)(void* user, int action, int index, const char* url);
-
-    /* --- 杂项 ------------------------------------------------------------ */
-    int  (*clipboard)(void* user, int action /*0 get 1 set*/, char* text, int cap);
+    /* --- 导航 / 杂项 ------------------------------------------------------ */
+    int  (*tabs)(void* user, int action, int index, const char* url);
+    int  (*clipboard)(void* user, int action, char* text, int cap);
     void (*status)(void* user, const char* text);
     void (*log)(void* user, int level, const char* text);
 } ShellHost;
+
+#define SHELL_ERR_BAD_KEY    (-1)
+#define SHELL_ERR_READ_ONLY  (-2)   /* 容器键或只读键 */
+#define SHELL_ERR_STALE      (-3)   /* rev 不匹配（见 3.2） */
+#define SHELL_ERR_DENIED     (-4)   /* origin 不允许 */
 ```
 
-绑定方式先做最小改动：`agave_webview_set_host(view, const ShellHost*)`（可空，卸载）。
-以后需要"创建即绑定"再加 `create_ex`。
+绑定：`agave_webview_set_host(view, const ShellHost*)`；`NULL` 即卸载。
 
-### 3.2 JS 投影：可选，属于视图
+### 3.2 写入不丢数据：叶子键 + `rev`
 
-如果某个视图选择"用 HTML + JS 引擎渲染"，它可以自己把这套方法投影成页面 API，
-例如 `agave.shell.data.get('settings')`。**壳不依赖它**：没有 JS 的视图调用 C 表即可。
+"整块覆盖"是上一版的问题。规则：
 
-约定（仅当视图选择投影时）：
+- **`set` 只接受叶子键**（`settings.theme`、`settings.pages`、`downloads.dir`）；
+  传容器键返回 `SHELL_ERR_READ_ONLY`。
+- **`get` 结果带版本号**：`{"rev":7,"value":...}`；`set` 可选校验：
+  `host->set(user, "settings.theme?rev=7", "\"dark\"")`，不匹配返回
+  `SHELL_ERR_STALE`。这样两个视图同时改设置不会互相覆盖。
+- 集合类（history/downloads）不提供整表写；只给 `query` + `action`
+  （`history.clear`、`downloads.cancel`）。
 
-```json
-{"v":1,"id":42,"method":"data.get","params":{"key":"settings"}}
-{"v":1,"id":42,"result":{...}}     或     {"v":1,"id":42,"error":{"code":"bad_key"}}
+### 3.3 存储层：SQLite 是壳的实现细节，不进 ABI
+
+"要不要用 SQLite"——**要，但只在壳内部**：
+
+- 设置是少量键值，`settings.txt` 就够；但**历史、下载、书签是集合**，现在的
+  `history.dat` 是整文件重写，进程崩一次就丢，和"整块覆盖"是同一个病。
+- 把这几个集合搬到壳内部的 SQLite（`profile/shell.db`），表结构自由，**API 不变**
+  （仍然是 `get/set/query/action`）。将来要迁移/清理也只在壳里动。
+- 不把 SQL 暴露给视图：ABI 里没有 SQL，只有键与查询串。视图不需要知道存储是什么。
+
+### 3.4 内部页：壳给常量与数据，视图决定渲染
+
+```c
+#define SHELL_SETTING_PAGE_URL       "minishell://settings"
+#define SHELL_SETTING_PAGE_DATA_KEY  "settings"        /* get 读、set 写叶子 */
+#define SHELL_SETTING_PAGE_HTML_KEY  "settings.html"   /* 可选：默认 HTML */
 ```
 
-现有的 `__agb_*` 字符串协议在过渡期继续解析，之后删除。
-
-### 3.3 内部页：内容与数据分开，且不是必需的
-
-- **数据**永远通过 `data_get/set/do`；
-- **默认内容**可选：`data_get("page?name=settings")` 返回一段 HTML，视图想用就用，
-  想自己画原生界面就不用；
-- 导航到 `minishell://…` 由壳拦截：要么把默认 HTML 交给视图（`load_html`），
-  要么通知视图"这是内部页 X，你自己处理"（`tabs` 之外再加一个 `internal_page` 通知？
-  ——第 5 节待确认）。
+- 视图收到 `minishell://settings` 导航时，壳**不**替它决定：壳拦截该 URL 后调用
+  `host->log`/一个通知（`tabs` 不适用，见第 5 节待确认），视图可以选择：
+  1. `get(SHELL_SETTING_PAGE_HTML_KEY)` 拿默认 HTML 自己渲染；
+  2. 用 `get("settings.*")` 自己画原生界面；
+  3. 什么都不画（`nullengine` 的默认行为）。
+- 页面（如果视图有 JS）也走同一套 `get/set`；JS 投影由视图自己提供。
 
 ## 4. 分阶段
 
 | 阶段 | 内容 | 依赖 | 验收 |
 |---|---|---|---|
-| **S1** | `ShellHost` C 表 + `agave_webview_set_host`；先接 `data_get/set`（settings、downloads、history）与 `ui_dialog`、`ui_menu` | 无 | `nullengine` 与 `engine` 都能调用同一批方法拿到设置/历史；`--ui-shot`、`settings-check` 仍绿 |
-| **S2** | 内部页数据服务化：`page?name=…` 返回 HTML；壳拦截 `minishell://` 并 `load_html`；`mb_view.c` 不再有页面 HTML | S1 | 两个后端都能显示 settings/newtab/downloads；`mb_view.c` 无页面内容 |
-| **S3** | 其余动作：`tabs`、`ui_panel`、`ui_popup`、`clipboard`、`data_do` | S2 | 视图能开关查找条、开新标签、写剪贴板 |
-| **S4** | 删除 `__agb_*` 兼容层；视图侧按需自行提供 JS 投影 | S3 | 内部页在两个后端行为一致；脚本全绿 |
+| **S1** | 扁平 `ShellHost` + `agave_webview_set_host`；实现 `get/set/del/query/action`（settings、history、downloads、session、tabs 的叶子键与查询）；壳内部改用 SQLite 存集合 | 无 | `nullengine` 与 `engine` 都能读到设置/历史；`settings-check` / `startup-check` 绿 |
+| **S2** | 内部页常量 + 壳拦截 `minishell://`（默认 HTML 作为 `settings.html` 等数据键）；`mb_view.c` 删除页面 HTML | S1 | 两个后端都能显示 settings/newtab/downloads；`mb_view.c` 无页面内容 |
+| **S3** | 非模态 surface：菜单/对话框改成壳自绘 overlay，`menu/dialog` 走完成回调；`tabs`/`panel`/`popup`/`clipboard` | S2 | 菜单不再有 `uiMenuHostRun` 模态循环；`--ui-shot`、菜单相关脚本绿 |
+| **S4** | 删除 `__agb_*` 兼容层与 scheme handler | S3 | 内部页在两后端一致；脚本全绿 |
 
-顺序刻意把"C 表"放最前：它不依赖任何页面/JS，`nullengine` 就能验收。
+## 5. 仍需确认
 
-## 5. 需要你确认的范围
+1. **内部页通知**：壳拦截 `minishell://` 后，需要一个"这个 URL 是内部页，你自己处理"的
+   通知。放在 `ShellHost` 里加一个 `internal_page(url)` 回调，还是走视图回调表
+   （`AgaveWebViewCallback`）加一项？我倾向后者（它属于视图↔壳的方向，不属于壳服务）。
+2. **`rev` 校验**：`set` 的 `?rev=` 是可选的；不做也能工作，但并发写会覆盖。要不要在 S1
+   就上？
+3. **SQLite 依赖**：壳目前没有 SQLite。可以编译一个精简版（或复用 agave 仓库里的
+   3rdparty？）——这会引入约 1MB 依赖，需要你同意。
+4. **`SHELL_SETTING_PAGE_HTML_KEY`** 要不要保留：保留 = 视图能直接渲染默认页；
+   不保留 = 内部页只能原生绘制。
 
-- **章节归属**：数据类（settings/history/bookmarks/downloads/session/tabs）与界面类
-  （菜单/面板/弹窗/对话框/标签/剪贴板/状态）是否就这两组，还有没有第三组
-  （例如通知权限、文件选择、拖放、打印）？
-- **内部页**：壳拦截 `minishell://` 之后，是**总是**交给视图默认 HTML，还是允许视图
-  声明"我自己处理内部页"（例如 agave 用原生设置界面）？我倾向后者：给一个
-  `internal_page(url)` 通知 + `page?name=` 数据，视图二选一。
-- **同步 vs 异步**：`ui_menu` 会跑模态循环（和 `uiMenuHostRun` 一致），其余全部同步返回。
-  菜单期间禁止回调引擎，除非视图 `post` 回去。接受吗？
-- **权限**：数据方法只对"壳自己发起的内部页"或"视图声明可信"开放；普通网页即使有 JS
-  投影也读不到 history。这个默认可以吗？
+## 6. 结论
 
-## 6. 风险
-
-1. **一张表两个消费者**（引擎代码 + 可选的 JS 投影）容易不同步；若视图自己投影，则由
-   视图负责，壳只保证 C 表稳定。
-2. **同步菜单重入**：必须写清"菜单期间不得回调视图"，否则引擎状态可能被半途改变。
-3. **ABI 版本**：`size`/`version` 与 `AgaveViewOps` 同样的兼容规则。
-4. **默认后端是 nullengine**：所有方法必须能在"没有文档"的视图上用，测试就用它验收。
-
-## 7. 结论
-
-- 该独立立项；S1 是纯新增接口（不改现有行为），风险最低，且 `nullengine` 就能验收。
-- 渲染方式、JS 引擎、是否画界面全部留给视图；壳只提供数据与壳自身的 UI 动作。
-- 需要你先确认第 5 节的四个问题，再开 S1。
+- 扁平 ABI、无分组、无模态循环、按 origin 限制——按这四条走。
+- S1 先做 C 表 + 叶子键 + SQLite 集合存储；`nullengine` 是验收后端。
+- 需要你先确认第 5 节四条，再开 S1。
