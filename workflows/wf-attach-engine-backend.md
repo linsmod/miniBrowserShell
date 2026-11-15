@@ -135,6 +135,12 @@ $env:AGAVE_DUMP_INTERNAL = "$env:TEMP\settings.html"
 2 个回调（`on_favicon`/`on_focus`）引擎没有。完整的缺口与改进建议见
 `docs/design-backend-abi.md`。
 
+**第二个待接的引擎：dillo**（未开工）。dillo 的渲染核心 `dw/` 不依赖 FLTK、可用 mingw
+直接编，HTML/CSS 走它自己的 `src/html.cc`，适配器需要自己实现 `dw::core::View`
+（GDI → DIB）。仓库怎么放、里程碑与验收、无 JS/无 flexbox 的限制写在
+`docs/todo-dillo-engine.md`，接的时候照本文件的流程走即可（唯一差别是它没有 autotools
+产物，改用 `dilloengine/CMakeLists.txt` 只编 core 子集）。
+
 ## 6. 清理
 
 实验产物（`agaveengine.dll` / `libagave.dll` / `antjsb.dll`）只存在于
