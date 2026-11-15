@@ -96,9 +96,11 @@ UiTextEditAction uiTextEditKey(UiTextEdit* edit, int vk, unsigned codepoint,
                                int ctrl, int shift);
 
 /* Paints the field inside `box`: selection, text (or `placeholder` when empty),
- * then the caret. The text is scrolled so the caret stays inside the box. */
+ * then the caret when `caret_visible` (the caller owns the blink phase). The
+ * text is scrolled so the caret stays inside the box. */
 void uiTextEditPaint(UiTextEdit* edit, UiPainter* painter, const UiTheme* theme,
                      const UiFont* font, UiRect box, const char* placeholder,
-                     unsigned text_argb, unsigned placeholder_argb);
+                     unsigned text_argb, unsigned placeholder_argb,
+                     int caret_visible);
 
 #endif /* AGAVE_UI_TEXTEDIT_H */

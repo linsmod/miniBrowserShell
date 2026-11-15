@@ -5,8 +5,9 @@
  * pipeline as the menu popup: a 32bppPARGB DIB that GDI+ paints into, then
  * UpdateLayeredWindow. It is deliberately *not* modal: while it is open it holds
  * the mouse capture (an outside click dismisses it, like a menu), and the shell
- * forwards WM_KEYDOWN / WM_CHAR here so the query can be typed - a layered
- * window cannot host a native EDIT control.
+ * forwards WM_KEYDOWN / WM_CHAR / WM_IME_* here. The filter is the same
+ * offscreen UiTextEdit as the address and find boxes (a layered window cannot
+ * host a native EDIT), so selection, drag, clipboard and IME behave alike.
  *
  * The caller owns the data: it hands over a snapshot array (open tabs first,
  * then recently closed) whenever the model changes, and gets two callbacks -
@@ -15,10 +16,13 @@
 
 #include "ui_tabsearch.h"
 #include "ui_paint_gdiplus.h"
+#include "ui_textedit.h"
 
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+
+#include <imm.h>
 
 #include "agb_log.h"
 #include "ui_widgets.h"
@@ -29,7 +33,6 @@
 #define TS_ROW_H       46
 #define TS_FAVICON     28
 #define TS_MARGIN      2
-#define TS_MAX_QUERY   128
 #define TS_SCROLL_W    4
 #define TS_SCROLL_MIN  24
 #define TS_FIELD_INSET 8
@@ -63,7 +66,9 @@ typedef struct {
     UiTabSearchItem items[UI_TABSEARCH_MAX_ITEMS];
     int item_count;
 
-    char query[TS_MAX_QUERY];
+    /* The filter is the same offscreen field the address and find boxes use:
+     * selection, drag, caret movement, clipboard and IME all behave alike. */
+    UiTextEdit query;
     TsRow rows[UI_TABSEARCH_MAX_ITEMS + 4];
     int row_count;
     int selected;         /* keyboard focus row (ITEM/CLOSE), -1 */
@@ -182,8 +187,8 @@ static void tsRebuildRows(void)
 
     for (i = 0; i < g_ts.item_count && g_ts.row_count < max_rows; ++i) {
         UiTabSearchItem* item = &g_ts.items[i];
-        int matches = tsLowerHas(item->title, g_ts.query) ||
-                      tsLowerHas(item->url, g_ts.query);
+        int matches = tsLowerHas(item->title, g_ts.query.text) ||
+                      tsLowerHas(item->url, g_ts.query.text);
 
         if (!matches)
             continue;
@@ -213,7 +218,7 @@ static void tsRebuildRows(void)
     if (g_ts.row_count == 0) {
         g_ts.rows[0].kind = TS_ROW_HEADER;
         g_ts.rows[0].item = -1;
-        g_ts.rows[0].label = g_ts.query[0] ? "No matching tabs" : "No tabs";
+        g_ts.rows[0].label = g_ts.query.text[0] ? "No matching tabs" : "No tabs";
         g_ts.row_count = 1;
     }
 
@@ -457,13 +462,6 @@ static void tsRender(void)
                                  tsScale(16), tsScale(16));
         UiRect text = uiRectMake(field.x + tsScale(34), field.y,
                                  field.w - tsScale(34) - tsScale(94), field.h);
-        const UiFont* font = g_ts.query[0] ? theme->font_ui : theme->font_small;
-        const char* label = g_ts.query[0] ? g_ts.query : "Search tabs";
-        int text_w = 0;
-        int text_h = 0;
-        int caret_x;
-        int caret_w = tsScale(1);
-
         int field_focused = (g_ts.focus_kind == TS_FOCUS_SEARCH);
 
         uiFillRoundRect(painter, field, tsScale(6), theme->field);
@@ -472,31 +470,11 @@ static void tsRender(void)
                           field_focused ? 1.5f : 1.0f);
         uiIcon(painter, UI_ICON_SEARCH, icon, theme->icon, (1.5f * theme->scale));
 
-        if (!g_ts.query[0]) {
-            /* Keep the placeholder clear of the caret sitting at the start. */
-            text.x += tsScale(3);
-            text.w -= tsScale(3);
-        }
-
-        uiText(painter, label, text, font,
-               g_ts.query[0] ? theme->text : theme->text_faint, UI_ALIGN_LEFT);
-
-        if (caret_w < 1)
-            caret_w = 1;
-
-        if (!uiMeasureText(theme, font, g_ts.query[0] ? g_ts.query : "",
-                           &text_w, &text_h))
-            text_w = g_ts.query[0] ? (int)strlen(g_ts.query) * tsScale(8) : 0;
-
-        caret_x = text.x + text_w + tsScale(1);
-        if (caret_x > text.x + text.w - tsScale(2))
-            caret_x = text.x + text.w - tsScale(2);
-
-        if (g_ts.caret_on && field_focused)
-            uiFillRect(painter,
-                       uiRectMake(caret_x, field.y + tsScale(9), caret_w,
-                                  field.h - tsScale(18)),
-                       theme->text);
+        /* Same field component as the address and find boxes: selection, caret,
+         * scroll and the IME composition come from UiTextEdit. */
+        uiTextEditPaint(&g_ts.query, painter, theme, theme->font_ui, text,
+                        "Search tabs", theme->text, theme->text_faint,
+                        g_ts.caret_on && field_focused);
 
         uiText(painter, "Ctrl+Shift+A",
                uiRectMake(field.x + field.w - tsScale(94), field.y,
@@ -1105,7 +1083,7 @@ int uiTabSearchOpen(HWND owner, const UiTheme* theme,
 
     memcpy(g_ts.items, items, sizeof(UiTabSearchItem) * (size_t)count);
     g_ts.item_count = count;
-    g_ts.query[0] = 0;
+    uiTextEditInit(&g_ts.query);
     g_ts.scroll_y = 0;
     g_ts.dragging_scroll = 0;
     g_ts.wheel_accum = 0;
@@ -1285,6 +1263,275 @@ int uiTabSearchSurface(const unsigned char** bits, int* width, int* height)
     return 1;
 }
 
+/* --- editing the filter -------------------------------------------------- */
+
+static void tsFilterChanged(void)
+{
+    tsRebuildRows();
+    g_ts.scroll_y = 0;      /* a new filter starts at the top */
+    tsScrollToSelection();
+    tsClampScroll();
+    tsRender();
+
+    agbLog(AGB_LOG_SHELL, "tab search: query=\"%s\" rows=%d (pid=%lu)",
+           g_ts.query.text, g_ts.row_count, (unsigned long)GetCurrentProcessId());
+}
+
+/* CF_UNICODETEXT <-> UTF-8 for the filter's copy/cut/paste. The shell's text
+ * fields do the same; the popup owns no clipboard state of its own. */
+static int tsClipboardGet(char* utf8, int cap)
+{
+    HANDLE handle;
+    wchar_t* wide;
+    int bytes = 0;
+
+    if (!cap || !OpenClipboard(g_ts.hwnd))
+        return 0;
+
+    handle = GetClipboardData(CF_UNICODETEXT);
+
+    if (handle && (wide = (wchar_t*)GlobalLock(handle)) != NULL) {
+        int n = WideCharToMultiByte(CP_UTF8, 0, wide, -1, utf8, cap, NULL, NULL);
+
+        bytes = n > 0 ? n - 1 : 0;   /* drop the NUL */
+        GlobalUnlock(handle);
+    }
+
+    CloseClipboard();
+    return bytes;
+}
+
+static void tsClipboardPut(const char* utf8, int bytes)
+{
+    wchar_t wide[UI_TEXTEDIT_CAP];
+    int chars;
+    HGLOBAL memory;
+    int size;
+
+    if (!utf8 || bytes <= 0 || !OpenClipboard(g_ts.hwnd))
+        return;
+
+    chars = MultiByteToWideChar(CP_UTF8, 0, utf8, bytes, wide,
+                                (int)(sizeof(wide) / sizeof(wide[0])) - 1);
+
+    if (chars <= 0) {
+        CloseClipboard();
+        return;
+    }
+
+    wide[chars] = 0;
+    size = (chars + 1) * (int)sizeof(wchar_t);
+    memory = GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)size);
+
+    if (memory) {
+        void* target = GlobalLock(memory);
+
+        if (target) {
+            memcpy(target, wide, (size_t)size);
+            GlobalUnlock(memory);
+            EmptyClipboard();
+
+            if (!SetClipboardData(CF_UNICODETEXT, memory))
+                GlobalFree(memory);
+        } else {
+            GlobalFree(memory);
+        }
+    }
+
+    CloseClipboard();
+}
+
+static void tsCopySelection(int cut)
+{
+    int from;
+    int to;
+
+    if (!uiTextEditHasSelection(&g_ts.query))
+        return;
+
+    from = g_ts.query.caret < g_ts.query.anchor ? g_ts.query.caret
+                                                : g_ts.query.anchor;
+    to = g_ts.query.caret < g_ts.query.anchor ? g_ts.query.anchor
+                                              : g_ts.query.caret;
+
+    tsClipboardPut(g_ts.query.text + from, to - from);
+
+    if (cut) {
+        uiTextEditDelete(&g_ts.query);
+        tsFilterChanged();
+    }
+}
+
+static void tsPasteClipboard(void)
+{
+    char text[UI_TEXTEDIT_CAP];
+    int bytes = tsClipboardGet(text, (int)sizeof(text));
+
+    if (bytes > 0) {
+        text[bytes] = 0;
+
+        if (uiTextEditInsert(&g_ts.query, text))
+            tsFilterChanged();
+    }
+}
+
+/* What one edit action means for the popup: repaint, filter again, clipboard. */
+static void tsAfterEdit(UiTextEditAction action)
+{
+    switch (action) {
+    case UI_TEXTEDIT_ACTION_CHANGED:
+        tsFilterChanged();
+        break;
+    case UI_TEXTEDIT_ACTION_CARET:
+        g_ts.caret_on = 1;
+        tsRender();
+        break;
+    case UI_TEXTEDIT_ACTION_COPY:
+        tsCopySelection(0);
+        break;
+    case UI_TEXTEDIT_ACTION_CUT:
+        tsCopySelection(1);
+        break;
+    case UI_TEXTEDIT_ACTION_PASTE:
+        tsPasteClipboard();
+        break;
+    default:
+        break;
+    }
+}
+
+void uiTabSearchInsertText(const char* utf8)
+{
+    if (!g_ts.hwnd || !uiTabSearchIsOpen() || !utf8 || !utf8[0])
+        return;
+
+    g_ts.focus_kind = TS_FOCUS_SEARCH;
+
+    if (uiTextEditInsert(&g_ts.query, utf8))
+        tsFilterChanged();
+}
+
+void uiTabSearchComposition(const char* utf8, int commit)
+{
+    if (!g_ts.hwnd || !uiTabSearchIsOpen())
+        return;
+
+    g_ts.focus_kind = TS_FOCUS_SEARCH;
+
+    if (commit) {
+        uiTextEditSetComposition(&g_ts.query, NULL);
+
+        if (utf8 && utf8[0])
+            uiTabSearchInsertText(utf8);
+        else
+            tsRender();
+    } else {
+        uiTextEditSetComposition(&g_ts.query, utf8);
+        tsRender();
+    }
+}
+
+/* The field rect, shared by painting and the IME anchor. */
+static UiRect tsFieldRect(void)
+{
+    return uiRectMake(TS_MARGIN + tsScale(TS_FIELD_INSET),
+                      TS_MARGIN + tsScale(7),
+                      g_ts.width - tsScale(TS_FIELD_INSET * 2),
+                      tsScale(TS_SEARCH_H) - tsScale(14));
+}
+
+void uiTabSearchIme(UINT message, LPARAM flags)
+{
+    HIMC context;
+    COMPOSITIONFORM form;
+    wchar_t wide[UI_TEXTEDIT_COMP];
+    char utf8[UI_TEXTEDIT_COMP * 4];
+    UiRect field;
+    POINT point;
+    LONG bytes;
+
+    if (!g_ts.hwnd || !uiTabSearchIsOpen())
+        return;
+
+    g_ts.focus_kind = TS_FOCUS_SEARCH;
+
+    if (message == WM_IME_STARTCOMPOSITION) {
+        uiTextEditSetComposition(&g_ts.query, NULL);
+        tsRender();
+        /* fall through to place the candidate window */
+    } else if (message == WM_IME_ENDCOMPOSITION) {
+        uiTextEditSetComposition(&g_ts.query, NULL);
+        tsRender();
+        return;
+    } else if (message != WM_IME_COMPOSITION) {
+        return;
+    }
+
+    /* Candidate window at the caret: the popup is never focused, so the IME
+     * context belongs to the owner window and the point has to be screen space. */
+    field = tsFieldRect();
+    point.x = field.x + uiTextEditCaretX(&g_ts.query, g_ts.theme, g_ts.theme->font_ui);
+    point.y = field.y + field.h;
+    ClientToScreen(g_ts.hwnd, &point);
+
+    context = ImmGetContext(g_ts.owner ? g_ts.owner : g_ts.hwnd);
+
+    if (context) {
+        memset(&form, 0, sizeof(form));
+        form.dwStyle = CFS_POINT;
+        form.ptCurrentPos.x = point.x;
+        form.ptCurrentPos.y = point.y;
+        ImmSetCompositionWindow(context, &form);
+        ImmReleaseContext(g_ts.owner ? g_ts.owner : g_ts.hwnd, context);
+    }
+
+    if (message != WM_IME_COMPOSITION)
+        return;
+
+    context = ImmGetContext(g_ts.owner ? g_ts.owner : g_ts.hwnd);
+
+    if (!context)
+        return;
+
+    if (flags & GCS_RESULTSTR) {
+        bytes = ImmGetCompositionStringW(context, GCS_RESULTSTR, wide,
+                                         (DWORD)(sizeof(wide) - sizeof(wchar_t)));
+
+        if (bytes > 0) {
+            int chars = (int)(bytes / (LONG)sizeof(wchar_t));
+            int used;
+
+            wide[chars] = 0;
+            used = WideCharToMultiByte(CP_UTF8, 0, wide, chars, utf8,
+                                       (int)sizeof(utf8) - 1, NULL, NULL);
+            if (used < 0)
+                used = 0;
+            utf8[used] = 0;
+            uiTabSearchComposition(utf8, 1);
+        }
+    } else if (flags & GCS_COMPSTR) {
+        bytes = ImmGetCompositionStringW(context, GCS_COMPSTR, wide,
+                                         (DWORD)(sizeof(wide) - sizeof(wchar_t)));
+
+        if (bytes > 0) {
+            int chars = (int)(bytes / (LONG)sizeof(wchar_t));
+            int used;
+
+            wide[chars] = 0;
+            used = WideCharToMultiByte(CP_UTF8, 0, wide, chars, utf8,
+                                       (int)sizeof(utf8) - 1, NULL, NULL);
+            if (used < 0)
+                used = 0;
+            utf8[used] = 0;
+            uiTabSearchComposition(utf8, 0);
+        } else {
+            uiTabSearchComposition(NULL, 0);
+        }
+    }
+
+    ImmReleaseContext(g_ts.owner ? g_ts.owner : g_ts.hwnd, context);
+}
+
 void uiTabSearchKey(UINT message, WPARAM wParam, LPARAM lParam)
 {
     if (!g_ts.hwnd || !uiTabSearchIsOpen())
@@ -1295,14 +1542,25 @@ void uiTabSearchKey(UINT message, WPARAM wParam, LPARAM lParam)
     g_ts.caret_on = 1;
 
     if (message == WM_KEYDOWN) {
+        int ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        int shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+
         switch (wParam) {
-        case VK_UP:    tsMoveSelection(-1); break;
-        case VK_DOWN:  tsMoveSelection(1); break;
-        case VK_PRIOR: tsMoveSelectionPage(-1); break;
-        case VK_NEXT:  tsMoveSelectionPage(1); break;
-        case VK_HOME:  tsSelectEdge(1); break;
-        case VK_END:   tsSelectEdge(0); break;
-        case VK_TAB:   tsTabFocus((GetKeyState(VK_SHIFT) & 0x8000) != 0); break;
+        case VK_UP:    tsMoveSelection(-1); return;
+        case VK_DOWN:  tsMoveSelection(1); return;
+        case VK_PRIOR: tsMoveSelectionPage(-1); return;
+        case VK_NEXT:  tsMoveSelectionPage(1); return;
+        case VK_HOME:
+        case VK_END:
+            /* The caret in the field, the list edge everywhere else (the same
+             * split the address/find fields use). */
+            if (g_ts.focus_kind != TS_FOCUS_SEARCH) {
+                tsSelectEdge(wParam == VK_HOME);
+                return;
+            }
+            tsAfterEdit(uiTextEditKey(&g_ts.query, (int)wParam, 0, ctrl, shift));
+            return;
+        case VK_TAB:   tsTabFocus(shift); return;
         case VK_RETURN:
             if (g_ts.focus_kind == TS_FOCUS_SEARCH) {
                 int first = tsFirstItemRow();
@@ -1320,58 +1578,30 @@ void uiTabSearchKey(UINT message, WPARAM wParam, LPARAM lParam)
             } else {
                 tsActivate(g_ts.selected);
             }
-            break;
+            return;
         case VK_ESCAPE:
             uiTabSearchClose();
-            break;
+            return;
         default:
             break;
         }
 
+        /* Editing keys (Backspace/Delete/Left/Right/Ctrl+A/C/X/V) go to the
+         * field; anything else is not a command. */
+        g_ts.focus_kind = TS_FOCUS_SEARCH;
+        tsAfterEdit(uiTextEditKey(&g_ts.query, (int)wParam, 0, ctrl, shift));
         return;
     }
 
     if (message == WM_CHAR) {
         unsigned int ch = (unsigned int)wParam;
-        size_t len = strlen(g_ts.query);
+
+        if (ch < 0x20 || ch == 0x7F)
+            return;     /* Backspace/Delete arrive as WM_KEYDOWN */
 
         /* Typing always belongs to the filter: return the tab stop to the
          * search field even when Tab had moved it to an item or its close. */
         g_ts.focus_kind = TS_FOCUS_SEARCH;
-
-        if (ch == 8 || ch == 127) {
-            if (len > 0)
-                g_ts.query[len - 1] = 0;
-        } else if (ch >= 0x20 && ch != 0x7F) {
-            /* WM_CHAR is one UTF-16 unit; encode it as UTF-8 so CJK queries
-             * match the UTF-8 titles/urls. Surrogates are dropped - they only
-             * occur outside the BMP, and a query rarely needs them. */
-            char encoded[4] = { 0 };
-            int n = 0;
-
-            if (ch < 0x80) {
-                encoded[n++] = (char)ch;
-            } else if (ch < 0x800) {
-                encoded[n++] = (char)(0xC0 | (ch >> 6));
-                encoded[n++] = (char)(0x80 | (ch & 0x3F));
-            } else if (ch < 0xD800 || ch > 0xDFFF) {
-                encoded[n++] = (char)(0xE0 | (ch >> 12));
-                encoded[n++] = (char)(0x80 | ((ch >> 6) & 0x3F));
-                encoded[n++] = (char)(0x80 | (ch & 0x3F));
-            }
-
-            if (n > 0 && len + (size_t)n < sizeof(g_ts.query)) {
-                memcpy(g_ts.query + len, encoded, (size_t)n);
-                g_ts.query[len + n] = 0;
-            }
-        } else {
-            return;
-        }
-
-        tsRebuildRows();
-        g_ts.scroll_y = 0;      /* a new filter starts at the top */
-        tsScrollToSelection();
-        tsClampScroll();
-        tsRender();
+        tsAfterEdit(uiTextEditKey(&g_ts.query, 0, ch, 0, 0));
     }
 }

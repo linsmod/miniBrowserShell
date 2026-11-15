@@ -123,7 +123,7 @@ static void dialogRender(UiDialog* d)
         uiStrokeRoundRect(p, box, uiThemeScale(d->theme, 6), d->theme->border,
                           1.0f);
         uiTextEditPaint(&d->edit, p, d->theme, d->theme->font_ui, box, "",
-                        d->theme->text, d->theme->hover);
+                        d->theme->text, d->theme->hover, 1);
     }
 
     {

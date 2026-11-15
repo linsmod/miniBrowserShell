@@ -23,7 +23,7 @@ MiniShell 的可执行脚本都在 `browsershell/tools/`（构建目录 `browser
 | `browsershell/tools/newtab-open-check.ps1` | `--new-tab` / Ctrl+T 打开新标签不崩 |
 | `browsershell/tools/newtab-slot-check.ps1` | 新标签落在标签条最右侧 |
 | `browsershell/tools/startup-check.ps1` | On startup（新标签页/继续会话/指定页面）+ 旧键迁移 |
-| `browsershell/tools/tabsearch-check.ps1` | 标签搜索弹窗：加载中不被关闭、键盘激活、按钮复位 |
+| `browsershell/tools/tabsearch-check.ps1` | 标签搜索弹窗：加载中不被关闭、键盘激活、按钮复位、过滤框（`UiTextEdit`：键入/退格/IME 提交） |
 | `browsershell/tools/tabsearch-live-check.ps1` | 打开着的标签搜索列表跟随新建/关闭标签 |
 | `browsershell/tools/tab-close-slide-check.ps1` | 关闭标签时的宽度冻结与滑动 |
 | `browsershell/tools/last-tab-close-check.ps1` | 关掉最后一个标签会关闭窗口 |
@@ -31,7 +31,7 @@ MiniShell 的可执行脚本都在 `browsershell/tools/`（构建目录 `browser
 | `browsershell/tools/address-uiedit-check.ps1` | 地址栏/查找框的 UiTextEdit（键入、点击 caret、IME、查找） |
 | `browsershell/tools/shortcut-check.ps1` | 快捷键表（`src/ui_shortcut.h`）：`ctrl+T` / `ctrl+shift+A` / `ctrl+A` / `ctrl+shift+T` 的精确掩码派发 |
 | `browsershell/tools/shell-api-check.ps1` | 视图侧主机服务表 + SQLite 存储（迁移、只读容器键、查询、重启持久化、下载记录入库/中断、panel/popup/子菜单） |
-| `browsershell/tools/test-all.ps1` | 全套 headless 回归（25 个脚本并行跑，默认 4 并发）：`-Jobs` / `-Only a,b` / `-TimeoutSec` / `-List`；退出码 0 表示全过。实测 `-Jobs 6` 52.8 s（串行约 276 s） |
+| `browsershell/tools/test-all.ps1` | 全套 headless 回归（25 个脚本并行跑，默认 4 并发）：`-Jobs` / `-Only a,b` / `-TimeoutSec` / `-List`；退出码 0 表示全过。实测 `-Jobs 6` 56.2 s（串行约 294 s） |
 | `browsershell/tools/context-menu-check.ps1` | 三处上下文菜单非模态：`AGB_TEST_TAB_MENU` / `AGB_TEST_PAGE_MENU` / `AGB_TEST_INSPECT_MENU` 开菜单 + `AGB_TEST_MENU_PICK` 选行，断言 open → after → choice 顺序与动作（复制标签 / 新标签打开链接 / 退出标记） |
 | `browsershell/tools/backend-abi-check.ps1` | 后端 ABI 守卫：现场编译 `tools/backend-abi/old_abi.c`（45 项、声明 abi=1）作为 DLL，断言被拒绝、说明原因、回退内置引擎、标签仍能建、无崩溃报告 |
 | `browsershell/tools/agave-internal-page-check.ps1` | 外部后端（`agaveengine.dll`）显示内部页：`newtab`/`downloads` 走 `host->res()` + `load_html`，断言页面脚本执行过、表面不是占位帧；DLL 不在时 SKIP |

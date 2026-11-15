@@ -69,6 +69,19 @@ int  uiTabSearchSurface(const unsigned char** bits, int* width, int* height);
 /* Keyboard from the shell's loop: WM_KEYDOWN and WM_CHAR. */
 void uiTabSearchKey(UINT message, WPARAM wParam, LPARAM lParam);
 
+/* IME from the shell's loop: WM_IME_STARTCOMPOSITION / _COMPOSITION /
+ * _ENDCOMPOSITION. The popup is never focused, so the candidate window is
+ * anchored to the field's caret on the owner's IME context. */
+void uiTabSearchIme(UINT message, LPARAM flags);
+
+/* Insert UTF-8 at the caret through the same path typing and paste use (the
+ * headless hook uses it too). */
+void uiTabSearchInsertText(const char* utf8);
+
+/* Drive the composition preview (commit = 0) or commit it (commit = 1) without
+ * a real IME; the headless hook uses this. */
+void uiTabSearchComposition(const char* utf8, int commit);
+
 /* Wheel from the shell's loop (the layered popup is never focused, so the
  * wheel can land on the page instead of the list). delta is WHEEL_DELTA units. */
 void uiTabSearchWheel(int delta);

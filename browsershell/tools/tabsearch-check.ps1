@@ -12,6 +12,10 @@
 # the old "match by URL" activation picked the first new-tab page instead of the
 # selected one.
 #
+# Case 3: the filter is the shared offscreen field (UiTextEdit), not a private
+# char buffer: typing through WM_CHAR, Backspace through WM_KEYDOWN and an IME
+# composition commit all land in the same query.
+#
 #   pwsh -File tools\tabsearch-check.ps1
 param(
     [int]$Timeout = 20000
@@ -121,9 +125,45 @@ try {
     } finally {
         Stop-Shell $run
     }
+
+    # --- 3. the filter is UiTextEdit: keys, Backspace and composition -------
+    Remove-Item Env:AGB_TEST_TABSEARCH_ACTIVATE, Env:AGB_TEST_EXTRA_TABS -ErrorAction SilentlyContinue
+    $env:AGB_TEST_TABSEARCH = '1'
+    $env:AGB_TEST_TABSEARCH_KEYS = 'zz'
+    $env:AGB_TEST_TABSEARCH_BACK = '1'
+    $env:AGB_TEST_TABSEARCH_COMPOSE = 'ab'
+    $run = Start-Shell -Tag 'filter'
+
+    try {
+        Start-Sleep -Seconds 3
+        $lines = Read-New $run
+        $text = ($lines -join "`n")
+
+        if ($run.shell.HasExited) {
+            $problems += "the shell exited while typing in the filter (exit $($run.shell.ExitCode))"
+        }
+        if ($text -notmatch 'tab search: query="zz"') {
+            $problems += 'filter: WM_CHAR typing did not reach the field'
+        }
+        if ($text -notmatch 'tab search: query="z" rows=') {
+            $problems += 'filter: Backspace did not delete one codepoint'
+        }
+        if ($text -notmatch 'tab search: query="zab"') {
+            $problems += 'filter: the IME composition commit did not append'
+        }
+        if ($text -notmatch '(?s)query="zz".*query="z".*query="zab"') {
+            $problems += 'filter: the edit sequence ran out of order'
+        }
+
+        "case filter: typed=$([bool]($text -match 'query="zz"')) backspace=$([bool]($text -match 'query="z" rows=')) compose=$([bool]($text -match 'query="zab"'))"
+    } finally {
+        Stop-Shell $run
+    }
 } finally {
     Remove-Item Env:AGB_SHELL_HIDDEN, Env:AGB_TEST_TABSEARCH, `
-        Env:AGB_TEST_TABSEARCH_ACTIVATE, Env:AGB_TEST_EXTRA_TABS -ErrorAction SilentlyContinue
+        Env:AGB_TEST_TABSEARCH_ACTIVATE, Env:AGB_TEST_EXTRA_TABS, `
+        Env:AGB_TEST_TABSEARCH_KEYS, Env:AGB_TEST_TABSEARCH_BACK, `
+        Env:AGB_TEST_TABSEARCH_COMPOSE -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 }
 

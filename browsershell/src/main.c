@@ -7373,6 +7373,13 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
     if (g_cur &&
         (message == WM_IME_STARTCOMPOSITION || message == WM_IME_COMPOSITION ||
          message == WM_IME_ENDCOMPOSITION)) {
+        /* The tab-search popup is the topmost surface and never gets focus; its
+         * field is an offscreen UiTextEdit like the address/find fields. */
+        if (uiTabSearchIsOpen()) {
+            uiTabSearchIme(message, lParam);
+            return 0;
+        }
+
         if (g_cur->addressActive) {
             addressFieldIme(g_cur, message, lParam);
             return 0;
@@ -10967,7 +10974,7 @@ static int uiShotMain(void)
         uiTextEditPaint(&edit, textList, &chrome.theme,
                         chrome.theme.font_address, uiRectMake(0, 0, 120, 24),
                         "Search or enter address", chrome.theme.text,
-                        chrome.theme.text_faint);
+                        chrome.theme.text_faint, 1);
         uiCheck("textedit-scrolls-to-caret", edit.scroll_x > 0);
         uiCheck("textedit-paint-commands", uiPaintCommandCount(textList) > 0);
         uiPaintFree(textList);
@@ -10992,7 +10999,7 @@ static int uiShotMain(void)
         uiTextEditPaint(&edit, textList, &chrome.theme,
                         chrome.theme.font_address, uiRectMake(0, 0, 120, 24),
                         "Search or enter address", chrome.theme.text,
-                        chrome.theme.text_faint);
+                        chrome.theme.text_faint, 1);
         /* clip + text + composition + underline + caret + clip reset */
         uiCheck("textedit-composition-paints", uiPaintCommandCount(textList) == 6);
         uiPaintFree(textList);
@@ -16230,6 +16237,44 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
 
         agbLog(AGB_LOG_SHELL, "test: opening tab search at startup");
         toggleTabSearchPopup();
+
+        /* AGB_TEST_TABSEARCH_TEXT=<text> / _COMPOSE=<text>: type into the filter
+         * (UTF-8, so CJK is allowed) and drive the IME composition preview the
+         * same way typing and a real IME do. */
+        {
+            const char* typed = getenv("AGB_TEST_TABSEARCH_TEXT");
+            const char* compose = getenv("AGB_TEST_TABSEARCH_COMPOSE");
+            const char* keys = getenv("AGB_TEST_TABSEARCH_KEYS");
+            const char* back = getenv("AGB_TEST_TABSEARCH_BACK");
+
+            if (typed && typed[0]) {
+                agbLog(AGB_LOG_SHELL, "test: tab search typing %s (pid=%lu)", typed,
+                       (unsigned long)GetCurrentProcessId());
+                uiTabSearchInsertText(typed);
+            }
+
+            /* WM_CHAR path: what a keyboard (and the shell loop) delivers. */
+            if (keys && keys[0]) {
+                const char* p;
+
+                for (p = keys; *p; ++p)
+                    uiTabSearchKey(WM_CHAR, (WPARAM)(unsigned char)*p, 0);
+            }
+
+            if (back && back[0] && atoi(back) > 0) {
+                int i;
+
+                for (i = 0; i < atoi(back); ++i)
+                    uiTabSearchKey(WM_KEYDOWN, VK_BACK, 0);
+            }
+
+            if (compose && compose[0]) {
+                agbLog(AGB_LOG_SHELL, "test: tab search compose %s (pid=%lu)", compose,
+                       (unsigned long)GetCurrentProcessId());
+                uiTabSearchComposition(compose, 0);
+                uiTabSearchComposition(compose, 1);
+            }
+        }
 
         /* AGB_TEST_TABSEARCH_ACTIVATE=<item>: drive the popup's own keyboard
          * path (Down to the item, Enter) so activation can be tested headlessly. */

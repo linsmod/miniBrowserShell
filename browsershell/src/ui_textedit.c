@@ -415,7 +415,8 @@ int uiTextEditCaretX(const UiTextEdit* edit, const UiTheme* theme,
 
 void uiTextEditPaint(UiTextEdit* edit, UiPainter* painter, const UiTheme* theme,
                      const UiFont* font, UiRect box, const char* placeholder,
-                     unsigned text_argb, unsigned placeholder_argb)
+                     unsigned text_argb, unsigned placeholder_argb,
+                     int caret_visible)
 {
     int caret_x;
     int total_w;
@@ -489,11 +490,12 @@ void uiTextEditPaint(UiTextEdit* edit, UiPainter* painter, const UiTheme* theme,
                    text_argb);
     }
 
-    uiFillRect(painter,
-               uiRectMake(box.x + caret_x - edit->scroll_x,
-                          box.y + uiThemeScale(theme, 1),
-                          uiThemeScale(theme, 1), box.h - uiThemeScale(theme, 2)),
-               theme->text);
+    if (caret_visible)
+        uiFillRect(painter,
+                   uiRectMake(box.x + caret_x - edit->scroll_x,
+                              box.y + uiThemeScale(theme, 1),
+                              uiThemeScale(theme, 1), box.h - uiThemeScale(theme, 2)),
+                   theme->text);
 
     uiPainterClipReset(painter);
 }

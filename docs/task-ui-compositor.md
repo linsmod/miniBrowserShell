@@ -953,6 +953,22 @@ headless 不覆盖真实菜单点选）现在都解决了：应用菜单在 S3c 
 "open → after open → choice" 的顺序和结果（复制标签 / 新标签打开链接 / 退出标记）。
 实测 2.6 s。
 
+## 已完成：三个搜索框统一到 UiTextEdit（2026-11-15）
+
+地址栏和查找框一直是 `UiTextEdit`，标签搜索的过滤框却还是自己的 `char query[128]`
+（只能末尾追加和退格，没有选区/拖选/光标移动/剪贴板/IME 合成）。现在它也是
+`UiTextEdit`：
+
+- 过滤框的绘制走 `uiTextEditPaint`（新增 `caret_visible` 参数，闪烁仍由弹窗的
+  `caret_on` 定时器控制）；
+- 键：`WM_KEYDOWN` 的编辑键（Backspace/Delete/Left/Right/Ctrl+A/C/X/V）先过
+  `uiTextEditKey`，Up/Down/Prior/Next 仍归列表；`Home/End` 在字段里移光标、
+  在列表项上跳到首/尾；
+- 剪贴板：弹窗自己读写 `CF_UNICODETEXT`（与地址栏相同的语义）；
+- IME：`uiTabSearchIme()` 由壳在 `shellProcInner` 把 `WM_IME_*` 转进来，合成串画在
+  字段里，候选窗按字段 caret 定位（弹窗不取焦点，上下文用 owner 窗口）；
+- 无头验证：`tabsearch-check` 新增 case 3（`AGB_TEST_TABSEARCH_KEYS`/`_BACK`/`_COMPOSE`）。
+
 ## 恢复指引
 - surface 模型（菜单/标签搜索/对话框）的设计和待确认的行为变化见
   `docs/design-surface-manager.md`；实现前先读它。

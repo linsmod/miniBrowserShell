@@ -28,27 +28,27 @@
 ## 全套：tools/test-all.ps1（2026-11-15）
 
 ```powershell
-pwsh -File tools\test-all.ps1 -Jobs 6      # 25/25 PASS，墙钟 52.8 s
+pwsh -File tools\test-all.ps1 -Jobs 6      # 25/25 PASS，墙钟 56.2 s
 ```
 
-同一台机器、同一天，串行合计约 276 s；每个脚本独立 profile，共用 `shell.log` 时按 pid 过滤。
+同一批运行：串行合计约 294 s；每个脚本独立 profile，共用 `shell.log` 时按 pid 过滤。
 单脚本实测（同一批次，含 PowerShell 启动与进程冷启动）：
 
 | 脚本 | 实测 | 脚本 | 实测 |
 |---|---|---|---|
-| `address-uiedit-check` | 32.4 s | `shortcut-check` | 18.7 s |
-| `zoom-check` | 27.0 s | `startup-check` | 14.9 s |
-| `shell-api-check` | 26.8 s | `favicon-check` | 14.5 s |
-| `null-engine-check` | 22.0 s | `tabsearch-check` | 13.6 s |
-| `navguard-check` | 13.5 s | `agave-internal-page-check` | 13.2 s |
-| `newtab-check` | 10.6 s | `backend-abi-check` | 9.8 s |
-| `newtab-slot-check` | 7.3 s | `tabsearch-live-check` | 7.3 s |
-| `settings-check` | 6.2 s | `scale-check` | 5.8 s |
-| `newtab-open-check` | 5.3 s | `tab-close-slide-check` | 5.3 s |
-| `crash-report-check` | 4.7 s | `last-tab-close-check` | 4.3 s |
-| `settings-restore-check` | 3.3 s | `inspect-check` | 3.2 s |
-| `window-frame-check` | 2.9 s | `context-menu-check` | 2.6 s |
-| `layered-dib-check` | 1.2 s | | |
+| `address-uiedit-check` | 33.9 s | `zoom-check` | 33.2 s |
+| `shell-api-check` | 30.7 s | `null-engine-check` | 23.5 s |
+| `shortcut-check` | 19.8 s | `tabsearch-check` | 19.3 s |
+| `startup-check` | 15.7 s | `favicon-check` | 15.2 s |
+| `agave-internal-page-check` | 13.7 s | `navguard-check` | 13.6 s |
+| `newtab-check` | 9.7 s | `backend-abi-check` | 9.4 s |
+| `newtab-slot-check` | 7.4 s | `tabsearch-live-check` | 7.4 s |
+| `scale-check` | 5.5 s | `newtab-open-check` | 5.4 s |
+| `tab-close-slide-check` | 4.8 s | `crash-report-check` | 4.6 s |
+| `settings-check` | 4.3 s | `last-tab-close-check` | 4.2 s |
+| `settings-restore-check` | 3.5 s | `context-menu-check` | 2.9 s |
+| `window-frame-check` | 2.8 s | `inspect-check` | 2.3 s |
+| `layered-dib-check` | 1.4 s | | |
 
 ## 备注
 

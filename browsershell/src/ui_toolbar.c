@@ -72,7 +72,7 @@ static void paintAddress(const UiToolbarPaint* ctx, UiPainter* painter)
             uiTextEditPaint((UiTextEdit*)ctx->address_edit, painter, theme,
                             theme->font_address, text_rect,
                             "Search or enter address", theme->text,
-                            theme->text_faint);
+                            theme->text_faint, 1);
         } else {
             const char* text = ctx->model->address[0] ? ctx->model->address
                                                       : "Search or enter address";
