@@ -96,6 +96,35 @@ backend dll: falling back to the built-in engine
 - 加载行的 `abi=` 与 `browsershell/src/agave_webview.h` 的 `AGW_ABI_VERSION` 相同
   （现在是 2）；不相同说明 DLL 是旧头文件编的，重编后再拷。
 - 标签能创建（`tab create index=...`），窗口不白、不崩。
+
+## 4.1 内部页（`minishell://`）是视图的责任
+
+壳**不拦** `minishell://`（`docs/design-shell-host-api.md` §3.4）：视图自己调
+`host->res("minishell://newtab.html")` 取默认内容再渲染。适配器没做这一步时，
+`minishell://newtab` 会被原样交给引擎，引擎没有这个 scheme → 视图停在空文档占位帧
+（agave 是 "AGAVE LOCAL RENDERER"），看起来像渲染坏了。
+
+`agave_engine.c` 的 `ae_navigate_internal()` 已经按这个契约实现：
+`newtab` / `settings` / `downloads` → `res()` → `load_html`，未知内部页给 not found。
+适配器为此镜像了 `ShellHost` 到 `res` 为止的前缀（用表头的 `size` 判断能不能读）。
+
+验隐藏运行（`tools/agave-internal-page-check.ps1` 是同一套断言）：
+
+```
+[agave] internal page minishell://newtab len=4768 (host->res minishell://newtab.html)
+[agave] message: __agb_newtab_get__        <- 页面脚本真的跑了，桥装上了
+```
+
+页面把 HTML 写出来，用于排查引擎侧问题：
+
+```powershell
+$env:AGAVE_DUMP_INTERNAL = "$env:TEMP\settings.html"
+```
+
+**已知引擎问题**：`minishell://settings` 在 libagave 里必崩
+（`libagave.dll+0x207a`，`read 0xffffffffffffffff`），用 agave 自己的
+`agave_view_host.exe` 加载同一 HTML 同样 3/3 崩，删掉 `<style>` 就不崩。
+与外壳无关，见 `issues/agave-settings-page-av.md`。
 - 页面是否真的渲染要看后端：给 agave 跑 `AGB_TEST_NULL_DUMP=<png>` 可以把当前视图
   的 `paint_to` 结果存成图（这个钩子对任何后端都生效）。
 

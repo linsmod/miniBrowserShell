@@ -32,6 +32,7 @@ MiniShell 的可执行脚本都在 `browsershell/tools/`（构建目录 `browser
 | `browsershell/tools/shortcut-check.ps1` | 快捷键表（`src/ui_shortcut.h`）：`ctrl+T` / `ctrl+shift+A` / `ctrl+A` / `ctrl+shift+T` 的精确掩码派发 |
 | `browsershell/tools/shell-api-check.ps1` | 视图侧主机服务表 + SQLite 存储（迁移、只读容器键、查询、重启持久化） |
 | `browsershell/tools/backend-abi-check.ps1` | 后端 ABI 守卫：现场编译 `tools/backend-abi/old_abi.c`（45 项、声明 abi=1）作为 DLL，断言被拒绝、说明原因、回退内置引擎、标签仍能建、无崩溃报告 |
+| `browsershell/tools/agave-internal-page-check.ps1` | 外部后端（`agaveengine.dll`）显示内部页：`newtab`/`downloads` 走 `host->res()` + `load_html`，断言页面脚本执行过、表面不是占位帧；DLL 不在时 SKIP |
 | `browsershell/tools/null-engine-check.ps1` | 视图后端：env / 保存的 null / 旧的 offline 名 / 保存的 engine + NullEngineOps 的 DLL 加载与表面渲染 |
 | `browsershell/tools/favicon-check.ps1` | favicon 解码、缓存、下载中关标签 |
 | `browsershell/tools/zoom-check.ps1` | 页面缩放的着色高度与 dpr |

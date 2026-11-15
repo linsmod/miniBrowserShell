@@ -58,6 +58,7 @@ MiniShell 是 miniblink 132 的桌面浏览器外壳（`src/` 下的 `agave_webv
 | `tools/shortcut-check.ps1` | 快捷键表（`src/ui_shortcut.h`）按精确掩码派发：`AGB_TEST_KEY` + `AGB_TEST_MODS` 强制一次合成按键的修饰键掩码（不动真实键盘），断言 `ctrl+T` 导航到 `minishell://newtab`、`ctrl+shift+A` 开标签搜索、`ctrl+A` **不**开、`ctrl+shift+T` 恢复刚关的标签 |
 | `tools/shell-api-check.ps1` | 视图侧主机服务表（`ShellHost`）+ SQLite 存储：旧 `history.txt`/`bookmarks.txt`/`session.txt` 首次导入、容器键只读、`query/action/res` 可用、重启后历史与书签仍在 |
 | `tools/backend-abi-check.ps1` | 后端 ABI 守卫：现场用 `cl` 编译 `tools/backend-abi/old_abi.c`（45 项、声明 `abi_version=1` 的表）当 DLL，断言被拒绝、日志说明原因、回退内置引擎、标签仍能建、无崩溃报告（旧表被调用第 46 项 = 真实崩溃） |
+| `tools/agave-internal-page-check.ps1` | 外部后端能显示内部页：用 `build-msvc\Release\agaveengine.dll` 跑 `minishell://newtab`/`downloads`，断言 `internal page … len=`（走了 `host->res()`）、页面脚本真的执行（`__agb_newtab_get__`）、表面 dump 不是空占位帧；DLL 不在就 SKIP。`minishell://settings` 是引擎侧崩溃，见 `issues/agave-settings-page-av.md` |
 | `tools/window-frame-check.ps1` | 页面只让出 1-2px 的外壳条（控件跨线程，不能把命中测试交回）：隐藏壳里断言页面四周内缩 1..6px、外壳边缘 `WM_NCHITTEST` 返回 `HTLEFT/HTBOTTOM`、内容区 `HTCLIENT`，页面自身边缘仍回 `HTTRANSPARENT` |
 | `tools/gen-shell-version.ps1` | 构建前生成 `build-msvc/generated/shell_version.h`（tag 或 6 位 commit，脏树加 `-dirty`） |
 
