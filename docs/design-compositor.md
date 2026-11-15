@@ -99,8 +99,14 @@ P2：
   时才画，真引擎有自己的子窗口），导航/重载/查找/缩放后由 `repaintPage()` 同步刷新。
   表面是一块品牌面板，逐条列出外壳调用视图 API 的记录——写下一个引擎的参考。
   `null-engine-check` 断言 null 0 个页面窗口、引擎 1 个，并 dump 该表面为 PNG。
-  这验证了“没有页面窗口也能布局/绘制/输入”，但**真引擎的 P2b（帧作为层、
-  删 `MiniShellViewHost`、IME 转交）仍未开始**。
+  这验证了“没有页面窗口也能布局/绘制/输入”。
+  实施结果 P2b（2026-11-16）：真引擎走同一条路——`MiniShellViewHost` 变成 message-only
+  窗口、`agave_webview_hwnd()` 返回 NULL、`paintShell` 无条件把 view 的 DIB 合成进背板；
+  指针/键/IME 经 ABI 3 的 `agave_webview_input_*` 交给 view，页面按下时外壳 `SetCapture`
+  维持拖选。验收：`page-layer-check`（页面在背板上、不盖 chrome）、`page-input-check`
+  （点击与按键到达页面监听器）、`window-leak-check`、`window-frame-check`（无子窗口）、
+  `null-engine-check`（engine 也 0 个页面窗口），全套 28 个脚本全绿。光标形状仍是已知缺口
+  （`mbGetCursorInfoType` 离屏恒 -1），真实拖选/IME 只能人工确认。
 
 ## 6. 选项
 

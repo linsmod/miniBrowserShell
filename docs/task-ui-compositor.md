@@ -35,7 +35,7 @@
 | B4 | surface + FocusManager + ring（纯逻辑，headless 可测） | 进行中（S1–S3 完成，S4a 菜单登记；S4b 去模态待专项，2026-11-14） |
 | B5 | 加速器表 + 键事件管线 | 未开始 |
 | B6 | 动效：`UiAnim` + 单时钟，接到 ring/surface | 进行中（hover 淡入、关闭滑动、打开/压缩、`+` 跟随，2026-11-14） |
-| B7 | 合成器最小闭环（页面纹理 + chrome 列表 + 一个 overlay 层） | 未开始 |
+| B7 | 合成器最小闭环（页面纹理 + chrome 列表 + 一个 overlay 层） | 进行中（P1 脏区、P2 页面成层完成 2026-11-16；P3 overlay 入窗未开始） |
 | B8 | 第二后端（SDL/GL）只是换执行器 | 未开始 |
 
 ## 当前阶段 B0.1 的范围与验收
@@ -892,21 +892,21 @@ WM_CHAR/WM_KEYDOWN 转发给 `uiTextEditKey`）已经实现并跑到"按键注�
 目标形态只有一种：**引擎不创建控件窗口**，帧以像素交给宿主（`docs/arch-mb-offscreen.md`）。
 `mb_view.c` 已经改成这条路，并且是默认：
 
-- 创建：`mbCreateWebView()` + 宿主自己的子窗口 `MiniShellViewHost`（WndProc 仍是
-  `mbvViewProc`，`originalProc` 为空）；`mbSetAutoDrawToHwnd(FALSE)`，引擎只回调不直接上屏。
-- 绘制：`mbOnPaintUpdated` 里 `BitBlt` 到每个 view 自己的 DIB（`fbDc`），`WM_PAINT` 再从 DIB
-  贴到窗口；`WM_ERASEBKGND` 返回 1 防闪。首次布局按文档 §6 在加载前 `mbSetZoomFactor(1.0f)`
-  并做一次真实 `mbResize`。
-- 尺寸：`agave_webview_set_rect` 同时 `mbResize`（引擎内部）和 `viewFramebufferResize`（宿主 DIB）；
-  `SetWindowPos` 只移动宿主窗口。
-- 输入：宿主窗口收到 `WM_MOUSE*` / `WM_KEY*` / `WM_CHAR` 后转 `mbFireMouseEvent` /
-  `mbFireKeyDownEvent` / `mbFireKeyPressEvent`，滚轮转 `mbFireMouseWheelEvent`；
-  IME 相关消息走 `mbFireWindowsMessage`。鼠标消息转完后仍继续走原来的处理（`mbSetFocus`、
-  右键菜单），不会吞掉它们。
-- 解耦：`view_backend.h` 决定 backend（`engine` / `offline`）；以后其它引擎只换 backend 实现，
-  外壳与 `AgaveWebView` 接口不变（下一步是把 45 个入口收进 vtable，见下）。
+- 创建：`mbCreateWebView()` + 一个 message-only 窗口（类 `MiniShellViewHost`）接引擎投递的回调
+  （B7 P2b 之前它是可见子窗口）；`mbSetAutoDrawToHwnd(FALSE)`，引擎只回调不直接上屏。
+- 绘制：`mbOnPaintUpdated` 里 `BitBlt` 到每个 view 自己的 DIB（`fbDc`）并 invalidate 父窗口那一块；
+  外壳 `paintShell` 的 `paintPageLayer` 把 DIB 合成进背板。首次布局按文档 §6 在加载前
+  `mbSetZoomFactor(1.0f)` 并做一次真实 `mbResize`。
+- 尺寸：`agave_webview_set_rect` 同时 `mbResize`（引擎内部）和 `viewFramebufferResize`（view DIB）。
+- 输入：外壳窗口收到 `WM_MOUSE*` / `WM_KEY*` / `WM_CHAR` / `WM_MOUSEWHEEL` / `WM_IME_*` 后经
+  `agave_webview_input_mouse/_key/_ime`（ABI 3）交给 view；view 内部按原来的 `mbFire*` 翻译，
+  点击页面时 `mbSetFocus`、右键菜单（`viewMaybeContextMenu`）也在这条路径里。页面按下时外壳
+  `SetCapture`，拖选移出窗口仍继续。
+- 解耦：`view_backend.h` 决定 backend（`engine` / `null` / 外部 DLL）；其它引擎只换 backend 实现，
+  外壳与 `AgaveWebView` 接口不变（45 个入口已收进 vtable，见下）。
 - 唯一实现：旧的“引擎控件窗口”路径（`AGB_SHELL_VIEW`、`mbCreateWebWindowEx`、
-  `mbGetHostHWND`、`originalProc`）已于 2026-11-15 删除，`MiniShellViewHost` 是唯一的宿主窗口。
+  `mbGetHostHWND`、`originalProc`）已于 2026-11-15 删除；`MiniShellViewHost` 类现在是
+  **message-only** 窗口（B7 P2b，2026-11-16），客户区里没有任何子窗口。
 
 验证：
 
@@ -968,6 +968,41 @@ headless 不覆盖真实菜单点选）现在都解决了：应用菜单在 S3c 
 - IME：`uiTabSearchIme()` 由壳在 `shellProcInner` 把 `WM_IME_*` 转进来，合成串画在
   字段里，候选窗按字段 caret 定位（弹窗不取焦点，上下文用 owner 窗口）；
 - 无头验证：`tabsearch-check` 新增 case 3（`AGB_TEST_TABSEARCH_KEYS`/`_BACK`/`_COMPOSE`）。
+
+## 已完成：B7 P2b — 页面成层（2026-11-16）
+
+三片，各自提交：
+
+1. **P2b.1 输入入口（`bc8a7a2`）**：`AgaveViewOps` 尾部加 `input_mouse` / `input_key` /
+   `input_ime`，`AGW_ABI_VERSION` 3；`mbv_input_*` 与 `mbvViewProc` 共用 `viewCapturedInput`
+   和 `viewMaybeContextMenu`，两条路径不会漂移。NullEngineOps 把事件记在它的面板上。当时没有
+   调用方，运行时行为不变。
+2. **P2b.2 外壳接线（`e9007ea`）**：content 矩形内的指针事件变成页面坐标交给 view，键和 IME 在
+   页面拥有键盘时转发；`AGB_TEST_PAGE_INPUT` 强制走新路径，`AGB_TEST_PAGE_CLICK` /
+   `AGB_TEST_PAGE_KEYS` 从消息循环往壳窗口 Post 一次真实点击和 `WM_CHAR`，页面把监听器看到的
+   结果经 `host:report:pageinput` 报回来——`tools/page-input-check.ps1` 因此能证明事件到达了
+   文档，而不只是适配层。
+3. **P2b.3 删窗口（`6090dd7`）**：`MiniShellViewHost` 变成 message-only 窗口，
+   `agave_webview_hwnd()` 返回 NULL，`paint_to` 从 view 自己的 DIB 拷贝，`set_rect` 只
+   `mbResize` + 重建 DIB；backdrop 删除（没有洞要填）；`on_focus` 改由 set/kill focus 的投递
+   路径发（没有 WM_SETFOCUS 了）。外壳：`paintPageLayer` 无条件合成、页面按下时 `SetCapture`、
+   inspect 与右键菜单坐标改用 `chrome->content`、probe 的合成输入经
+   `probeWndProc` 转发。新增 `AGB_TEST_SHELL_DUMP`（合成后的壳背板）。
+
+验证：
+
+- `tools/page-layer-check.ps1`：红色页面，PNG 中心 = 页面像素（255,0,0），工具栏区 = chrome
+  像素（未被页面盖住）。
+- `tools/page-input-check.ps1`：`forward=5 landed=2`（move/down/up + 两个字符；click 与
+  keypress 到达页面）。
+- `window-frame-check` 改成断言“没有任何子窗口”，`null-engine-check` 改成“engine 也 0 个页面
+  窗口”；全套 28 个脚本 `-Jobs 6` 40 s 全绿，`--ui-shot` exit 0。
+- probe 的 `--click 200,100` → `probeExit(document.title)` 实测输出 `CLICKED`（合成点击真的
+  进了页面）。
+
+仍是人工验证：真实鼠标拖选/滚动条/双击、光标形状（`mbGetCursorInfoType` 离屏恒 -1，
+`issues/INDEX.md` 已登记）、真 IME 候选窗、可见窗口下的观感。P3（查找条/状态气泡/元素标记
+入窗）和 P4（popup 走 surface 栈）未开始。
 
 ## 恢复指引
 - surface 模型（菜单/标签搜索/对话框）的设计和待确认的行为变化见

@@ -4817,10 +4817,9 @@ static int  g_testShellSurface;
  * tested without a page click. */
 #define TEST_HOST_ACTION_TIMER 16
 static char g_testHostAction[256];
-/* AGB_TEST_PAGE_CLICK=1 (with AGB_TEST_PAGE_INPUT=1): click the content area's
- * center and type AGB_TEST_PAGE_KEYS through the shell window - the path a real
- * pointer and keyboard take once the page is a layer instead of a window.
- * Exists to prove the forwarded path before MiniShellViewHost is removed. */
+/* AGB_TEST_PAGE_CLICK=1: click the content area's center and type
+ * AGB_TEST_PAGE_KEYS through the shell window - the path a real pointer and
+ * keyboard take now that the page is a layer instead of a window (B7 P2). */
 #define TEST_PAGE_INPUT_TIMER 17
 static char g_testPageKeys[64];
 /* One frame clock for the chrome's hover fades; armed on mouse activity and
@@ -6878,11 +6877,11 @@ static void repaintPage(void)
 /* page input forwarding (B7 P2)                                             */
 /* ------------------------------------------------------------------------- */
 
-/* 1 when the page is a layer in the shell's window instead of a child window of
- * its own, so the shell is the only one that receives pointer and key messages.
- * Until MiniShellViewHost is removed (P2b.3) the forwarded path is reachable
- * only through the headless hook AGB_TEST_PAGE_INPUT, which lets the two paths
- * be compared before the removal. */
+/* 1 when the shell is the only window and therefore has to hand the page its
+ * input (B7 P2). That is every backend now: the page is a layer in the shell's
+ * surface and agave_webview_hwnd() is NULL. The AGB_TEST_PAGE_INPUT branch is
+ * kept for a backend that still owns a window (and for the comparison runs it
+ * made possible while the two architectures coexisted). */
 static int pageInputActive(void)
 {
     Tab* tab = &g_tabs[g_activeTab];

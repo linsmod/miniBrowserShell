@@ -33,15 +33,18 @@ Win32 消息”的模式已删除（2026-11-15）。
 
 `browsershell/src/mb_view.c`：
 
-- 创建：`mbCreateWebView()` + 宿主子窗口 `MiniShellViewHost`（WndProc = `mbvViewProc`，
-  `originalProc` 为空）；`mbSetAutoDrawToHwnd(FALSE)`；首次 `mbSetZoomFactor(1.0f)` +
-  `mbResize`（文档 §6 的初始布局 workaround）。
-- 绘制：`mbOnPaintUpdated` → `BitBlt` 到每个 view 的 DIB（`fbDc/fbBitmap/fbBits`）；
-  `WM_PAINT` → `viewFramebufferPaint`；`WM_ERASEBKGND` 返回 1。
-- 尺寸：`agave_webview_set_rect` → `viewFramebufferResize` + `mbResize` + `SetWindowPos`。
-- 输入：宿主窗口的 `WM_MOUSE*`/`WM_KEY*`/`WM_CHAR`/`WM_MOUSEWHEEL` → `mbFire*`，
-  `WM_IME_*` → `mbFireWindowsMessage`；转换后仍走原来的 focus/右键菜单处理。
-- 调试：`AGB_TEST_FB_DUMP=<png>` 把宿主 DIB 存图（`framebuffer: first frame WxH` 日志）。
+- 创建：`mbCreateWebView()` + 一个 **message-only** 窗口（类 `MiniShellViewHost`，
+  父 `HWND_MESSAGE`）接引擎投递的回调；`mbSetAutoDrawToHwnd(FALSE)`；首次
+  `mbSetZoomFactor(1.0f)` + `mbResize`（文档 §6 的初始布局 workaround）。
+- 绘制：`mbOnPaintUpdated` → `BitBlt` 到每个 view 的 DIB（`fbDc/fbBitmap/fbBits`），并
+  `InvalidateRect` 父窗口那一块；`agave_webview_paint_to` 把 DIB 交给壳，
+  `paintShell` 的 `paintPageLayer` 按 `chrome->content` 合成。`agave_webview_hwnd()` 返回 NULL。
+- 尺寸：`agave_webview_set_rect` → `viewFramebufferResize` + `mbResize`（没有窗口可摆）。
+- 输入：壳窗口收到 `WM_MOUSE*`/`WM_KEY*`/`WM_CHAR`/`WM_MOUSEWHEEL`/`WM_IME_*` 后经
+  `agave_webview_input_mouse/_key/_ime`（ABI 3）交给 view；页面按下时壳 `SetCapture` 维持拖选，
+  右键菜单从转发路径的 `WM_RBUTTONUP` 打开。
+- 调试：`AGB_TEST_FB_DUMP=<png>` 存 view 的 DIB，`AGB_TEST_SHELL_DUMP=<png>` 存合成后的壳背板
+  （`page-layer-check` 用它断言页面确实在背板上）。
 - 唯一实现：没有回退开关，`mbCreateWebWindowEx` / `mbGetHostHWND` / `originalProc` 已删除。
 
 构建（只允许这个目录）：
@@ -192,5 +195,5 @@ framebuffer 已有真实首帧（`fbPainted` + 尺寸），可以按“当前尺
 | T7 B5 快捷键表 | 完成（2026-11-15）：`src/ui_shortcut.h/.c`（`UiShortcut` + `uiShortcutFind`，精确掩码）、`main.c` 的 `kShellShortcuts` / `SC_*` / `handleShortcut(command,label)`。回归：`--ui-shot` 201/201（含 7 条 `shortcut-*`）、新增 `tools/shortcut-check.ps1`（ctrl+T / ctrl+shift+A / ctrl+A / ctrl+shift+T），其余功能脚本全绿 |
 | T7 B3a 输入路由（纯逻辑） | 完成（2026-11-15）：`src/ui_input.h/.c`——`UiInputEvent`（Win32 指针消息压平：按钮/双击/滚轮刻度/mods）+ `uiInputHitTest()` 命中链（surface 栈 → chrome → 页面 → 外壳条），模态挡页面。11 条 `--ui-shot` 断言（`input-route-*`、`input-event-*`）。**不接线，运行时行为零变化**；B3b 随 B7 落地，见 `docs/design-input-routing.md` |
 | T7 B7 P1 脏区重画 | 完成（2026-11-15）：`paintShell()` 用 `BeginPaint` 的 `rcPaint` 只重画该矩形（`uiPainterClipRect`）并只 `BitBlt` 那块；新分配的背板（首帧/resize）仍全幅。`--ui-shot` 新增 3 条不变量断言：脏区非空、脏区小于半屏、**只画脏区 == 全幅重画**（逐像素比对）。`AGB_TEST_PAINT_STATS=1` 时每次绘制记 `paint: WxH of WxH area=…`（隐藏窗口不产生 WM_PAINT，只有可见会话有数） |
-| T7 B7 P2–P4 | 进行中（2026-11-15）：**P2a 完成**——null 引擎（`NullEngineOps`，`src/null_view.c`）不创建任何页面窗口，页面是外壳背板里的一层：`paintShell` 在 `tab->hwnd == NULL` 时调用 `agave_webview_paint_to` 把视图表面画进内容区，`repaintPage()` 在导航/重载/查找/缩放后同步刷新。表面是品牌面板 + 外壳调用视图 API 的记录（写下一个引擎的参考）。`null-engine-check` 断言 null 0 个页面窗口、引擎 1 个、表面 PNG 渲染成功。**P2b 未开始**：真引擎页面 DIB 作为层 + 删 `MiniShellViewHost` + 输入/光标/IME 转交。P3 查找条/状态气泡/元素标记入窗；P4 popup 走 surface 栈。见 `docs/design-compositor.md` |
+| T7 B7 P2–P4 | **P2 完成（2026-11-16）**。P2a：null 引擎没有页面窗口，页面是外壳背板里的一层。P2b：真引擎也一样——`MiniShellViewHost` 变成 message-only 窗口、`agave_webview_hwnd()` 返回 NULL、`paintShell` 无条件合成页面层，输入/焦点/IME 经 ABI 3 的 `agave_webview_input_*` 转交（页面按下时壳 `SetCapture` 维持拖选）；inspect 与右键菜单坐标改用 `chrome->content`；probe 的合成输入也走同一入口。验证：`page-layer-check`（页面层真的在背板上、不盖 chrome）、`page-input-check`（点击与按键到达页面监听器）、`window-leak-check`、`window-frame-check`（已无任何子窗口）、`null-engine-check`（engine 也 0 个页面窗口），全套 28 个脚本 `-Jobs 6` 约 40 s 全绿。**未做**：真实鼠标拖选/滚动条/IME 候选窗只能人工确认（`issues/INDEX.md` 的光标形状问题仍在：`mbGetCursorInfoType` 离屏恒 -1）。P3 查找条/状态气泡/元素标记入窗；P4 popup 走 surface 栈。见 `docs/design-compositor.md` |
 | T8 文档/基础设施 | 完成（2026-11-15）：`docs/test-timing.md`（12 个常用脚本实测 ~92 s）、`tools/INDEX.md`、`workflows/INDEX.md` + `wf-shell-headless-change.md` |

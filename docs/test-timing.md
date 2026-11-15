@@ -21,17 +21,21 @@
 | `tools/shortcut-check.ps1` | 15.5 s | 4 个 case（ctrl+T / ctrl+shift+A / ctrl+A / ctrl+shift+T），每个隐藏壳跑约 2 s |
 | `tools/shell-api-check.ps1` | 24.9 s | 主机服务表 + SQLite：迁移、只读容器键、下载入库/重启/中断；等日志就提前结束，不靠固定 sleep |
 | `tools/context-menu-check.ps1` | 2.6 s | 三处上下文菜单非模态：开菜单 + 选一行，等日志即结束 |
+| `tools/window-leak-check.ps1` | 4.1 s | 隐藏运行采样 `EnumWindows`，断言菜单/对话框没有可见窗口 |
+| `tools/page-input-check.ps1` | 2.2 s | 壳窗口合成点击 + 按键，页面回报监听器结果（B7 P2b） |
+| `tools/page-layer-check.ps1` | 2.4 s | 页面层合成进壳背板，读 PNG 像素断言 |
 
 合计约 147 s（不含 `favicon-check` / `navguard-check` / `settings-restore-check` 等长用例）。
 完整清单与并行结果见下面的“全套”。
 
-## 全套：tools/test-all.ps1（2026-11-15）
+## 全套：tools/test-all.ps1（2026-11-16）
 
 ```powershell
-pwsh -File tools\test-all.ps1 -Jobs 6      # 25/25 PASS，墙钟 57–65 s（取决于机器负载）
+pwsh -File tools\test-all.ps1 -Jobs 6      # 28/28 PASS，墙钟 39–43 s（取决于机器负载）
 ```
 
-同一批运行：串行合计约 294 s；每个脚本独立 profile，共用 `shell.log` 时按 pid 过滤。
+同一批运行：每个脚本独立 profile，也独立日志（`build-msvc\Release\logs\<script>.log`，
+`test-all` 通过 `AGB_LOG_FILE` 设置），不再共用一个 `shell.log`。
 单脚本实测（同一批次，含 PowerShell 启动与进程冷启动）：
 
 | 脚本 | 实测 | 脚本 | 实测 |

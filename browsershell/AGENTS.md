@@ -32,7 +32,7 @@ MiniShell 是 miniblink 132 的桌面浏览器外壳（`src/` 下的 `agave_webv
 
 ## 现有工具
 
-**全套回归：`pwsh -File tools\test-all.ps1`**（26 个 headless 脚本并行，`-Jobs` / `-Only` / `-List`；2026-11-16 实测 `-Jobs 6` 约 40 s 全绿）。每个脚本有自己的日志 `<exe>\logs\<script>.log`（`AGB_LOG_FILE`，由 `test-all` 设置），不再共用一个 `shell.log`。新增脚本时把它加进 `test-all.ps1` 的 `$suite`。
+**全套回归：`pwsh -File tools\test-all.ps1`**（28 个 headless 脚本并行，`-Jobs` / `-Only` / `-List`；2026-11-16 实测 `-Jobs 6` 约 40 s 全绿）。每个脚本有自己的日志 `<exe>\logs\<script>.log`（`AGB_LOG_FILE`，由 `test-all` 设置），不再共用一个 `shell.log`。新增脚本时把它加进 `test-all.ps1` 的 `$suite`。
 
 | 脚本 | 用途 |
 |---|---|
@@ -68,6 +68,8 @@ MiniShell 是 miniblink 132 的桌面浏览器外壳（`src/` 下的 `agave_webv
 | `tools/window-frame-check.ps1` | 页面只让出 1-2px 的外壳条（控件跨线程，不能把命中测试交回）：隐藏壳里断言页面四周内缩 1..6px、外壳边缘 `WM_NCHITTEST` 返回 `HTLEFT/HTBOTTOM`、内容区 `HTCLIENT`，页面自身边缘仍回 `HTTRANSPARENT` |
 | `tools/context-menu-check.ps1` | 三处上下文菜单（标签条 / 页面 / 元素标记）非模态：`AGB_TEST_TAB_MENU=<index>`、`AGB_TEST_PAGE_MENU=1`、`AGB_TEST_INSPECT_MENU=1` 从消息循环开菜单，`AGB_TEST_MENU_PICK=<id>` 让 `ui_menu_host` 走一次真实的选择路径（不动鼠标），断言 "open → after open → choice" 顺序以及复制标签 / 新标签打开链接 / 退出标记的结果 |
 | `tools/window-leak-check.ps1` | 隐藏运行不得把窗口放到桌面上：`AGB_TEST_SHELL_MENU` + `AGB_TEST_SHELL_DIALOG` 开菜单和对话框，采样 `EnumWindows` 断言该进程可见顶层窗口为 0，日志必须含 `menu popup: off-screen run` / `dialog popup: off-screen run` |
+| `tools/page-input-check.ps1` | 壳窗口收到的输入真的进了页面：`AGB_TEST_PAGE_CLICK` + `AGB_TEST_PAGE_KEYS` 往壳窗口 Post 一次 content 中心的点击和两个 `WM_CHAR`，日志要有 `page input: mouse/key ...`（转发），页面自己的监听器再经 `host:report:pageinput` 回报 `page input landed: click/keypress` |
+| `tools/page-layer-check.ps1` | 页面是壳背板里的一层：红色页面 + `AGB_TEST_SHELL_DUMP`，PNG 中心必须是页面像素、工具栏区不能被页面覆盖，日志 `test: shell surface WxH ... ok=1` |
 | `tools/gen-shell-version.ps1` | 构建前生成 `build-msvc/generated/shell_version.h`（tag 或 6 位 commit，脏树加 `-dirty`） |
 
 崩溃链路（报告 → 崩溃页）可以 headless 验证，不要开窗口：
@@ -86,9 +88,13 @@ MiniShell 是 miniblink 132 的桌面浏览器外壳（`src/` 下的 `agave_webv
 
 ## 引擎侧已知坑（会静默失败）
 
-- **视图只有 framebuffer 一种**：引擎用 `mbCreateWebView()`（不建窗口），帧在
-  `mbOnPaintUpdated` 里拷进宿主的 DIB，`WM_PAINT` 再贴到 `MiniShellViewHost`；输入由宿主窗口
-  翻译成 `mbFire*`。旧的控件窗口路径已删除；`AGB_TEST_FB_DUMP=<png>` 可把宿主 DIB 存图核对像素。
+- **视图没有窗口，页面是壳背板里的一层**：引擎用 `mbCreateWebView()`（不建控件窗口），帧在
+  `mbOnPaintUpdated` 里拷进 view 自己的 DIB；`agave_webview_hwnd()` 返回 NULL，
+  `agave_webview_paint_to()` 把 DIB 交给壳，`paintShell` 按 `chrome->content` 合成
+  （`paintPageLayer`）。输入不再走窗口：壳把自己收到的鼠标/键/IME 经
+  `agave_webview_input_mouse/_key/_ime`（ABI 3）交给 view，`input_capture`（inspect）也在这条路径里。
+  后端内部仍有一个 **message-only** 窗口（`MiniShellViewHost` 类，父 `HWND_MESSAGE`）接引擎投递的回调，
+  它永远不可见。`AGB_TEST_FB_DUMP=<png>` 存 view 的 DIB，`AGB_TEST_SHELL_DUMP=<png>` 存合成后的壳背板。
 
 - `mbSetContextMenuEnabled(FALSE)` 时引擎**吞掉**右键，`WM_CONTEXTMENU` 不会送到宿主；
   右键菜单从控件自己的 `WM_RBUTTONUP` 触发（`mb_view.c`）。
@@ -176,14 +182,16 @@ POST_BUILD 复制到 exe 旁边。外壳按 `agave_view_ops()` 加载它（`view
 `AGB_SHELL_BACKEND_DLL=<path>` 可以换成任意实现了该导出的后端 DLL；缺 DLL 时外壳会
 在日志里写明 `backend dll: cannot load ...` 并退回内置引擎，不会白屏。
 
-**ABI 版本必须对得上（否则拒绝加载）**：`AgaveViewOps` 现在 46 项，最后一项是
-`set_host`（`AGW_ABI_VERSION 2`）。`agave_backend_info()` 报告的 `abi_version` 比主机
-小，`view_ops.c` 直接拒绝这个 DLL：日志写 `was built for abi 1, rebuild it for abi 2`，
-然后退回内置引擎。这条检查来自真实崩溃——旧的 `agaveengine.dll`（45 项）在第一个标签
-调第 46 项时读到表尾内存（`ACCESS_VIOLATION` in `agave_webview_set_host`）。
+**ABI 版本必须对得上（否则拒绝加载）**：`AgaveViewOps` 现在 49 项，尾部三项是
+`set_host`、`input_mouse`、`input_key` / `input_ime`（`AGW_ABI_VERSION 3`）。
+`agave_backend_info()` 报告的 `abi_version` 比主机小，`view_ops.c` 直接拒绝这个 DLL：
+日志写 `was built for abi N, rebuild it for abi 3`，然后退回内置引擎。这条检查来自真实崩溃
+——旧的 `agaveengine.dll`（45 项）在第一个标签调 `set_host` 时读到表尾内存
+（`ACCESS_VIOLATION` in `agave_webview_set_host`）；ABI 3 之后部署目录里的
+`agaveengine.dll`（abi 2）同样被拒，`tools/agave-internal-page-check.ps1` 因此报 SKIP。
 没有 `agave_backend_info()` 的 DLL 表长未知，主机服务会被关掉但仍可使用。
 改了表项就要升 `AGW_ABI_VERSION` 并重编所有后端；`tools/backend-abi-check.ps1`
-用一张声明 abi=1 的假 DLL 锁住"拒绝 + 回退"这条路。
+从 `agave_webview.h` 读当前 ABI 并用一张声明 abi=1 的假 DLL 锁住"拒绝 + 回退"这条路。
 
 **已有实测样例：** `E:\mybrowsers\agave` 的 `agaveengine` 目标（它的
 `examples/shell_backend/agave_engine.c`）把 agave 引擎接成后端 DLL；构建、拷贝与缺口

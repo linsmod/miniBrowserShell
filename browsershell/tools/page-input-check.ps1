@@ -1,13 +1,11 @@
 # tools/page-input-check.ps1 - the shell forwards pointer and key input to the page.
 #
-# B7 P2 makes the shell the only window: the page becomes a layer, so the view
-# stops receiving Win32 messages and has to be handed the events
-# (agave_webview_input_mouse / _key / _ime, ABI 3). Until MiniShellViewHost is
-# removed (P2b.3) that path is only reachable through AGB_TEST_PAGE_INPUT; this
-# check drives it with AGB_TEST_PAGE_CLICK, which posts a click at the content
-# area's centre plus one WM_CHAR per character of AGB_TEST_PAGE_KEYS to the shell
-# window - exactly what a real pointer and keyboard deliver once the page has no
-# window of its own.
+# B7 P2 makes the shell the only window: the page is a layer, so the view no
+# longer receives Win32 messages and is handed the events instead
+# (agave_webview_input_mouse / _key / _ime, ABI 3). AGB_TEST_PAGE_CLICK posts a
+# click at the content area's centre plus one WM_CHAR per character of
+# AGB_TEST_PAGE_KEYS to the shell window - exactly what a real pointer and
+# keyboard deliver now that the page has no window of its own.
 #
 # The page reports what its own listeners saw back through the host route
 # ("host:report:pageinput|..."), so a pass means the event reached the document,
