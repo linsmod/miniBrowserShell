@@ -899,8 +899,8 @@ WM_CHAR/WM_KEYDOWN 转发给 `uiTextEditKey`）已经实现并跑到"按键注�
   右键菜单），不会吞掉它们。
 - 解耦：`view_backend.h` 决定 backend（`engine` / `offline`）；以后其它引擎只换 backend 实现，
   外壳与 `AgaveWebView` 接口不变（下一步是把 45 个入口收进 vtable，见下）。
-- 过渡开关：`AGB_SHELL_VIEW=windowed` 可回到旧的“引擎控件窗口”路径，用来对照/救急；
-  迁移完成后删除。
+- 唯一实现：旧的“引擎控件窗口”路径（`AGB_SHELL_VIEW`、`mbCreateWebWindowEx`、
+  `mbGetHostHWND`、`originalProc`）已于 2026-11-15 删除，`MiniShellViewHost` 是唯一的宿主窗口。
 
 验证：
 

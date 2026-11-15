@@ -1,10 +1,12 @@
 /*
  * mb_view.c - the agave_webview_* control API implemented on miniblink 132.
  *
- * One view == one MB_WINDOW_TYPE_CONTROL child window.  miniblink owns painting,
- * input, IME and focus routing inside that window; this file translates the
- * callbacks the shell UI already speaks (title/url/progress/dialog/download/...)
- * and forwards the host commands (navigate/eval/zoom/back/...).
+ * One view == one host child window plus a windowless miniblink webview. The
+ * engine renders into its own surface and hands frames over through the paint
+ * callback (docs/arch-mb-offscreen.md); this file owns the host window, the DIB
+ * the frames land in, and translates input/focus into the engine's fire/focus
+ * calls. The shell UI speaks the callbacks this file forwards (title/url/progress/
+ * dialog/download/...).
  */
 
 #include "agave_webview.h"
@@ -103,16 +105,14 @@ typedef struct MbDownload MbDownload;
 
 struct MbView {
     mbWebView            wv;
-    HWND                 hwnd;
+    HWND                 hwnd;       /* our host window; the engine has none */
     HWND                 backdrop;   /* opaque fill until the first frame */
     HWND                 parent;
-    WNDPROC              originalProc;
     AgaveWebViewCallback cb;
     void*                user;
 
-    /* Framebuffer mode: the engine has no window of its own. Its frames are
-     * blitted into this DIB and the host window (hwnd) paints from it. */
-    int                  framebuffer;
+    /* The engine's frames are blitted into this DIB and the host window paints
+     * from it (docs/arch-mb-offscreen.md). */
     HDC                  fbDc;
     HBITMAP              fbBitmap;
     HGDIOBJ              fbOldBitmap;
@@ -439,22 +439,18 @@ static void ensureSystemProxy(void)
  * it is the backend in use. */
 static LRESULT CALLBACK mbvViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 
-/* Framebuffer mode is the target: the engine runs without a control window and
- * hands frames over as pixels (docs/arch-mb-offscreen.md). AGB_SHELL_VIEW=windowed
- * keeps the old control-window path while the migration is finished. */
+/* The engine runs without a control window and hands frames over as pixels
+ * (docs/arch-mb-offscreen.md); the host window paints them. */
 static int viewUseFramebuffer(void)
 {
-    static int use = -1;
+    static int logged;
 
-    if (use < 0) {
-        const char* env = getenv("AGB_SHELL_VIEW");
-
-        use = (env && env[0] && !strcmp(env, "windowed")) ? 0 : 1;
-
-        agbLog(AGB_LOG_SHELL, "view mode: %s", use ? "framebuffer" : "windowed");
+    if (!logged) {
+        logged = 1;
+        agbLog(AGB_LOG_SHELL, "view mode: framebuffer");
     }
 
-    return use;
+    return 1;
 }
 
 /* The engine's frame callback: BGRA pixels are only valid during the call, so
@@ -468,7 +464,7 @@ static void MB_CALL_TYPE mbvOnPaintUpdated(mbWebView wv, void* param,
 
     (void)wv;
 
-    if (!v || !v->framebuffer || !v->fbDc || cx <= 0 || cy <= 0)
+    if (!v || !v->fbDc || cx <= 0 || cy <= 0)
         return;
 
     BitBlt(v->fbDc, x, y, cx, cy, hdc, x, y, SRCCOPY);
@@ -1987,7 +1983,6 @@ static void showContextMenu(MbView* v, int x, int y)
 static LRESULT CALLBACK mbvViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     MbView* v = viewFromHwnd(hwnd);
-    WNDPROC original = v ? v->originalProc : NULL;
 
     /* Element inspector: the host owns the mouse. Swallowing here (the control's
      * own message path) stops the page from seeing hover/clicks without putting
@@ -2031,7 +2026,7 @@ static LRESULT CALLBACK mbvViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     /* Framebuffer mode: the host window is the page's window. Paint the last
      * frame the engine handed over, and translate input into mbFire* events -
      * there is no engine window to receive Win32 messages. */
-    if (v && v->framebuffer && !v->destroying) {
+    if (v && !v->destroying) {
         switch (msg) {
         case WM_PAINT: {
             PAINTSTRUCT ps;
@@ -2300,13 +2295,10 @@ static LRESULT CALLBACK mbvViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         break;
 
     case WM_NCDESTROY:
-        if (original)
-            return CallWindowProcW(original, hwnd, msg, wp, lp);
         break;
     }
 
-    return original ? CallWindowProcW(original, hwnd, msg, wp, lp)
-                    : DefWindowProcW(hwnd, msg, wp, lp);
+    return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -2407,71 +2399,51 @@ AgaveWebView* agave_webview_create(void* parent, int x, int y, int width, int he
         return (AgaveWebView*)v;
     }
 
-    if (viewUseFramebuffer()) {
-        /* No engine window: the host window owns the pixels, the engine renders
-         * into its internal surface and the paint callback copies the frames
-         * into our DIB (docs/arch-mb-offscreen.md). */
-        v->framebuffer = 1;
-        v->wv = mbCreateWebView();
+    /* No engine window: the host window owns the pixels, the engine renders
+     * into its internal surface and the paint callback copies the frames into
+     * our DIB (docs/arch-mb-offscreen.md). */
+    viewUseFramebuffer();
 
-        if (v->wv) {
-            registerHostViewClass();
-            v->hwnd = CreateWindowExW(0, L"MiniShellViewHost", L"",
-                                      WS_CHILD | WS_CLIPSIBLINGS | WS_VISIBLE,
-                                      x, y, width, height, v->parent, NULL,
-                                      GetModuleHandleW(NULL), NULL);
-        }
-    } else {
-        mbViewSettings settings;
+    v->wv = mbCreateWebView();
 
-        memset(&settings, 0, sizeof(settings));
-        settings.size = sizeof(settings);
-        settings.bgColor = 0xFFFFFFFF;   /* white page canvas, like Chrome */
-
-        v->wv = mbCreateWebWindowEx(MB_WINDOW_TYPE_CONTROL, v->parent,
-                                    x, y, width, height, &settings);
+    if (v->wv) {
+        registerHostViewClass();
+        v->hwnd = CreateWindowExW(0, L"MiniShellViewHost", L"",
+                                  WS_CHILD | WS_CLIPSIBLINGS | WS_VISIBLE,
+                                  x, y, width, height, v->parent, NULL,
+                                  GetModuleHandleW(NULL), NULL);
     }
-    if (!v->wv) {
-        agbLog(AGB_LOG_SHELL, "view create failed (framebuffer=%d): %lu",
-               v->framebuffer, (unsigned long)GetLastError());
+
+    if (!v->wv || !v->hwnd) {
+        agbLog(AGB_LOG_SHELL, "view create failed (engine=%d hwnd=%d): %lu",
+               v->wv ? 1 : 0, v->hwnd ? 1 : 0,
+               (unsigned long)GetLastError());
+        if (v->wv)
+            mbDestroyWebView(v->wv);
         if (v->backdrop)
             DestroyWindow(v->backdrop);
         free(v);
         return NULL;
     }
 
-    if (v->framebuffer) {
-        if (!v->hwnd) {
-            agbLog(AGB_LOG_SHELL, "framebuffer host window failed: %lu",
-                   (unsigned long)GetLastError());
-            mbDestroyWebView(v->wv);
-            if (v->backdrop)
-                DestroyWindow(v->backdrop);
-            free(v);
-            return NULL;
-        }
+    v->rect.left = x;
+    v->rect.top = y;
+    v->rect.right = x + width;
+    v->rect.bottom = y + height;
 
-        v->rect.left = x;
-        v->rect.top = y;
-        v->rect.right = x + width;
-        v->rect.bottom = y + height;
+    /* The host paints; the engine must not blit anything itself. */
+    mbSetAutoDrawToHwnd(v->wv, FALSE);
+    viewFramebufferResize(v, width, height);
+    mbOnPaintUpdated(v->wv, mbvOnPaintUpdated, v);
 
-        /* The host paints; the engine must not blit anything itself. */
-        mbSetAutoDrawToHwnd(v->wv, FALSE);
-        viewFramebufferResize(v, width, height);
-        mbOnPaintUpdated(v->wv, mbvOnPaintUpdated, v);
+    /* Initial layout: without one size change the first document lays out at
+     * the DIB width while drawing at the display scale
+     * (docs/arch-mb-offscreen.md §6). This call is the documented workaround. */
+    mbSetZoomFactor(v->wv, 1.0f);
+    mbResize(v->wv, width, height);
 
-        /* Initial layout: without one size change the first document lays out
-         * at the DIB width while drawing at the display scale
-         * (docs/arch-mb-offscreen.md §6). This call is the documented
-         * workaround. */
-        mbSetZoomFactor(v->wv, 1.0f);
-        mbResize(v->wv, width, height);
-    } else {
-        v->hwnd = mbGetHostHWND(v->wv);
-    }
-    trace("create: view wv=%p hwnd=%p (framebuffer=%d)", (void*)v->wv,
-          (void*)v->hwnd, v->framebuffer);
+    trace("create: view wv=%p hwnd=%p (framebuffer)", (void*)v->wv,
+          (void*)v->hwnd);
 
     /* Explicit: the hole in the shell's surface must be filled by the engine,
      * not composited away. */
@@ -2485,10 +2457,6 @@ AgaveWebView* agave_webview_create(void* parent, int x, int y, int width, int he
     v->rect.bottom = y + height;
 
     SetPropW(v->hwnd, L"mbshell_view", (HANDLE)v);
-
-    if (!v->framebuffer)
-        v->originalProc = (WNDPROC)SetWindowLongPtrW(v->hwnd, GWLP_WNDPROC,
-                                                     (LONG_PTR)mbvViewProc);
 
     mbOnTitleChanged(v->wv, mbvOnTitle, v);
     mbOnURLChanged(v->wv, mbvOnUrl, v);
@@ -2560,10 +2528,8 @@ static void viewFinishDestroy(MbView* v)
     if (!v)
         return;
 
-    if (v->hwnd && v->originalProc) {
-        SetWindowLongPtrW(v->hwnd, GWLP_WNDPROC, (LONG_PTR)v->originalProc);
+    if (v && v->hwnd) {
         RemovePropW(v->hwnd, L"mbshell_view");
-        v->originalProc = NULL;
     }
 
     viewFramebufferFree(v);
@@ -2659,8 +2625,7 @@ void agave_webview_set_rect(AgaveWebView* view, int x, int y, int width, int hei
         SetWindowPos(v->backdrop, NULL, x, y, width, height,
                      SWP_NOZORDER | SWP_NOACTIVATE);
 
-    if (v->framebuffer)
-        viewFramebufferResize(v, width, height);
+    viewFramebufferResize(v, width, height);
 
     /* mbResize handles miniblink's internal size; MoveWindow places the host
      * window. In framebuffer mode mbResize is what resizes the frame buffer. */
@@ -3558,7 +3523,7 @@ void agave_webview_request_frame(AgaveWebView* view)
 
     /* Framebuffer views only paint when the engine relayouts; nudge it with a
      * real resize so a warm tab switch does not sit until the timeout. */
-    if (v->framebuffer && !v->fbPainted && v->fbW > 0 && v->fbH > 0)
+    if (!v->fbPainted && v->fbW > 0 && v->fbH > 0)
         mbResize(v->wv, v->fbW, v->fbH);
 }
 
@@ -3573,12 +3538,8 @@ int agave_webview_has_frame(AgaveWebView* view)
     if (!v->wv)
         return 1;
 
-    /* Framebuffer: the first paint after the last resize is the real signal;
-     * windowed views keep the old "always ready" behaviour. */
-    if (v->framebuffer)
-        return v->fbPainted;
-
-    return 1;
+    /* The first paint after the last resize is the real signal. */
+    return v->fbPainted;
 }
 
 const char* agave_webview_url(AgaveWebView* view)

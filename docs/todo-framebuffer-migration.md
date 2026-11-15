@@ -11,7 +11,7 @@
 
 产品形态只剩一种：**引擎不创建控件窗口**，渲染结果以像素交给宿主，宿主自己拥有窗口、
 合成和绘制（细节与实测见 `docs/arch-mb-offscreen.md`）。旧的“引擎控件窗口 + 引擎自己吃
-Win32 消息”的模式只是迁移期的回退（`AGB_SHELL_VIEW=windowed`），最终删除。
+Win32 消息”的模式已删除（2026-11-15）。
 
 视图后端选择在 `browsershell/src/view_backend.h`：
 
@@ -35,7 +35,7 @@ Win32 消息”的模式只是迁移期的回退（`AGB_SHELL_VIEW=windowed`）�
 - 输入：宿主窗口的 `WM_MOUSE*`/`WM_KEY*`/`WM_CHAR`/`WM_MOUSEWHEEL` → `mbFire*`，
   `WM_IME_*` → `mbFireWindowsMessage`；转换后仍走原来的 focus/右键菜单处理。
 - 调试：`AGB_TEST_FB_DUMP=<png>` 把宿主 DIB 存图（`framebuffer: first frame WxH` 日志）。
-- 回退：`AGB_SHELL_VIEW=windowed` 走旧的 `mbCreateWebWindowEx(MB_WINDOW_TYPE_CONTROL)`。
+- 唯一实现：没有回退开关，`mbCreateWebWindowEx` / `mbGetHostHWND` / `originalProc` 已删除。
 
 构建（只允许这个目录）：
 
@@ -161,7 +161,7 @@ framebuffer 已有真实首帧（`fbPainted` + 尺寸），可以按“当前尺
 | T1 复测 B2 | 未通过（2026-11-15）：framebuffer 下仍 4–6/8 复现；已确认不是 UI 侧死锁，失败时引擎自己的 `_TimerWindowClass_` 消息占满队列、我们 PostMessage 的按键未被取出。缓解已提交（posted focus、engineFocused、WM_SETFOCUS 不弹回原生 EDIT）。详见 `issues/ui-edit-focus-deadlock.md` |
 | T2 输入/IME 人工验证 | 未开始 |
 | T3 has_frame | 完成（2026-11-15）：framebuffer 下 `has_frame` = 当前尺寸的首帧是否到达；resize 会清掉该标记，`request_frame` 用一次 `mbResize` 催促；offline 视图恒为 1（没有帧可等）。回归：`--ui-shot` 194/194、`tabsearch-live-check`、`newtab-open-check`、`offline-mode-check` |
-| T4 删 windowed | 未开始 |
+| T4 删 windowed | 完成（2026-11-15）：`AGB_SHELL_VIEW`、`mbCreateWebWindowEx`、`mbGetHostHWND`、`originalProc` 全部删除；宿主窗口类就是 `mbvViewProc`。回归：`--ui-shot` 194/194、`offline-mode-check`、`newtab-check`、`settings-check`、`tabsearch-live-check` |
 | T5 删原生 EDIT | 未开始 |
 | T6 vtable | 未开始 |
 | T7 B3/B5/B7/B8 | 未开始 |

@@ -67,10 +67,9 @@ MiniShell 是 miniblink 132 的桌面浏览器外壳（`src/` 下的 `agave_webv
 
 ## 引擎侧已知坑（会静默失败）
 
-- **视图默认是 framebuffer 模式**：引擎用 `mbCreateWebView()`（不建窗口），帧在
+- **视图只有 framebuffer 一种**：引擎用 `mbCreateWebView()`（不建窗口），帧在
   `mbOnPaintUpdated` 里拷进宿主的 DIB，`WM_PAINT` 再贴到 `MiniShellViewHost`；输入由宿主窗口
-  翻译成 `mbFire*`。`AGB_SHELL_VIEW=windowed` 是迁移期的旧控件窗口回退，改窗口/输入/绘制相关
-  代码时先确认走的是哪条路；`AGB_TEST_FB_DUMP=<png>` 可把宿主 DIB 存图核对像素。
+  翻译成 `mbFire*`。旧的控件窗口路径已删除；`AGB_TEST_FB_DUMP=<png>` 可把宿主 DIB 存图核对像素。
 
 - `mbSetContextMenuEnabled(FALSE)` 时引擎**吞掉**右键，`WM_CONTEXTMENU` 不会送到宿主；
   右键菜单从控件自己的 `WM_RBUTTONUP` 触发（`mb_view.c`）。
