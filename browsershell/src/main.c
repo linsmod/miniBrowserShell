@@ -9421,6 +9421,10 @@ static int probeRun(const char* url)
         return PROBE_EXIT_USAGE;
     }
 
+    /* The probe is a first-class host too: internal pages come from the shell's
+     * resource table, which this view can only reach through the host table. */
+    agave_webview_set_host(g_probeView, shellHostTable());
+
     /* --device-scale: a headless run has no monitor to ask, so the DPI the GUI
      * would push through WM_DPICHANGED comes from the command line. It only
      * describes the environment (the settings page / logs / --shot-rect report

@@ -14,6 +14,7 @@
 #include "agb_log.h"
 #include "shell_api.h"
 #include "shell_host.h"
+#include "shell_pages.h"
 
 static int host_get(void* user, const char* key, char* out, int cap)
 {
@@ -51,13 +52,11 @@ static int host_action(void* user, const char* name, const char* json)
 static int host_res(void* user, const char* url, void* out, int cap)
 {
     (void)user;
-    (void)out;
-    (void)cap;
 
-    if (url && url[0])
-        agbLog(AGB_LOG_SHELL, "host res: %s (not served yet)", url);
+    if (!url || !url[0])
+        return 0;
 
-    return 0;
+    return shellPageFetch(url, out, cap);
 }
 
 /* S3 replaces this with a shell-drawn surface plus a completion callback. The

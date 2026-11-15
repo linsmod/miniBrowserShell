@@ -87,8 +87,8 @@ if ($text -notmatch 'shell-api: query bookmarks -> \d+') {
 if ($text -notmatch 'shell-api: action session\.save -> 0') {
     $problems += 'first run: session.save failed'
 }
-if ($text -notmatch 'shell-api: res settings\.html -> 0') {
-    $problems += 'first run: res() answered unexpectedly'
+if ($text -notmatch 'shell-api: res settings\.html -> [1-9]\d+') {
+    $problems += 'first run: res() did not return the settings page blob'
 }
 if (-not (Test-Path (Join-Path $profile 'shell.db'))) {
     $problems += 'first run: shell.db was not created'

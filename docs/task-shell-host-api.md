@@ -100,16 +100,18 @@ browsershell/
 |---|---|
 | 任务文档 | 完成（2026-11-15） |
 | S1 SQLite + 存储 + 迁移 | 完成（2026-11-15）：`3rdparty/sqlite/sqlite3.c`（3.7.6.1，公有领域，来自 agave touchweb）+ `src/shell_store.c`；history/bookmarks/session 落 `profile/shell.db`（WAL），首次启动导入旧的 `history.txt` / `bookmarks.txt` / `session.txt`；settings 仍在 `prefs.txt` |
-| S1 ShellHost 表 + set_host | 完成（2026-11-15）：`src/shell_host.h`（扁平表）+ `src/shell_api.c`（`get/set/del/query/action` 接 settings/store，`status/log/tabs/clipboard/panel(find)` 接现有函数；`menu/dialog` 返回 `SHELL_ERR_UNSUPPORTED` 等 S3；`res()` 暂时返回 0）。ABI 升到 2，`AgaveViewOps` 增加第 46 项 `set_host`；两个后端都保存指针（日志 `view host: attached`） |
-| S1 测试 | 完成（2026-11-15）：`tools/shell-api-check.ps1`（8.9 s，迁移 + 只读容器 + 持久化）；`--ui-shot` 215/215，`null-engine-check`/`address-uiedit-check`/`shortcut-check`/`settings-check`/`startup-check`/`newtab-check`/`window-frame-check` 全绿 |
-| S2 / S3 / S4 | 未开始 |
+| S1 ShellHost 表 + set_host | 完成（2026-11-15）：`src/shell_host.h`（扁平表）+ `src/shell_api.c`（`get/set/del/query/action` 接 settings/store，`status/log/tabs/clipboard/panel(find)` 接现有函数；`menu/dialog` 返回 `SHELL_ERR_UNSUPPORTED` 等 S3）。ABI 升到 2，`AgaveViewOps` 增加第 46 项 `set_host`；两个后端都保存指针 |
+| S1 测试 | 完成（2026-11-15）：`tools/shell-api-check.ps1`；`--ui-shot` 215/215，各功能脚本全绿 |
+| **S2a 页面内容归壳** | 完成（2026-11-15）：`src/shell_pages.c` 持有 `minishell://settings.html` 与 `newtab.html`（含 RCDATA 202 水印），`res()` 提供；`mb_view.c` 删除 `kSettingsHtml`/`kNewTabHead`/`kNewTabTail`/`readOwnResource`，改为 `loadInternalPage()` → `host->res()` + `load_html`；probe 路径也 `set_host` |
+| S2b downloads 数据归壳 | 未开始：downloads job 表仍在 `mb_view.c`，`minishell://downloads.html` 仍由适配层生成 |
+| S3 / S4 | 未开始 |
 
-### S1 的偏差（记录在案）
+### S1/S2a 的偏差（记录在案）
 
-- `res()` 还没有内容：默认页面 HTML 仍在 `mb_view.c`，S2 搬进资源表；
-- downloads 的 job 表仍在 `mb_view.c`，S2 一起搬；
+- downloads 的 job 表与 `downloads.html` 仍在 `mb_view.c`（S2b）；
 - SQLite 是 3.7.6.1（没有 `ON CONFLICT ... DO UPDATE`，历史写入用 `INSERT OR REPLACE`）；
-- `?rev=` 按约定没做。
+- `?rev=` 按约定没做；
+- `menu/dialog` 仍是 `SHELL_ERR_UNSUPPORTED`（S3）。
 
 ## 6. 验收（S1）
 
