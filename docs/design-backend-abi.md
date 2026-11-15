@@ -24,10 +24,35 @@ target `agaveengine`，源码 `examples/shell_backend/agave_engine.c`：它实�
   `post_message` / `set_probe_modifiers` / `can_back` / `can_forward`。
 - 回调：`on_url` / `on_title` / `on_progress`（probe 打印
   `progress finished`，`main url=` 正确）。
-- `paint_to` 返回成功并给出引擎的帧（隐藏宿主时是引擎的占位画面
-  "AGAVE LOCAL RENDERER"，不是页面）。
+- **页面渲染**：`paint_to` 出的是真实页面（`AGB_TEST_NULL_DUMP_MS` 延迟抓帧）。
+  早先"只有 renderer brand"是**抓帧时机**问题——启动钩子在导航前就抓了。
+- **`eval` + 页面→宿主消息**：修完下面两条后，页面 `agavePostMessage(...)` 能到宿主，
+  `--probe --eval "probeExit(7)"` 真的退出 7。
 
-不能工作的 / 需要伪造的：
+实测中修掉的两个**适配器**问题（不是引擎问题）：
+
+1. **返回值约定不同**：agave 的 `agave_webview_eval` / `editor_command` 返回
+   `AgwCommandStatus`，`AGW_CMD_OK == 0`；宿主 ABI 约定"非 0 = 已排队"。适配器原来
+   直传，宿主把成功当失败，脚本永远不执行。现在映射 `status == AGW_CMD_OK`。
+2. **页面侧桥接缺失**：引擎只暴露原生 `__agbPostMessage` / `__agbDialog` /
+   `__agbCloseWindow`，**没有** `agavePostMessage`；agave 自己的 shell 靠注入
+   `build-zig-native/prelude.js` 补上。我们的 prelude 写在 `mb_view.c` 里（用 miniblink
+   的 `mbQuery`），只对内置引擎有效 → agave 下页面脚本抛
+   `ReferenceError: 'agavePostMessage' is not defined`。现在 agaveengine 在加载完成时
+   注入幂等桥接（`agavePostMessage` → `__agbPostMessage`，并补 `alert`）。
+
+**仍然缺的（结构性问题，不是配置）**：
+
+- `minishell://` 内部页（settings / newtab / downloads）由 `mb_view.c` 的 miniblink
+  scheme handler 提供；agave 下 `[nav] cannot implement code=406002`。内部页要么做成
+  后端无关的 `load_html` 数据源，要么后端各自实现该 scheme。
+- `fetch`（favicon）、`context_command`、`has_document`、`kill_focus`、
+  `reload_hard`、`set_input_capture`、`set_resize_edge`、`set_profile_dir`、
+  `shutdown` 仍需伪造（见下表）。
+- 引擎不提供 `on_favicon` / `on_focus` 回调。
+- 输入/IME/光标仍然走引擎自己的子窗口，未被宿主接管（P2b 未做）。
+
+## 3. 不能工作的 / 需要伪造的
 
 | op | 处理 | 原因 |
 |---|---|---|

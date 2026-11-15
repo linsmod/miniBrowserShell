@@ -1331,6 +1331,8 @@ static void armChromeAnimation(HWND hwnd);
  * layer). No-op for the engine backend. */
 static void repaintPage(void);
 static void paintPageLayer(UiChrome* chrome, HDC dc, const UiRect* clip);
+/* Headless page-surface dump (AGB_TEST_NULL_DUMP). */
+static void dumpNullSurface(const char* path);
 
 static void layoutAll(void);
 
@@ -4631,6 +4633,9 @@ static void createTab(const char* url)
 /* AGB_TEST_KEY + AGB_TEST_MODS: post one key with a forced modifier mask, so a
  * shortcut can be proven without a keyboard. */
 #define TEST_SHORTCUT_TIMER    8
+/* AGB_TEST_NULL_DUMP_MS: dump the page surface after a delay (a real page needs
+ * time to load; the immediate dump only ever sees the backend's first frame). */
+#define TEST_NULL_DUMP_TIMER   9
 /* One frame clock for the chrome's hover fades; armed on mouse activity and
  * killed by uiChromeTick() when nothing is left to animate. */
 #define CHROME_ANIM_TIMER      5
@@ -7554,6 +7559,17 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
                    g_testShortcutVk, g_testMods, g_testModsForced,
                    (unsigned long)GetCurrentProcessId());
             PostMessageA(hwnd, WM_KEYDOWN, (WPARAM)g_testShortcutVk, 0);
+            return 0;
+        }
+
+        if (wParam == TEST_NULL_DUMP_TIMER) {
+            const char* path = getenv("AGB_TEST_NULL_DUMP");
+
+            KillTimer(hwnd, TEST_NULL_DUMP_TIMER);
+
+            if (path && path[0])
+                dumpNullSurface(path);
+
             return 0;
         }
 
@@ -15530,12 +15546,21 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
         }
     }
 
-    /* NullEngineOps dump: the page surface as pixels, headless. */
+    /* NullEngineOps dump: the page surface as pixels, headless. With
+     * AGB_TEST_NULL_DUMP_MS the dump is delayed, which is the only way to see a
+     * real engine's page (an immediate dump catches the first frame). */
     {
         const char* dump = getenv("AGB_TEST_NULL_DUMP");
 
-        if (dump && dump[0])
-            dumpNullSurface(dump);
+        if (dump && dump[0]) {
+            const char* msEnv = getenv("AGB_TEST_NULL_DUMP_MS");
+            int ms = msEnv && msEnv[0] ? atoi(msEnv) : 0;
+
+            if (ms > 0)
+                SetTimer(g_hwnd, TEST_NULL_DUMP_TIMER, (UINT)ms, NULL);
+            else
+                dumpNullSurface(dump);
+        }
     }
 
     agbLog(AGB_LOG_SHELL, "entering message loop");
