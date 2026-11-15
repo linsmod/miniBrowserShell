@@ -93,6 +93,11 @@ P2：
 - 输入：点击、滚轮、键盘、IME 在**离线模式**下全部通过 headless 脚本；
   真引擎下按键问题仍按 `issues/ui-edit-focus-deadlock.md` 单独跟踪。
 - 查找条窗口删除后，`address-uiedit-check` 的 find case 仍绿。
+- 实施结果 P2a（2026-11-15）：离线后端先走一步——`mbv_create_offline` 不再创建任何
+  窗口（`MiniShellOfflineView` 已删），页面区域就是外壳自己的表面；shell 里两处
+  未判空的 `tab->hwnd` 已加守卫。`offline-mode-check` 用 `EnumChildWindows` 断言
+  离线 0 个页面窗口、引擎模式 1 个。这验证了“没有页面窗口也能布局/绘制/输入”，
+  但**真引擎的 P2b（帧作为层、删 `MiniShellViewHost`、IME 转交）仍未开始**。
 
 ## 6. 选项
 

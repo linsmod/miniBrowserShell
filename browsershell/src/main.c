@@ -2921,9 +2921,12 @@ static int onNewWindow(AgaveWebView* from, AgaveWebView* popup,
      * written into the old tab. */
     agave_webview_set_user(popup, &g_tabs[index]);
 
-    /* Re-parent into the shell so it behaves like a tab, not a floating popup. */
-    SetParent(g_tabs[index].hwnd, g_hwnd);
-    ShowWindow(g_tabs[index].hwnd, SW_HIDE);
+    /* Re-parent into the shell so it behaves like a tab, not a floating popup.
+     * The offline backend has no page window at all. */
+    if (g_tabs[index].hwnd) {
+        SetParent(g_tabs[index].hwnd, g_hwnd);
+        ShowWindow(g_tabs[index].hwnd, SW_HIDE);
+    }
 
     agave_webview_set_zoom(popup, g_zoom);
     setActiveTab(index);
@@ -4533,7 +4536,10 @@ static int createTabIn(int index, const char* url)
 
     tab->hwnd = (HWND)agave_webview_hwnd(tab->view);
     strncpy(tab->url, url, MAX_PATH_CHARS - 1);
-    ShowWindow(tab->hwnd, SW_HIDE);
+
+    /* Offline views have no page window; nothing to hide. */
+    if (tab->hwnd)
+        ShowWindow(tab->hwnd, SW_HIDE);
 
     /* The page sees the window's DPI from its first layout on, not from the
      * next WM_DPICHANGED: a tab opened on a 150% monitor must not render at

@@ -653,24 +653,6 @@ static int engineDisabled(void)
     return viewBackendIsOffline();
 }
 
-static void registerOfflineViewClass(void)
-{
-    static int registered;
-    WNDCLASSEXW wc;
-
-    if (registered)
-        return;
-
-    memset(&wc, 0, sizeof(wc));
-    wc.cbSize = sizeof(wc);
-    wc.lpfnWndProc = DefWindowProcW;
-    wc.hInstance = GetModuleHandleW(NULL);
-    wc.hbrBackground = CreateSolidBrush(RGB(245, 246, 247));
-    wc.lpszClassName = L"MiniShellOfflineView";
-    RegisterClassExW(&wc);
-    registered = 1;
-}
-
 static void ensureMbInit(void)
 {
     if (engineDisabled())
@@ -2377,28 +2359,21 @@ static AgaveWebView* viewCreate(void* parent, int x, int y, int width, int heigh
      * placeholder: mbViewSettings.bgColor is what the view shows before any
      * document pixels exist, and it is also the page canvas afterwards. */
     if (offline) {
-        registerOfflineViewClass();
-        v->hwnd = CreateWindowExW(0, L"MiniShellOfflineView", L"",
-                                  WS_CHILD | WS_CLIPSIBLINGS, x, y, width, height,
-                                  v->parent, NULL, GetModuleHandleW(NULL), NULL);
-
-        if (!v->hwnd) {
-            if (v->backdrop)
-                DestroyWindow(v->backdrop);
-            free(v);
-            return NULL;
+        /* The offline backend draws nothing, so it needs no window: the shell's
+         * own surface covers the page area (docs/design-compositor.md, P2a).
+         * A child window here would only hide that area and swallow its input. */
+        if (v->backdrop) {
+            DestroyWindow(v->backdrop);
+            v->backdrop = NULL;
         }
-
-        if (v->backdrop)
-            ShowWindow(v->backdrop, SW_HIDE);
 
         v->rect.left = x;
         v->rect.top = y;
         v->rect.right = x + width;
         v->rect.bottom = y + height;
 
-        agbLog(AGB_LOG_SHELL, "offline view hwnd=%p (no engine, pid=%lu)",
-               (void*)v->hwnd, (unsigned long)GetCurrentProcessId());
+        agbLog(AGB_LOG_SHELL, "offline view (no window, pid=%lu)",
+               (unsigned long)GetCurrentProcessId());
         return (AgaveWebView*)v;
     }
 
