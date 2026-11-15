@@ -5934,26 +5934,44 @@ static void showMainMenu(void)
               NULL);
 
     {
-        int count = backendScanCount();
+        /* uiMenuAdd() keeps the pointer, not a copy: the labels must outlive the
+         * menu, so they live here instead of on the stack (two stack buffers
+         * used to end up aliasing, which showed one backend name twice). */
+        static char labels[BACKEND_MAX][160];
+        int count;
         int i;
 
-        for (i = 0; i < count; ++i) {
+        /* Names come from the DLLs themselves; this loads them, which is why it
+         * happens here (menu opened) and not at startup. */
+        backendRefreshInfos();
+        count = backendScanCount();
+
+        for (i = 0; i < count && i < BACKEND_MAX; ++i) {
             const BackendEntry* entry = backendScanAt(i);
-            char label[160];
             int selected;
 
             if (!entry)
                 break;
 
             if (entry->version[0])
-                _snprintf(label, sizeof(label), "%s %s", entry->name, entry->version);
+                _snprintf(labels[i], sizeof(labels[i]), "%s %s", entry->name,
+                          entry->version);
             else
-                _snprintf(label, sizeof(label), "%s", entry->name);
-            label[sizeof(label) - 1] = 0;
+                _snprintf(labels[i], sizeof(labels[i]), "%s", entry->name);
+            labels[i][sizeof(labels[i]) - 1] = 0;
 
             selected = _stricmp(g_prefs.engine, entry->id) == 0;
 
-            uiMenuAdd(&engine, label, NULL, 24 + i, 0,
+            if (!selected) {
+                /* The info id may differ from the file name ("null" vs
+                 * "nullengine"); either is a valid preference value. */
+                char base[BACKEND_ID_CHARS];
+
+                backendBaseName(entry->file, base, sizeof(base));
+                selected = _stricmp(g_prefs.engine, base) == 0;
+            }
+
+            uiMenuAdd(&engine, labels[i], NULL, 24 + i, 0,
                       selected ? UI_MENU_ICON_CHECK : UI_MENU_ICON_NONE, NULL);
         }
     }
@@ -15176,6 +15194,22 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
     /* Enumerate the backends next to the exe once, so the log says what the
      * engine menu will offer and what the loader can pick from. */
     backendScanCount();
+
+    /* Test hook: read the DLLs' own names/versions and log them, so a headless
+     * run can assert the engine menu labels without opening the menu. */
+    if (getenv("AGB_TEST_BACKEND_INFO")) {
+        int i;
+
+        backendRefreshInfos();
+
+        for (i = 0; i < backendScanCount(); ++i) {
+            const BackendEntry* e = backendScanAt(i);
+
+            if (e)
+                agbLog(AGB_LOG_SHELL, "backend info: %s -> %s %s (pid=%lu)",
+                       e->id, e->name, e->version, (unsigned long)GetCurrentProcessId());
+        }
+    }
 
     applySystemColorScheme();
 

@@ -44,6 +44,10 @@ int backendScanCount(void);
 const BackendEntry* backendScanAt(int index);
 int backendScanEntries(BackendEntry* out, int max);
 
+/* Fill in each entry's name/version/capabilities from agave_backend_info().
+ * Loads the DLLs, so it is called from the engine menu, not at startup. */
+void backendRefreshInfos(void);
+
 /* Base name of a path, without ".dll". */
 void backendBaseName(const char* path, char* out, int outSize);
 

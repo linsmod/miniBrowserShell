@@ -107,6 +107,42 @@ int backendScanEntries(BackendEntry* out, int max)
     return count < max ? count : max;
 }
 
+/* Upgrade the scanned names/versions from each DLL's agave_backend_info().
+ *
+ * Done lazily from the engine menu, never at startup: this LoadLibrary()s every
+ * backend, and a foreign engine DLL may do real work in DllMain. At menu time
+ * the message loop is running, and a failure just keeps the file name. */
+void backendRefreshInfos(void)
+{
+    static int done;
+    int i;
+
+    if (done)
+        return;
+
+    done = 1;
+
+    for (i = 0; i < scanOnce(); ++i) {
+        wchar_t path[MAX_PATH * 3];
+        HMODULE module;
+
+        if (!MultiByteToWideChar(CP_UTF8, 0, s_scanned[i].file, -1, path,
+                                 (int)(sizeof(path) / sizeof(path[0]))))
+            continue;
+
+        module = LoadLibraryW(path);
+
+        if (!module) {
+            agbLog(AGB_LOG_SHELL, "backend: %s has no loadable payload (error %lu)",
+                   s_scanned[i].file, (unsigned long)GetLastError());
+            continue;
+        }
+
+        backendReadInfo(module, &s_scanned[i]);
+        FreeLibrary(module);
+    }
+}
+
 int backendScanCount(void)
 {
     return scanOnce();

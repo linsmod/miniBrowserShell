@@ -82,6 +82,7 @@ function Run-Case([string]$name, [string]$prefs, [switch]$envNull) {
 
     $env:AGB_SHELL_HIDDEN = '1'
     $env:AGB_TEST_NULL_DUMP = $png
+    $env:AGB_TEST_BACKEND_INFO = '1'
     if ($envNull) { $env:AGB_SHELL_NULL = '1' }
     $shell = Start-Process -FilePath $exe `
         -ArgumentList @('--userdata', $profile,
@@ -103,6 +104,7 @@ function Run-Case([string]$name, [string]$prefs, [switch]$envNull) {
         $created = @($lines | Where-Object { $_ -match 'tab create index=' })
         $surface = @($lines | Where-Object { $_ -match 'test: null surface .*ok=1' })
         $depsFail = @($lines | Where-Object { $_ -match 'cannot run: ' })
+        $infos = @($lines | Where-Object { $_ -match 'backend info: ' })
         $fallback = @($lines | Where-Object { $_ -match 'falling back to the built-in engine' })
         $crash = Get-ChildItem (Join-Path $work 'agb_crash*.txt') -ErrorAction SilentlyContinue
         $pngBytes = if (Test-Path $png) { (Get-Item $png).Length } else { 0 }
@@ -125,6 +127,7 @@ function Run-Case([string]$name, [string]$prefs, [switch]$envNull) {
             Tabs = $created.Count
             Surface = $surface.Count
             PngBytes = $pngBytes
+            Infos = $infos.Count
             DepsFail = $depsFail.Count
             Fallback = $fallback.Count
             PageWindows = ([Win]::CountPageWindows([Win]::FindShell([uint32]$shell.Id)))
@@ -132,7 +135,7 @@ function Run-Case([string]$name, [string]$prefs, [switch]$envNull) {
     } finally {
         if (-not $shell.HasExited) { Stop-Process -Id $shell.Id -Force -ErrorAction SilentlyContinue }
         Remove-Item Env:AGB_SHELL_HIDDEN, Env:AGB_SHELL_NULL, Env:AGB_TEST_NULL_DUMP,
-            Env:AGB_TEST_BACKEND_DEPS_FAIL -ErrorAction SilentlyContinue
+            Env:AGB_TEST_BACKEND_INFO, Env:AGB_TEST_BACKEND_DEPS_FAIL -ErrorAction SilentlyContinue
         Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
     }
 }
@@ -144,6 +147,7 @@ if (-not $one) { exit 1 }
 if ($one.NullBackend -lt 1) { $problems += 'env null: the null backend was not selected' }
 if ($one.NullCalls -lt 1) { $problems += 'env null: the null engine was never called' }
 if ($one.PageWindows -ne 0) { $problems += "env null: $($one.PageWindows) page window(s) existed" }
+if ($one.Infos -lt 1) { $problems += 'env null: no backend reported its own name/version' }
 if ($one.Surface -lt 1 -or $one.PngBytes -lt 5000) {
     $problems += "env null: the page surface did not render ($($one.Surface) dump(s), $($one.PngBytes) bytes)"
 }
