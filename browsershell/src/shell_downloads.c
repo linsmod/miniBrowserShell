@@ -393,7 +393,7 @@ int shellDownloadsHtml(void* out, int cap)
         "</tbody></table>"
         "<script>"
         "function agbDownloadAction(name,id){"
-        "try{agavePostMessage('host:action:downloads.'+name+'|{\"id\":'+id+'}');"
+        "try{agavePostMessage('host:action:0:downloads.'+name+'|{\"id\":'+id+'}');"
         "setTimeout(function(){location.reload()},500);}catch(e){}}"
         "</script></body></html>");
     html[used < need ? used : need - 1] = 0;

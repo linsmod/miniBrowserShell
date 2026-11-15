@@ -2101,9 +2101,11 @@ static void onProgress(AgaveWebView* view, int percent, int finished, void* user
 /* The page reports that Tab traversal left it (see the prelude listener): hand
  * the keyboard back to the address bar, the way Chrome does when Tab walks out
  * of the last focusable element. */
-static void settingsSendAll(AgaveWebView* view);
 static void settingsApply(const char* key, const char* value);
 static void settingsAction(AgaveWebView* view, const char* action);
+/* Defined with the ShellHost hooks further down; used by the page route here. */
+static int  jsonPutString(char* out, int cap, int used, const char* text);
+static void settingsReply(AgaveWebView* view, int id);
 
 /* Defined with the tab code; the new tab page's search box navigates through
  * exactly the same path as the address bar. */
@@ -2116,27 +2118,33 @@ static void onPageMessage(AgaveWebView* view, const char* message, void* user)
     if (!tab || !message || !tab->used)
         return;
 
-    /* Read-only state requests belong to the tab that asked, not to the tab the
-     * user happens to be looking at. A restored minishell://settings page asks
-     * once while it loads; when it was a background tab on startup the old
-     * active-tab gate dropped that request and the page stayed blank. */
-    if (!strncmp(message, "__agb_settings_get__", 20)) {
-        ShellWindow* previous = g_cur;
+    /* Generic host route (S4): "host:get:<id>:<target>" asks for a JSON blob and
+     * is answered for the tab that asked - a restored background settings page
+     * used to be dropped by the active-tab gate below and stayed blank. */
+    if (!strncmp(message, "host:get:", 9)) {
+        const char* p = message + 9;
+        const char* colon = strchr(p, ':');
+        int id = atoi(p);
+        const char* target = colon ? colon + 1 : "";
 
-        if (tab != &g_tabs[g_activeTab])
-            agbLog(AGB_LOG_SHELL, "settings: background tab requested values (pid=%lu)",
-                   (unsigned long)GetCurrentProcessId());
+        if (!strcmp(target, "settings")) {
+            ShellWindow* previous = g_cur;
 
-        enterTabWindow(tab);
-        settingsSendAll(view);
-        g_cur = previous;
-        return;
-    }
+            if (tab != &g_tabs[g_activeTab])
+                agbLog(AGB_LOG_SHELL, "settings: background tab requested values (pid=%lu)",
+                       (unsigned long)GetCurrentProcessId());
 
-    /* minishell://newtab asks for the chrome theme when it boots (and when the
-     * tab is activated). Read-only, so a background tab gets it too. */
-    if (!strncmp(message, "__agb_newtab_get__", 18)) {
-        newTabSendTheme(view);
+            enterTabWindow(tab);
+            settingsReply(view, id);
+            g_cur = previous;
+        } else if (!strcmp(target, "newtab")) {
+            char reply[128];
+
+            _snprintf(reply, sizeof(reply), "host:%d:1:{\"theme\":\"%s\"}", id,
+                      shellThemeKind() == UI_THEME_DARK ? "dark" : "light");
+            reply[sizeof(reply) - 1] = 0;
+            agave_webview_post_message(view, reply);
+        }
         return;
     }
 
@@ -2156,38 +2164,30 @@ static void onPageMessage(AgaveWebView* view, const char* message, void* user)
     /* minishell://newtab: the search box submits its text, and the shell runs
      * it through normalizeUrl - default engine, attribution parameters, or a
      * plain URL when the text looks like one. */
-    if (!strncmp(message, "__agb_newtab_search__", 21)) {
-        const char* query = message + 21;
 
-        if (query[0])
-            navigateActive(query, 0, "newtab");
-        return;
-    }
+    /* Generic set route: "host:set:<id>:settings.<key>=<value>". The reply
+     * carries the full settings JSON, so the page re-renders authoritative
+     * values (a theme change can rewrite other rows). */
+    if (!strncmp(message, "host:set:", 9)) {
+        const char* p = message + 9;
+        const char* colon = strchr(p, ':');
+        const char* payload = colon ? colon + 1 : "";
+        const char* equals;
 
-    /* minishell://settings: the page pushes one "key=value" per change and runs
-     * a few actions. The initial read was handled above, before the active-tab
-     * gate. See loadSettingsPage() in mb_view.c for the page half. */
-    if (!strncmp(message, "__agb_settings_set__", 20)) {
-        const char* pair = message + 20;
-        const char* equals = strchr(pair, '=');
-        char key[64];
-
-        if (equals) {
-            size_t length = (size_t)(equals - pair);
+        if (!strncmp(payload, "settings.", 9) &&
+            (equals = strchr(payload + 9, '=')) != NULL) {
+            char key[64];
+            size_t length = (size_t)(equals - (payload + 9));
 
             if (length >= sizeof(key))
                 length = sizeof(key) - 1;
-            memcpy(key, pair, length);
+            memcpy(key, payload + 9, length);
             key[length] = 0;
 
             settingsApply(key, equals + 1);
-            settingsSendAll(view);
         }
-        return;
-    }
 
-    if (!strncmp(message, "__agb_settings_do__", 19)) {
-        settingsAction(view, message + 19);
+        settingsReply(view, atoi(p));
         return;
     }
 
@@ -2281,18 +2281,29 @@ static void onPageMessage(AgaveWebView* view, const char* message, void* user)
      * a ShellHost action, "host:action:<name>|<json>". The downloads page uses
      * it for Cancel/Show; settings/newtab still speak their __agb_* strings. */
     if (!strncmp(message, "host:action:", 12)) {
-        const char* rest = message + 12;
+        const char* p = message + 12;
+        const char* colon = strchr(p, ':');
+        const char* rest = colon ? colon + 1 : p;
         const char* bar = strchr(rest, '|');
         char name[64];
         size_t length = bar ? (size_t)(bar - rest) : strlen(rest);
-        int result;
+        const char* payload = bar ? bar + 1 : "";
+        int result = 0;
 
         if (length >= sizeof(name))
             length = sizeof(name) - 1;
         memcpy(name, rest, length);
         name[length] = 0;
 
-        result = shellStateAction(name, bar ? bar + 1 : NULL);
+        if (!strncmp(name, "newtab.search", 13)) {
+            if (payload[0])
+                navigateActive(payload, 0, "newtab");
+        } else if (!strncmp(name, "settings.", 9)) {
+            settingsAction(view, name + 9);
+        } else {
+            result = shellStateAction(name, bar ? bar + 1 : NULL);
+        }
+
         agbLog(AGB_LOG_SHELL, "host action: %s -> %d (pid=%lu)", name, result,
                (unsigned long)GetCurrentProcessId());
         return;
@@ -5846,74 +5857,89 @@ static void applyThemePref(int pref)
 /* settings page (minishell://settings)                                      */
 /* ------------------------------------------------------------------------- */
 
-/* Values that actually reached the page in the current settingsSendAll():
- * agave_webview_post_message() drops them until the view has a document. */
-static int g_settingsDelivered;
-
-/* One "key=value" per message: the page then needs no JSON parser, and a path
- * (spaces, backslashes) survives as-is because '=' is the only separator. */
-static void settingsSend(AgaveWebView* view, const char* key, const char* value)
+/* One "key":"value" pair into the JSON blob. `first` tracks the comma. */
+static int jsonAddString(char* out, int cap, int used, int* first,
+                         const char* key, const char* value)
 {
-    char message[4096];
-    char* p;
-
-    if (!view || !key)
-        return;
-
-    _snprintf(message, sizeof(message) - 1, "__agb_settings__%s=%s", key,
-              value ? value : "");
-    message[sizeof(message) - 1] = 0;
-
-    for (p = message; *p; ++p) {
-        if (*p == '\r' || *p == '\n')
-            *p = ' ';
-    }
-
-    g_settingsDelivered += agave_webview_post_message(view, message);
+    if (!*first)
+        out[used++] = ',';
+    *first = 0;
+    used = jsonPutString(out, cap, used, key);
+    out[used++] = ':';
+    return jsonPutString(out, cap, used, value ? value : "");
 }
 
-static void settingsSendAll(AgaveWebView* view)
+/* The settings page's values as one JSON object (S4: the page asks once through
+ * the generic host route instead of receiving one message per value). Keys are
+ * the page's display keys; the mapping to prefs lives here. */
+static int settingsJson(AgaveWebView* view, char* out, int cap, int* fields)
 {
+    int used = 0;
+    int first = 1;
+    int count = 0;
     char text[MAX_PATH_CHARS];
     char number[32];
+    int i;
 
-    g_settingsDelivered = 0;
+    if (cap < 128)
+        return 0;
 
-    settingsSend(view, "theme", themePrefName(g_themePref));
-    settingsSend(view, "search", kEngineNames[g_prefs.search]);
+    out[used++] = '{';
+
+    used = jsonAddString(out, cap, used, &first, "theme", themePrefName(g_themePref));
+    ++count;
+    used = jsonAddString(out, cap, used, &first, "search", kEngineNames[g_prefs.search]);
+    ++count;
 
     _snprintf(number, sizeof(number), "%d", g_prefs.zoom);
-    settingsSend(view, "zoom", number);
+    used = jsonAddString(out, cap, used, &first, "zoom", number);
+    ++count;
 
     _snprintf(number, sizeof(number), "%d", g_prefs.startup);
-    settingsSend(view, "startup", number);
+    used = jsonAddString(out, cap, used, &first, "startup", number);
+    ++count;
 
     _snprintf(number, sizeof(number), "%d", g_prefs.anim_speed);
-    settingsSend(view, "anim_speed", number);
+    used = jsonAddString(out, cap, used, &first, "anim_speed", number);
+    ++count;
 
-    settingsSend(view, "shellengine", g_prefs.engine[0] ? g_prefs.engine : "engine");
+    used = jsonAddString(out, cap, used, &first, "shellengine",
+                         g_prefs.engine[0] ? g_prefs.engine : "engine");
+    ++count;
 
-    _snprintf(number, sizeof(number), "%d", g_prefs.pageCount);
-    settingsSend(view, "pages", number);
-
-    {
-        int i;
-
-        for (i = 0; i < g_prefs.pageCount; ++i)
-            settingsSend(view, "page", g_prefs.pages[i]);
+    /* The startup page list is one array, not "page" repeated: JSON objects
+     * cannot repeat a key. */
+    if (!first)
+        out[used++] = ',';
+    first = 0;
+    ++count;
+    used = jsonPutString(out, cap, used, "pages");
+    out[used++] = ':';
+    out[used++] = '[';
+    for (i = 0; i < g_prefs.pageCount; ++i) {
+        if (i)
+            out[used++] = ',';
+        used = jsonPutString(out, cap, used, g_prefs.pages[i]);
     }
+    out[used++] = ']';
 
     _snprintf(number, sizeof(number), "%d", g_historyCount);
-    settingsSend(view, "history", number);
+    used = jsonAddString(out, cap, used, &first, "history", number);
+    ++count;
 
     _snprintf(number, sizeof(number), "%d", g_bookmarkCount);
-    settingsSend(view, "bookmarks", number);
+    used = jsonAddString(out, cap, used, &first, "bookmarks", number);
+    ++count;
 
-    if (shellOps()->downloads_dir(NULL, text, sizeof(text)))
-        settingsSend(view, "downloads", text);
+    if (shellOps()->downloads_dir(NULL, text, sizeof(text))) {
+        used = jsonAddString(out, cap, used, &first, "downloads", text);
+        ++count;
+    }
 
-    if (shellOps()->profile_root(NULL, text, sizeof(text)))
-        settingsSend(view, "profile", text);
+    if (shellOps()->profile_root(NULL, text, sizeof(text))) {
+        used = jsonAddString(out, cap, used, &first, "profile", text);
+        ++count;
+    }
 
     /* Read-only display facts: the Windows scaling the shell follows, and the
      * raw DPI it came from. A probe has no shell window, so it reports the
@@ -5933,38 +5959,72 @@ static void settingsSendAll(AgaveWebView* view)
         }
 
         _snprintf(text, sizeof(text), "%d%%", scalePercent);
-        settingsSend(view, "scale", text);
+        used = jsonAddString(out, cap, used, &first, "scale", text);
+        ++count;
 
         _snprintf(text, sizeof(text), "%u dpi", dpi);
-        settingsSend(view, "dpi", text);
+        used = jsonAddString(out, cap, used, &first, "dpi", text);
+        ++count;
     }
 
     /* Shell only: the engine has its own rows right below (version, SHA-256).
      * "miniblink 132" used to be glued to the shell build, which read as one
      * product. */
-    _snprintf(text, sizeof(text), "%s, built %s",
-              buildInfoShellVersion(), buildInfoShellBuild());
-    settingsSend(view, "version", text);
-    /* The page makes the version half a link; the host knows the repo and
-     * whether the version is a commit. */
-    settingsSend(view, "commiturl", buildInfoCommitUrl());
+    _snprintf(text, sizeof(text), "%s, built %s", buildInfoShellVersion(),
+              buildInfoShellBuild());
+    used = jsonAddString(out, cap, used, &first, "version", text);
+    ++count;
 
-    /* Identification a bug report needs; the same facts go into the crash
-     * report (build_info.c), and the engine hash is the build's fingerprint. */
-    settingsSend(view, "project", buildInfoProjectUrl());
-    settingsSend(view, "engine", buildInfoEngineVersion());
-    settingsSend(view, "enginehash", buildInfoEngineSha256());
-    settingsSend(view, "launch", buildInfoLaunchArgs());
-    settingsSend(view, "env", buildInfoLaunchEnv());
+    used = jsonAddString(out, cap, used, &first, "commiturl", buildInfoCommitUrl());
+    ++count;
+    used = jsonAddString(out, cap, used, &first, "project", buildInfoProjectUrl());
+    ++count;
+    used = jsonAddString(out, cap, used, &first, "engine", buildInfoEngineVersion());
+    ++count;
+    used = jsonAddString(out, cap, used, &first, "enginehash", buildInfoEngineSha256());
+    ++count;
+    used = jsonAddString(out, cap, used, &first, "launch", buildInfoLaunchArgs());
+    ++count;
+    used = jsonAddString(out, cap, used, &first, "env", buildInfoLaunchEnv());
+    ++count;
 
-    settingsSend(view, "done", "1");
+    out[used++] = '}';
+    out[used] = 0;
 
-    /* One line per answer: a restored background settings tab used to be
-     * silently dropped by the active-tab gate, so this makes the round trip
-     * observable from a headless run (and filters the shared log by pid).
-     * delivered==0 means the view had no document and nothing reached it. */
-    agbLog(AGB_LOG_SHELL, "settings: values sent delivered=%d (view=%p pid=%lu)",
-           g_settingsDelivered, (void*)view, (unsigned long)GetCurrentProcessId());
+    if (fields)
+        *fields = count;
+    return used;
+}
+
+/* Answers "host:get:settings" / "host:set:settings.<key>=<v>" with the whole
+ * blob, so the page re-renders authoritative values. */
+static void settingsReply(AgaveWebView* view, int id)
+{
+    static char json[8192];
+    static char message[8400];
+    int fields = 0;
+    int length;
+    int delivered;
+
+    if (!view)
+        return;
+
+    length = settingsJson(view, json, (int)sizeof(json) - 1, &fields);
+
+    if (length <= 0)
+        return;
+
+    json[length] = 0;
+
+    _snprintf(message, sizeof(message) - 1,
+              id > 0 ? "host:%d:1:%s" : "host:event:settings:%s", id, json);
+    message[sizeof(message) - 1] = 0;
+
+    /* delivered==0 means the view had no document and nothing reached it. */
+    delivered = agave_webview_post_message(view, message);
+
+    agbLog(AGB_LOG_SHELL, "settings: values sent delivered=%d fields=%d (view=%p pid=%lu)",
+           delivered, fields, (void*)view, (unsigned long)GetCurrentProcessId());
 }
 
 static void settingsApply(const char* key, const char* value)
@@ -6104,7 +6164,7 @@ static void settingsAction(AgaveWebView* view, const char* action)
         }
     }
 
-    settingsSendAll(view);
+    settingsReply(view, 0);
 }
 
 static void mainMenuDone(void* ctx, int choice);
@@ -6923,7 +6983,7 @@ static void newTabSendTheme(AgaveWebView* view)
     if (!view || !agave_webview_has_document(view))
         return;
 
-    _snprintf(message, sizeof(message), "__agb_newtab_theme__%s",
+    _snprintf(message, sizeof(message), "host:event:theme:%s",
               shellThemeKind() == UI_THEME_DARK ? "dark" : "light");
     message[sizeof(message) - 1] = 0;
 
@@ -7873,7 +7933,7 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
 
             KillTimer(hwnd, TEST_HOST_ACTION_TIMER);
 
-            _snprintf(message, sizeof(message), "host:action:%s", g_testHostAction);
+            _snprintf(message, sizeof(message), "host:action:0:%s", g_testHostAction);
             message[sizeof(message) - 1] = 0;
 
             if (tab->used && tab->view) {
@@ -8433,7 +8493,7 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
          * the window lands on a monitor with a different DPI. */
         if (g_tabs[g_activeTab].used && g_tabs[g_activeTab].view &&
             !strncmp(g_tabs[g_activeTab].url, "minishell://settings", 20))
-            settingsSendAll(g_tabs[g_activeTab].view);
+            settingsReply(g_tabs[g_activeTab].view, 0);
 
         if (suggested) {
             SetWindowPos(hwnd, NULL, suggested->left, suggested->top,
@@ -9358,55 +9418,77 @@ static void probeOnMessage(AgaveWebView* view, const char* message, void* user)
         return;
     }
 
-    /* minishell://settings asks for its values; the probe answers with the same
-     * code the shell uses, so the page can be verified headlessly. Writes go
-     * through the same settingsApply(), so a test can check the round trip. */
-    if (message && !strncmp(message, "__agb_settings_get__", 20)) {
-        settingsSendAll(g_probeView);
-        return;
-    }
+    /* The internal pages use the same generic route in a probe: reads answer
+     * with the JSON the shell sends, writes go through settingsApply(), and the
+     * new tab search prints the URL the address bar would navigate to. */
+    if (message && !strncmp(message, "host:", 5)) {
+        if (!strncmp(message, "host:get:", 9)) {
+            const char* p = message + 9;
+            const char* colon = strchr(p, ':');
+            int id = atoi(p);
+            const char* target = colon ? colon + 1 : "";
 
-    if (message && !strncmp(message, "__agb_settings_set__", 20)) {
-        const char* pair = message + 20;
-        const char* equals = strchr(pair, '=');
-        char key[64];
+            if (!strcmp(target, "settings")) {
+                settingsReply(g_probeView, id);
+            } else if (!strcmp(target, "newtab")) {
+                const char* theme = getenv("AGB_NEWTAB_THEME");
+                char reply[128];
 
-        if (equals) {
-            size_t length = (size_t)(equals - pair);
-
-            if (length >= sizeof(key))
-                length = sizeof(key) - 1;
-            memcpy(key, pair, length);
-            key[length] = 0;
-
-            settingsApply(key, equals + 1);
-            settingsSendAll(g_probeView);
+                _snprintf(reply, sizeof(reply), "host:%d:1:{\"theme\":\"%s\"}", id,
+                          (theme && !_stricmp(theme, "dark")) ? "dark" : "light");
+                reply[sizeof(reply) - 1] = 0;
+                agave_webview_post_message(g_probeView, reply);
+            }
+            return;
         }
-        return;
-    }
 
-    /* New tab page asks for its theme; AGB_NEWTAB_THEME lets a probe exercise
-     * the dark palette without a shell window. */
-    if (message && !strncmp(message, "__agb_newtab_get__", 18)) {
-        const char* theme = getenv("AGB_NEWTAB_THEME");
-        char reply[48];
+        if (!strncmp(message, "host:set:", 9)) {
+            const char* p = message + 9;
+            const char* colon = strchr(p, ':');
+            const char* payload = colon ? colon + 1 : "";
 
-        _snprintf(reply, sizeof(reply), "__agb_newtab_theme__%s",
-                  (theme && !_stricmp(theme, "dark")) ? "dark" : "light");
-        reply[sizeof(reply) - 1] = 0;
-        agave_webview_post_message(g_probeView, reply);
-        return;
-    }
+            if (!strncmp(payload, "settings.", 9)) {
+                const char* equals = strchr(payload + 9, '=');
 
-    /* The new tab page's search box: print the URL the shell would navigate to
-     * (the same builder the address bar uses), so the attribution parameters
-     * are testable headlessly. */
-    if (message && !strncmp(message, "__agb_newtab_search__", 21)) {
-        char url[MAX_PATH_CHARS];
+                if (equals) {
+                    char key[64];
+                    size_t length = (size_t)(equals - (payload + 9));
 
-        normalizeUrl(message + 21, url, sizeof(url));
-        probePrint("[search]", url);
-        return;
+                    if (length >= sizeof(key))
+                        length = sizeof(key) - 1;
+                    memcpy(key, payload + 9, length);
+                    key[length] = 0;
+                    settingsApply(key, equals + 1);
+                }
+            }
+
+            settingsReply(g_probeView, atoi(p));
+            return;
+        }
+
+        if (!strncmp(message, "host:action:", 12)) {
+            const char* p = message + 12;
+            const char* colon = strchr(p, ':');
+            const char* rest = colon ? colon + 1 : p;
+            const char* bar = strchr(rest, '|');
+            size_t length = bar ? (size_t)(bar - rest) : strlen(rest);
+
+            if (length == 13 && !strncmp(rest, "newtab.search", 13)) {
+                char url[MAX_PATH_CHARS];
+
+                normalizeUrl(bar ? bar + 1 : "", url, sizeof(url));
+                probePrint("[search]", url);
+            } else if (length > 9 && !strncmp(rest, "settings.", 9)) {
+                char name[64];
+
+                if (length - 9 >= sizeof(name))
+                    length = sizeof(name) - 1 + 9;
+                memcpy(name, rest + 9, length - 9);
+                name[length - 9] = 0;
+                settingsAction(g_probeView, name);
+            }
+            return;
+        }
     }
 
     probePrint("[msg]", message);

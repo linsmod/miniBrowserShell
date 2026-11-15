@@ -38,7 +38,7 @@ pwsh -File tools\test-all.ps1 -Jobs 6      # 25/25 PASS，墙钟 57–64 s（取
 |---|---|---|---|
 | `address-uiedit-check` | 33.9 s | `zoom-check` | 33.2 s |
 | `shell-api-check` | 30.7 s | `null-engine-check` | 23.5 s |
-| `shortcut-check` | 19.8 s | `tabsearch-check` | 19.3 s |
+| `shortcut-check` | 19.8 s | `tabsearch-check` | 13.4 s |
 | `startup-check` | 15.7 s | `favicon-check` | 15.2 s |
 | `agave-internal-page-check` | 13.7 s | `navguard-check` | 13.6 s |
 | `newtab-check` | 9.7 s | `backend-abi-check` | 9.4 s |

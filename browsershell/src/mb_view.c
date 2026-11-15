@@ -2599,15 +2599,15 @@ void* mbv_hwnd(AgaveWebView* view)
     return view ? ((MbView*)view)->hwnd : NULL;
 }
 
-/* minishell://settings: a static page whose controls talk to the shell over
- * agavePostMessage ("__agb_settings_*__"); the shell answers with
- * "__agb_settings__key=value" through window.onAgaveMessage, one value per
- * message, so the page needs no JSON parser. The palette follows
- * prefers-color-scheme until the shell sends its own theme choice. */
+/* minishell://settings: a static page whose controls talk to the shell over the
+ * generic host route ("host:get/set/action:<id>:..."), answered through
+ * window.onAgaveMessage. The palette follows prefers-color-scheme until the
+ * shell sends its own theme choice. */
 /* The default internal pages live in the shell now (shell_pages.c, served by
  * host->res()). The adapter only asks for the blob and renders it: how an
  * internal page looks, and whether a backend shows one at all, is the view's
- * decision - see docs/design-shell-host-api.md. */static void loadInternalPage(MbView* v, const char* url, const char* blobUrl)
+ * decision - see docs/design-shell-host-api.md. */
+static void loadInternalPage(MbView* v, const char* url, const char* blobUrl)
 {
     char* html = NULL;
     int len = 0;

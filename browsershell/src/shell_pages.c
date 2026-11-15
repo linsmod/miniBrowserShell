@@ -5,7 +5,7 @@
  * one backend happens to generate. A view fetches it with host->res(url) and decides
  * how to show it (or not to show it at all).
  *
- *   minishell://settings.html   static page, driven by __agb_settings_* messages
+ *   minishell://settings.html   static page, driven by the generic host route
  *   minishell://newtab.html     search box + embedded logo watermark
  *   minishell://downloads.html  still generated in mb_view.c until the job table
  *                               moves into the shell (S2b of the task doc)
@@ -167,8 +167,22 @@ static const char kSettingsHtml[] =
 "</section>"
 
 "<script>"
+"var __hostId=0,__hostCb={};"
 "function post(t){try{agavePostMessage(t)}catch(e){}}"
-"function set(k,v){post('__agb_settings_set__'+k+'='+v)}"
+"function hostCall(verb,payload,cb){var id=++__hostId;if(cb)__hostCb[id]=cb;"
+"post('host:'+verb+':'+id+':'+payload);}"
+"function hostApply(json){try{var o=JSON.parse(json);for(var k in o)show(k,o[k]);}catch(e){}}"
+"function hostEvent(name,payload){"
+"if(name==='settings')hostApply(payload);"
+"else if(name==='theme'){document.documentElement.setAttribute('data-theme',payload==='system'?'':payload);}}"
+"function hostDispatch(m){"
+"if(m.slice(0,5)!=='host:')return false;"
+"if(m.slice(5,11)==='event:'){var e=m.slice(11),c=e.indexOf(':');"
+"hostEvent(c<0?e:e.slice(0,c),c<0?'':e.slice(c+1));return true;}"
+"var p=m.slice(5),c=p.indexOf(':');if(c<0)return true;"
+"var id=+p.slice(0,c),r=p.slice(c+1),ok=r.charAt(0)==='1',payload=r.slice(2);"
+"var cb=__hostCb[id];if(cb){delete __hostCb[id];cb(ok,payload);}return true;}"
+"function set(k,v){hostCall('set','settings.'+k+'='+v,function(ok,json){hostApply(json)});}"
 "function ddClose(){var all=document.querySelectorAll('.dd.open');"
 "for(var i=0;i<all.length;i++)all[i].classList.remove('open');}"
 "function ddSelect(id,v){"
@@ -210,7 +224,8 @@ static const char kSettingsHtml[] =
 "var sr=document.querySelectorAll('input[name=startup]');"
 "for(var i=0;i<sr.length;i++)sr[i].checked=(sr[i].value===String(v));"
 "document.getElementById('startupPagesRow').style.display=(''+v==='2')?'':'none';}"
-"else if(k==='pages'){document.getElementById('startupPages').value='';}"
+"else if(k==='pages'){var ta=document.getElementById('startupPages');"
+"if(ta)ta.value=(v&&v.join)?v.join('\\n'):'';}"
 "else if(k==='page'){var ta=document.getElementById('startupPages');"
 "ta.value=(ta.value?ta.value+'\\n':'')+v;}"
 "else if(k==='history'){document.getElementById('history').textContent=v;}"
@@ -228,17 +243,13 @@ static const char kSettingsHtml[] =
 "else if(k==='launch'){document.getElementById('launch').textContent=v;}"
 "else if(k==='env'){document.getElementById('env').textContent=v;}"
 "}"
-"window.onAgaveMessage=function(m){"
-"if(m.indexOf('__agb_settings__')!==0)return;"
-"var p=m.slice(16),i=p.indexOf('=');"
-"if(i>0)show(p.slice(0,i),p.slice(i+1));"
-"};"
+"window.onAgaveMessage=function(m){hostDispatch(m);};"
 /* The shell injects agavePostMessage on document ready, i.e. after this script
  * has run, so the first request has to wait for it instead of firing once and
  * giving up (an inline post at parse time silently does nothing). */
 "function boot(){"
 "if(typeof agavePostMessage!=='function'){setTimeout(boot,60);return;}"
-"post('__agb_settings_get__');}"
+"hostCall('get','settings',function(ok,json){hostApply(json)});}"
 "function wire(){"
 "ddWire('searchDD','search');"
 "ddWire('zoomDD','zoom');"
@@ -260,11 +271,11 @@ static const char kSettingsHtml[] =
 "var t=document.querySelectorAll('input[name=theme]');"
 "for(var i=0;i<t.length;i++)t[i].addEventListener('change',function(){set('theme',this.value)});"
 "document.getElementById('clearHistory').addEventListener('click',function(){"
-"if(confirm('Clear the browsing history?'))post('__agb_settings_do__clear-history')});"
+"if(confirm('Clear the browsing history?'))hostCall('action','settings.clear-history|')});"
 "document.getElementById('openDownloads').addEventListener('click',function(){"
-"post('__agb_settings_do__open-downloads')});"
+"hostCall('action','settings.open-downloads|')});"
 "document.getElementById('openProfile').addEventListener('click',function(){"
-"post('__agb_settings_do__open-profile')});"
+"hostCall('action','settings.open-profile|')});"
 "}"
 "if(document.readyState==='loading')"
 "document.addEventListener('DOMContentLoaded',wire);"
@@ -323,7 +334,7 @@ static char* readOwnResource(int id, size_t* lengthOut)
  * about:blank. Content sits near the top like a search page, not centered.
  * The box submits through the shell (agavePostMessage), so the default search
  * engine and its attribution parameters stay host policy; the shell answers
- * __agb_newtab_get__ with the chrome's light/dark choice. The watermark is the
+ * "host:get:newtab" with the chrome's light/dark choice. The watermark is the
  * embedded assets/logo.svg (RCDATA 202): edit the SVG and rebuild, no code
  * change. */
 static const char kNewTabHead[] =
@@ -362,21 +373,31 @@ static const char kNewTabTail[] =
 "placeholder=\"Search the web or enter an address\" autofocus></form>"
 "<p class=\"hint\">Search uses the default engine from Settings.</p></main>"
 "<script>"
+"var __hostId=0,__hostCb={};"
+"function hostCall(verb,payload,cb){var id=++__hostId;if(cb)__hostCb[id]=cb;"
+"try{agavePostMessage('host:'+verb+':'+id+':'+payload);}catch(e){}}"
+"function hostDispatch(m){"
+"if(m.slice(0,5)!=='host:')return false;"
+"if(m.slice(5,11)==='event:'){var e=m.slice(11),c=e.indexOf(':');"
+"if(e.slice(0,c===-1?e.length:c)==='theme')"
+"document.documentElement.setAttribute('data-theme',e.slice(c+1)==='dark'?'dark':'light');"
+"return true;}"
+"var p=m.slice(5),c=p.indexOf(':');if(c<0)return true;"
+"var id=+p.slice(0,c),r=p.slice(c+1),ok=r.charAt(0)==='1',payload=r.slice(2);"
+"var cb=__hostCb[id];if(cb){delete __hostCb[id];cb(ok,payload);}return true;}"
+"function setTheme(t){document.documentElement.setAttribute('data-theme',t==='dark'?'dark':'light');}"
 "function submitQuery(){"
 "var q=document.getElementById('q');var v=q.value.replace(/^\\s+|\\s+$/g,'');"
 "if(!v)return;"
-"try{agavePostMessage('__agb_newtab_search__'+v);}catch(e){}"
+"hostCall('action','newtab.search|'+v);"
 "}"
 "document.getElementById('f').addEventListener('submit',function(e){"
 "e.preventDefault();submitQuery();});"
-"window.onAgaveMessage=function(m){"
-"if(m.indexOf('__agb_newtab_theme__')!==0)return;"
-"var t=m.slice(20);"
-"document.documentElement.setAttribute('data-theme',t==='dark'?'dark':'light');"
-"};"
+"window.onAgaveMessage=function(m){hostDispatch(m);};"
 "function boot(){"
 "if(typeof agavePostMessage!=='function'){setTimeout(boot,60);return;}"
-"try{agavePostMessage('__agb_newtab_get__');}catch(e){}"
+"hostCall('get','newtab',function(ok,json){"
+"try{var o=JSON.parse(json);if(o.theme)setTheme(o.theme);}catch(e){}});"
 "}"
 "boot();"
 "setTimeout(function(){try{document.getElementById('q').focus();}catch(e){}},0);"

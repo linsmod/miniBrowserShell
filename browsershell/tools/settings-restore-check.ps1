@@ -63,9 +63,11 @@ try {
     }
 
     $background = @($lines | Where-Object { $_ -match 'settings: background tab requested values' })
-    $sent = @($lines | Where-Object { $_ -match 'settings: values sent delivered=(\d+)' })
+    $sent = @($lines | Where-Object { $_ -match 'settings: values sent delivered=(\d+) fields=(\d+)' })
     $delivered = 0
+    $fields = 0
     foreach ($line in $sent) {
+        if ($line -match 'fields=(\d+)') { $fields = [int]$Matches[1] }
         if ($line -match 'delivered=(\d+)') { $delivered = [int]$Matches[1] }
     }
 
@@ -79,12 +81,16 @@ try {
         $lines | ForEach-Object { "  $_" }
         exit 1
     }
-    if ($delivered -lt 10) {
-        "FAIL: only $delivered values reached the page (expected the full set)"
+    if ($fields -lt 10) {
+        "FAIL: only $fields values reached the page (expected the full set)"
+        exit 1
+    }
+    if ($delivered -lt 1) {
+        'FAIL: the settings answer never reached the view (delivered=0)'
         exit 1
     }
 
-    "background request answered; values delivered=$delivered"
+    "background request answered; values delivered=$fields"
     'PASS: a restored background settings tab receives its values without a reload'
     exit 0
 } finally {

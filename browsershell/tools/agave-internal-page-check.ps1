@@ -67,8 +67,8 @@ function Run-Case([string]$url, [int]$minLen, [switch]$expectsMessage) {
         $len = [int]$Matches[1]
         if ($len -lt $minLen) { $script:problems += "$url : page is only $len bytes" }
     }
-    if ($expectsMessage -and $text -notmatch '__agb_newtab_get__') {
-        $script:problems += "$url : the page's script never ran (no __agb_newtab_get__)"
+    if ($expectsMessage -and $text -notmatch 'host:get:') {
+        $script:problems += "$url : the page's script never ran (no host:get request)"
     }
 
     $crash = Get-ChildItem $work -Filter 'agb_crash*.txt' -ErrorAction SilentlyContinue

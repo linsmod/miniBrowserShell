@@ -63,6 +63,20 @@ function Stop-Shell {
     }
 }
 
+# Wait for a line instead of sleeping a fixed time: a 6-way test-all run made
+# the fixed 3-5 s windows unreliable.
+function Wait-Log {
+    param($Run, [string]$Pattern, [int]$TimeoutMs = 10000)
+    $deadline = (Get-Date).AddMilliseconds($TimeoutMs)
+    while ((Get-Date) -lt $deadline) {
+        $hit = @(Read-New $Run | Where-Object { $_ -match $Pattern })
+        if ($hit.Count -gt 0) { return $true }
+        if ($Run.shell.HasExited) { break }
+        Start-Sleep -Milliseconds 150
+    }
+    return $false
+}
+
 try {
     # --- 1. stays open across the synthetic WA_INACTIVE ---------------------
     $env:AGB_TEST_TABSEARCH = '1'
@@ -70,7 +84,8 @@ try {
     $run = Start-Shell -Tag 'open'
 
     try {
-        Start-Sleep -Seconds 5
+        Wait-Log $run 'tab search: open' | Out-Null
+        Start-Sleep -Milliseconds 250
         $lines = Read-New $run
         $opened = @($lines | Where-Object { $_ -match 'tab search: open' })
         $closed = @($lines | Where-Object { $_ -match 'tab search: close' })
@@ -104,7 +119,8 @@ try {
     $run = Start-Shell -Tag 'activate'
 
     try {
-        Start-Sleep -Seconds 3
+        Wait-Log $run 'tab search: close' | Out-Null
+        Start-Sleep -Milliseconds 250
         $lines = Read-New $run
         $activate = @($lines | Where-Object { $_ -match 'tab activate index=2 \(was 0\)' })
         $reset = @($lines | Where-Object { $_ -match 'tab search: strip hover reset \(hover_search=0 pressed_search=0' })
@@ -135,7 +151,8 @@ try {
     $run = Start-Shell -Tag 'filter'
 
     try {
-        Start-Sleep -Seconds 3
+        Wait-Log $run 'tab search: query="zab"' | Out-Null
+        Start-Sleep -Milliseconds 250
         $lines = Read-New $run
         $text = ($lines -join "`n")
 
