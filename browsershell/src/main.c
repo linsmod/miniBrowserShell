@@ -2248,6 +2248,14 @@ static void onPageMessage(AgaveWebView* view, const char* message, void* user)
         return;
     }
 
+    /* Headless proof that a forwarded event reached the page: the test page
+     * reports what its own listener saw ("click 500,300", "key 97"). */
+    if (isReport && !strcmp(reportName, "pageinput")) {
+        agbLog(AGB_LOG_SHELL, "page input landed: %s (pid=%lu)", reportPayload,
+               (unsigned long)GetCurrentProcessId());
+        return;
+    }
+
     /* Inspect probe: "<device x,y,w,h>|<css x,y,w,h>|<dpr>|<label>|<selector>".
      * The mark is placed in device pixels and the page already did that scaling
      * with its own devicePixelRatio: the shell's 125% guess is wrong on the first
@@ -4804,6 +4812,12 @@ static char g_testChromeShot[MAX_PATH_CHARS];
  * tested without a page click. */
 #define TEST_HOST_ACTION_TIMER 16
 static char g_testHostAction[256];
+/* AGB_TEST_PAGE_CLICK=1 (with AGB_TEST_PAGE_INPUT=1): click the content area's
+ * center and type AGB_TEST_PAGE_KEYS through the shell window - the path a real
+ * pointer and keyboard take once the page is a layer instead of a window.
+ * Exists to prove the forwarded path before MiniShellViewHost is removed. */
+#define TEST_PAGE_INPUT_TIMER 17
+static char g_testPageKeys[64];
 /* One frame clock for the chrome's hover fades; armed on mouse activity and
  * killed by uiChromeTick() when nothing is left to animate. */
 #define CHROME_ANIM_TIMER      5
@@ -6793,6 +6807,153 @@ static void repaintPage(void)
     }
 }
 
+/* ------------------------------------------------------------------------- */
+/* page input forwarding (B7 P2)                                             */
+/* ------------------------------------------------------------------------- */
+
+/* 1 when the page is a layer in the shell's window instead of a child window of
+ * its own, so the shell is the only one that receives pointer and key messages.
+ * Until MiniShellViewHost is removed (P2b.3) the forwarded path is reachable
+ * only through the headless hook AGB_TEST_PAGE_INPUT, which lets the two paths
+ * be compared before the removal. */
+static int pageInputActive(void)
+{
+    Tab* tab = &g_tabs[g_activeTab];
+    static int forced = -1;
+
+    if (!tab->used || !tab->view)
+        return 0;
+
+    if (!tab->hwnd)
+        return 1;
+
+    if (forced < 0)
+        forced = getenv("AGB_TEST_PAGE_INPUT") != NULL;
+
+    return forced;
+}
+
+/* Client point -> page-local, when it is inside the content rect. */
+static int pageInputPoint(int x, int y, int* px, int* py)
+{
+    UiRect content = CHROME->content;
+
+    if (content.w < 1 || content.h < 1)
+        return 0;
+
+    if (x < content.x || y < content.y ||
+        x >= content.x + content.w || y >= content.y + content.h)
+        return 0;
+
+    if (px)
+        *px = x - content.x;
+    if (py)
+        *py = y - content.y;
+
+    return 1;
+}
+
+/* The modifiers the shell sees right now (a page event carries them; the
+ * engine's own window procedure used to read GetKeyState itself). */
+static unsigned shellModifiers(void)
+{
+    unsigned mods = 0;
+
+    if (GetKeyState(VK_SHIFT) & 0x8000) mods |= AGW_MOD_SHIFT;
+    if (GetKeyState(VK_CONTROL) & 0x8000) mods |= AGW_MOD_CTRL;
+    if (GetKeyState(VK_MENU) & 0x8000) mods |= AGW_MOD_ALT;
+
+    return mods;
+}
+
+/* Set while the page owns the pointer (a press landed inside it). A selection
+ * drag keeps receiving moves after it leaves the content rect; without a page
+ * window there is no window capture to provide that. */
+static int g_pagePointer;
+
+static int pageForwardMouse(UINT message, WPARAM wp, LPARAM lp, HWND hwnd)
+{
+    Tab* tab = &g_tabs[g_activeTab];
+    POINT point;
+    int px = 0;
+    int py = 0;
+    int wheel = 0;
+    int inside;
+
+    if (!g_cur || !pageInputActive())
+        return 0;
+
+    point.x = (int)(short)LOWORD(lp);
+    point.y = (int)(short)HIWORD(lp);
+
+    if (message == WM_MOUSEWHEEL) {
+        if (!ScreenToClient(hwnd, &point))
+            return 0;
+
+        wheel = GET_WHEEL_DELTA_WPARAM(wp);
+    }
+
+    inside = pageInputPoint(point.x, point.y, &px, &py);
+
+    if (!inside) {
+        if (!g_pagePointer)
+            return 0;
+
+        /* Keep page-local coordinates (they can be negative): the engine's own
+         * window did the same while a button was down. */
+        px = point.x - CHROME->content.x;
+        py = point.y - CHROME->content.y;
+    }
+
+    if (message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK ||
+        message == WM_MBUTTONDOWN)
+        g_pagePointer = 1;
+
+    agave_webview_input_mouse(tab->view, message, px, py, (unsigned)wp,
+                              shellModifiers(), wheel);
+
+    if (message == WM_LBUTTONUP || message == WM_MBUTTONUP ||
+        message == WM_RBUTTONUP)
+        g_pagePointer = 0;
+
+    if (getenv("AGB_TEST_PAGE_INPUT")) {
+        agbLog(AGB_LOG_SHELL, "page input: mouse msg=0x%x %d,%d wheel=%d (pid=%lu)",
+               (unsigned)message, px, py, wheel,
+               (unsigned long)GetCurrentProcessId());
+    }
+
+    return 1;
+}
+
+static int pageForwardKey(UINT message, WPARAM wp)
+{
+    Tab* tab = &g_tabs[g_activeTab];
+
+    if (!g_cur || !pageInputActive() || g_focusOwner != FOCUS_PAGE)
+        return 0;
+
+    agave_webview_input_key(tab->view, message, (unsigned)wp, shellModifiers());
+
+    if (getenv("AGB_TEST_PAGE_INPUT")) {
+        agbLog(AGB_LOG_SHELL, "page input: key msg=0x%x vk=0x%x (pid=%lu)",
+               (unsigned)message, (unsigned)wp,
+               (unsigned long)GetCurrentProcessId());
+    }
+
+    return 1;
+}
+
+static int pageForwardIme(UINT message, WPARAM wp, LPARAM lp, HWND hwnd)
+{
+    Tab* tab = &g_tabs[g_activeTab];
+
+    if (!g_cur || !pageInputActive() || g_focusOwner != FOCUS_PAGE)
+        return 0;
+
+    return agave_webview_input_ime(tab->view, hwnd, message, (unsigned)wp,
+                                   (long)lp);
+}
+
 static void invalidateChromeDirty(HWND hwnd)
 {    UiRect dirty;
     RECT rect;
@@ -7703,6 +7864,16 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
         }
     }
 
+    /* Composition state lives in this window's IME context once the shell owns
+     * the keyboard; the view gets the raw message (B7 P2). */
+    if (g_cur &&
+        (message == WM_IME_STARTCOMPOSITION || message == WM_IME_COMPOSITION ||
+         message == WM_IME_ENDCOMPOSITION || message == WM_IME_SETCONTEXT ||
+         message == WM_IME_NOTIFY || message == WM_IME_CHAR)) {
+        if (pageForwardIme(message, wParam, lParam, hwnd))
+            return 0;
+    }
+
     /* The offscreen address/find fields take their *mouse* here for the same
      * reason as their keys: the engine's nested pumps dispatch straight to this
      * window proc, so the WinMain loop (where this used to live) never sees
@@ -7713,6 +7884,26 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
             return 0;
 
         if (message == WM_LBUTTONDOWN && findFieldMouse(g_cur, lParam))
+            return 0;
+    }
+
+    /* B7 P2: the shell owns the window, so the page region's input is forwarded
+     * to the view (surface stack and chrome keep the paths below; the two
+     * regions do not overlap). Reachable before P2b.3 through the test hook. */
+    if (g_cur && (message == WM_MOUSEMOVE || message == WM_LBUTTONDOWN ||
+                  message == WM_LBUTTONUP || message == WM_LBUTTONDBLCLK ||
+                  message == WM_RBUTTONDOWN || message == WM_RBUTTONUP ||
+                  message == WM_RBUTTONDBLCLK || message == WM_MBUTTONDOWN ||
+                  message == WM_MBUTTONUP || message == WM_MBUTTONDBLCLK ||
+                  message == WM_MOUSEWHEEL)) {
+        if (pageForwardMouse(message, wParam, lParam, hwnd))
+            return 0;
+    }
+
+    if (g_cur && (message == WM_KEYDOWN || message == WM_KEYUP ||
+                  message == WM_SYSKEYDOWN || message == WM_SYSKEYUP ||
+                  message == WM_CHAR || message == WM_SYSCHAR)) {
+        if (pageForwardKey(message, wParam))
             return 0;
     }
 
@@ -7994,6 +8185,30 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
             }
 
             g_cur = previous;
+            return 0;
+        }
+
+        if (wParam == TEST_PAGE_INPUT_TIMER) {
+            UiRect content = CHROME->content;
+            LPARAM at;
+            const char* keys = g_testPageKeys;
+
+            KillTimer(hwnd, TEST_PAGE_INPUT_TIMER);
+
+            at = MAKELPARAM((short)(content.x + content.w / 2),
+                            (short)(content.y + content.h / 2));
+
+            agbLog(AGB_LOG_SHELL, "test: page click at %d,%d (pid=%lu)",
+                   (int)(short)LOWORD(at), (int)(short)HIWORD(at),
+                   (unsigned long)GetCurrentProcessId());
+
+            PostMessageA(hwnd, WM_MOUSEMOVE, 0, at);
+            PostMessageA(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, at);
+            PostMessageA(hwnd, WM_LBUTTONUP, 0, at);
+
+            for (; keys && *keys; ++keys)
+                PostMessageA(hwnd, WM_CHAR, (WPARAM)(unsigned char)*keys, 1);
+
             return 0;
         }
 
@@ -16651,6 +16866,19 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
             g_testHostAction[sizeof(g_testHostAction) - 1] = 0;
             SetTimer(g_hwnd, TEST_HOST_ACTION_TIMER, 700, NULL);
         }
+    }
+
+    /* Headless: click and type into the page through the shell window, the path
+     * B7 P2 hands the view once it has no window of its own. */
+    if (getenv("AGB_TEST_PAGE_CLICK")) {
+        const char* keys = getenv("AGB_TEST_PAGE_KEYS");
+
+        if (keys) {
+            _snprintf(g_testPageKeys, sizeof(g_testPageKeys), "%s", keys);
+            g_testPageKeys[sizeof(g_testPageKeys) - 1] = 0;
+        }
+
+        SetTimer(g_hwnd, TEST_PAGE_INPUT_TIMER, 1500, NULL);
     }
 
     if (!g_shellHidden) {
