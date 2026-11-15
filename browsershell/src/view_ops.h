@@ -11,4 +11,7 @@ extern const AgaveViewOps agaveEngineViewOps;
 
 const AgaveViewOps* agaveViewOps(void);
 
+/* 1 when the selected backend table has the current ABI (set_host exists). */
+int agaveViewSupportsHost(void);
+
 #endif /* AGAVE_VIEW_OPS_H */

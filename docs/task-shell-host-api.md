@@ -108,6 +108,7 @@ browsershell/
 | **S3b 非模态对话框** | 完成（2026-11-15）：`src/ui_dialog.c`——layered popup（alert/confirm/prompt，输入复用 `UiTextEdit`），`uiDialogShow()` 显示即返回，关闭后向 owner 发 `UI_DIALOG_MSG_DONE` → `uiDialogDeliver()`；`host->dialog` 接上，`done(ctx, text)` 里 **NULL = 取消**、`""` = 接受但无输入、其他 = 输入值。`AGB_TEST_SHELL_DIALOG=1` 覆盖 show/after/cancel/done 顺序与取消语义 |
 | **S3c 应用菜单非模态** | 完成（2026-11-15）：`showMainMenu` 改用 `uiMenuHostShow`，菜单与标签改静态存储，选择后的分发移进 `mainMenuChosen()`，由 `mainMenuDone()` 在壳的栈上执行；`AGB_TEST_APP_MENU=1` 断言 "app menu open → after app menu → choice=0" 的顺序。**顺带修了一个真崩溃**：`windowForHwnd()` 把任何窗口的 `GWLP_USERDATA` 当成 `ShellWindow*`，菜单/对话框弹窗的自有指针被当成壳窗口写进 `g_cur`，下一条鼠标消息解引用崩溃；现在只接受 `g_windows[]` 范围内的指针 |
 | **S3d 剩余** | 未开始：标签/页面的右键菜单（`tabMenuAt`、`pageMenuAt`、`inspectMenuAt`）仍走模态 `uiMenuHostRun`；`panel` 只有 find；`popup` 只有状态气泡 |
+| **B8 ABI 守卫** | 完成（2026-11-15）：用户报的崩溃（`agave_webview_set_host` 读 `0xffffffffffffffff`，第一个标签就崩）根因是旧 `agaveengine.dll` 还是 ABI 1（45 项表），主机调用第 46 项 `set_host` 越界。`view_ops.c` 现在 `abi_version < AGW_ABI_VERSION` 直接拒绝并回退内置引擎（没有 `agave_backend_info` 的 DLL 表长未知 → 关掉主机服务但仍可用）；`agave_webview_set_host` 用 `agaveViewSupportsHost()` 再判一次，且按**解析后的表**判断，DLL 加载失败回退内置引擎时内部页照常工作。`tools/backend-abi-check.ps1` 现场编译一张 45 项、声明 abi=1 的假 DLL 做回归 |
 | S4 | 未开始 |
 
 ### S1/S2 的偏差（记录在案）

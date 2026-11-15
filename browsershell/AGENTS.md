@@ -57,6 +57,7 @@ MiniShell 是 miniblink 132 的桌面浏览器外壳（`src/` 下的 `agave_webv
 | `tools/tab-close-slide-check.ps1` | 点 X 关闭后宽度冻结、右侧左移（下一个 X 落到鼠标下），指针离开 tab 条后重新压缩：`AGB_TEST_CLOSE_CHIP` 合成鼠标位置，`--ui-shot --ui-close-slide` 锁几何 |
 | `tools/shortcut-check.ps1` | 快捷键表（`src/ui_shortcut.h`）按精确掩码派发：`AGB_TEST_KEY` + `AGB_TEST_MODS` 强制一次合成按键的修饰键掩码（不动真实键盘），断言 `ctrl+T` 导航到 `minishell://newtab`、`ctrl+shift+A` 开标签搜索、`ctrl+A` **不**开、`ctrl+shift+T` 恢复刚关的标签 |
 | `tools/shell-api-check.ps1` | 视图侧主机服务表（`ShellHost`）+ SQLite 存储：旧 `history.txt`/`bookmarks.txt`/`session.txt` 首次导入、容器键只读、`query/action/res` 可用、重启后历史与书签仍在 |
+| `tools/backend-abi-check.ps1` | 后端 ABI 守卫：现场用 `cl` 编译 `tools/backend-abi/old_abi.c`（45 项、声明 `abi_version=1` 的表）当 DLL，断言被拒绝、日志说明原因、回退内置引擎、标签仍能建、无崩溃报告（旧表被调用第 46 项 = 真实崩溃） |
 | `tools/window-frame-check.ps1` | 页面只让出 1-2px 的外壳条（控件跨线程，不能把命中测试交回）：隐藏壳里断言页面四周内缩 1..6px、外壳边缘 `WM_NCHITTEST` 返回 `HTLEFT/HTBOTTOM`、内容区 `HTCLIENT`，页面自身边缘仍回 `HTTRANSPARENT` |
 | `tools/gen-shell-version.ps1` | 构建前生成 `build-msvc/generated/shell_version.h`（tag 或 6 位 commit，脏树加 `-dirty`） |
 
@@ -159,6 +160,15 @@ POST_BUILD 复制到 exe 旁边。外壳按 `agave_view_ops()` 加载它（`view
 路径取自 exe 目录而不是工作目录（测试脚本用临时目录当 cwd）。
 `AGB_SHELL_BACKEND_DLL=<path>` 可以换成任意实现了该导出的后端 DLL；缺 DLL 时外壳会
 在日志里写明 `backend dll: cannot load ...` 并退回内置引擎，不会白屏。
+
+**ABI 版本必须对得上（否则拒绝加载）**：`AgaveViewOps` 现在 46 项，最后一项是
+`set_host`（`AGW_ABI_VERSION 2`）。`agave_backend_info()` 报告的 `abi_version` 比主机
+小，`view_ops.c` 直接拒绝这个 DLL：日志写 `was built for abi 1, rebuild it for abi 2`，
+然后退回内置引擎。这条检查来自真实崩溃——旧的 `agaveengine.dll`（45 项）在第一个标签
+调第 46 项时读到表尾内存（`ACCESS_VIOLATION` in `agave_webview_set_host`）。
+没有 `agave_backend_info()` 的 DLL 表长未知，主机服务会被关掉但仍可使用。
+改了表项就要升 `AGW_ABI_VERSION` 并重编所有后端；`tools/backend-abi-check.ps1`
+用一张声明 abi=1 的假 DLL 锁住"拒绝 + 回退"这条路。
 
 **已有实测样例：** `E:\mybrowsers\agave` 的 `agaveengine` 目标（它的
 `examples/shell_backend/agave_engine.c`）把 agave 引擎接成后端 DLL；构建、拷贝与缺口

@@ -236,5 +236,11 @@ AGW_API void agave_webview_shutdown(void)
 
 AGW_API void agave_webview_set_host(AgaveWebView* view, const ShellHost* host)
 {
+    /* A backend built before set_host has a shorter table; indexing it would
+     * call whatever memory follows (that was a real crash). The loader refuses
+     * such a DLL, and this guard covers anything else. */
+    if (!agaveViewSupportsHost())
+        return;
+
     (ops()->set_host)(view, host);
 }

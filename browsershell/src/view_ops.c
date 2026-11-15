@@ -70,6 +70,9 @@ const AgaveViewOps agaveEngineViewOps = {
 /* What backendScanDirectory() found, kept for the engine menu and the loader. */
 static BackendEntry s_scanned[BACKEND_MAX];
 static int          s_scanCount = -1;   /* -1 = not scanned yet */
+/* Set when the loaded DLL table is the current ABI (46 entries, set_host last):
+ * an older table must never be indexed that far. */
+static int          s_dllHostSupported;
 
 static int scanOnce(void)
 {
@@ -298,6 +301,23 @@ static const AgaveViewOps* loadBackendDll(void)
                    "backend dll: %s implements abi %u, this host speaks %u (pid=%lu)",
                    shown, info.abi_version, AGW_ABI_VERSION,
                    (unsigned long)GetCurrentProcessId());
+
+        /* Refuse an older table instead of walking off its end: a backend built
+         * before set_host has 45 entries, and calling entry 46 is an access
+         * violation (that crash is why this check exists). */
+        if (info.abi_version && info.abi_version < AGW_ABI_VERSION) {
+            agbLog(AGB_LOG_SHELL,
+                   "backend dll: %s was built for abi %u, rebuild it for abi %u "
+                   "(pid=%lu)",
+                   shown, info.abi_version, AGW_ABI_VERSION,
+                   (unsigned long)GetCurrentProcessId());
+            FreeLibrary(module);
+            return NULL;
+        }
+
+        /* No info at all: the table size is unknown, so host services stay off
+         * rather than risking an out-of-bounds call. */
+        s_dllHostSupported = info.abi_version >= AGW_ABI_VERSION;
     }
 
     /* Dependencies: a backend that cannot run should say why here, and the host
@@ -333,6 +353,18 @@ static const AgaveViewOps* loadBackendDll(void)
     /* Deliberately not unloaded: the table's function pointers stay valid for
      * the whole process. */
     return ops;
+}
+
+/* 1 when the current backend table is safe to index up to set_host. The
+ * built-in engine is compiled with this host, so it always is. */
+int agaveViewSupportsHost(void)
+{
+    /* Compare the resolved table, not the preference: a DLL that failed to load
+     * falls back to the built-in engine, and internal pages must still work. */
+    if (agaveViewOps() == &agaveEngineViewOps)
+        return 1;
+
+    return s_dllHostSupported;
 }
 
 const AgaveViewOps* agaveViewOps(void)

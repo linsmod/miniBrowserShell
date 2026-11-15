@@ -120,25 +120,31 @@ const AgaveBackendInfo* agave_backend_info(void);
 主机日志写 `cannot load ... (error 126)` 再退回；`check_deps` 管的是"能加载但跑不起来"
 的那类依赖（`antjsb.dll` 这类运行期才加载的）。
 
-### 3.1 剩下的 ABI 版本协商
+### 3.1 ABI 版本：现在会拒绝旧表（2026-11-15 落地）
 
-现在 `abi_version` 只是**记录**，不参与决策。真正需要的是：
+`abi_version` 已经参与决策，不再只是记录：
+
+- 主机加载 DLL 后先读 `agave_backend_info()`；`abi_version < AGW_ABI_VERSION`（现在是 2）
+  就**拒绝**这个 DLL，日志写 `was built for abi 1, rebuild it for abi 2`，然后退回内置引擎。
+  这条检查是被真实崩溃逼出来的：ABI 1 的表只有 45 项，主机调用第 46 项 `set_host` 时
+  读到了表后面的内存（`ACCESS_VIOLATION` in `agave_webview_set_host`，第一个标签就崩）。
+- DLL 完全没有 `agave_backend_info()` 时表长未知，主机把主机服务关掉（`set_host` 不调用），
+  但仍然可以使用这个后端。
+- `agave_webview_set_host()` 自己也再判一次能力（`agaveViewSupportsHost()`），
+  谁把守卫改坏了也不会走到表尾之外。
+- 回归：`tools/backend-abi-check.ps1` 现场编译 `tools/backend-abi/old_abi.c`
+  （一张 45 项、声明 `abi_version=1` 的表）并用 `AGB_SHELL_BACKEND_DLL` 指给外壳，
+  断言"读出版本 → 说明原因 → 退回内置引擎 → 标签仍然建得出来 → 没有崩溃报告"。
+
+比"拒绝"更彻底的做法是两边协商表长：
 
 ```c
 const AgaveViewOps* agave_view_ops(unsigned host_abi, unsigned* struct_size);
 ```
 
-新增 `agave_backend_abi.h`（只含 ABI 类型，无任何主机/引擎头依赖）：
-
-```c
-#define AGW_BACKEND_ABI_VERSION 1
-typedef struct AgaveViewOps AgaveViewOps;      /* 前向声明即可 */
-/* DLL 导出： */
-const AgaveViewOps* agave_view_ops(unsigned host_abi, unsigned* struct_size);
-```
-
-主机传自己的版本和期望的 `sizeof(AgaveViewOps)`；DLL 返回表并回填它认识的尺寸，
-两边都按 `min(size)` 读，老 DLL + 新主机不会错位。
+主机传自己的版本和期望的 `sizeof(AgaveViewOps)`；DLL 返回表并回填它认识的尺寸，两边都按
+`min(size)` 读，老 DLL + 新主机不会错位。这需要改导出签名（所有后端一起改），
+当前用"拒绝 + 回退"保证不崩，协商留到有第二个后端要跨版本时再做。
 
 ### 3.2 补两个最贵的回调
 
@@ -176,8 +182,8 @@ void (*set_ime_composition)(AgaveWebView* view, int on);               /* 组合
 ## 4. 结论
 
 - 45 项 op 对"窗口控件型"引擎是**够用**的：DLL 边界、加载、导航、回调、取帧都通了，
-  外壳一行没改。
-- 对"无窗口/要自己合成"的引擎，缺的是**信号**（脏区、光标、IME 定位、能力声明）和
-  **ABI 版本**，而不是命令项。
-- 优先做 3.1（版本 + 独立 ABI 头，成本最低、收益立刻）与 3.2（`on_frame`/`on_cursor`），
-  这两项直接决定 P2b（页面作为图层）能不能落地。
+  外壳一行没改。（现在是 46 项：多了 `set_host`，见 `docs/design-shell-host-api.md`。）
+- 对"无窗口/要自己合成"的引擎，缺的是**信号**（脏区、光标、IME 定位、能力声明），
+  而不是命令项。ABI 版本守卫已经做了（3.1）：旧表会被拒绝并退回内置引擎，不再越界。
+- 下一步优先做 3.2（`on_frame`/`on_cursor`），它直接决定 P2b（页面作为图层）能不能落地；
+  3.1 里真正的"表长协商"要等有第二个跨版本的后端时再做，现在靠拒绝 + 回退保证不崩。

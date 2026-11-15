@@ -65,6 +65,21 @@ Remove-Item Env:AGB_SHELL_BACKEND
 后端可选导出 `agave_backend_info()`（`AgaveBackendInfo`：id/name/version/abi/caps，以及可选的
 `check_deps(base_dir, err, n)`），外壳在加载时读取并打日志；没有它也不影响使用，名字退回文件名。
 
+**ABI 版本必须一致，否则这个 DLL 会被拒绝**：加载日志里的 `abi=` 是 DLL 声明的
+`AGW_ABI_VERSION`，当前主机是 `2`（46 项，末项 `set_host`）。用旧头文件编出来的 DLL
+（比如 45 项、`abi=1`）会让主机读表尾内存，历史上就是在第一个标签崩在
+`agave_webview_set_host`。现在的处理是：
+
+```
+backend dll: <path> id=... abi=1 caps=0x...
+backend dll: <path> was built for abi 1, rebuild it for abi 2
+backend dll: falling back to the built-in engine
+```
+
+改 `agave_webview.h` 的表项就要同时升 `AGW_ABI_VERSION`，并把所有后端（`nullengine.dll`、
+agave 的 `agaveengine.dll`）按新头文件重编、重新拷到 `build-msvc\Release`。回归：
+`tools/backend-abi-check.ps1`（现场编译一张 45 项的假 DLL）。
+
 `check_deps` 的 `base_dir` 是**加载这个 DLL 的目录**（不是进程 cwd），依赖应当就在它旁边。
 `agaveengine.dll` 用它检查 `antjsb.dll`；`nullengine.dll` 没有依赖。缺失时日志是：
 
@@ -78,6 +93,8 @@ backend dll: falling back to the built-in engine
 ## 4. 验收要点
 
 - 加载行出现，且没有 `falling back to the built-in engine`。
+- 加载行的 `abi=` 与 `browsershell/src/agave_webview.h` 的 `AGW_ABI_VERSION` 相同
+  （现在是 2）；不相同说明 DLL 是旧头文件编的，重编后再拷。
 - 标签能创建（`tab create index=...`），窗口不白、不崩。
 - 页面是否真的渲染要看后端：给 agave 跑 `AGB_TEST_NULL_DUMP=<png>` 可以把当前视图
   的 `paint_to` 结果存成图（这个钩子对任何后端都生效）。
