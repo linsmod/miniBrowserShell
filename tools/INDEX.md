@@ -1,0 +1,52 @@
+# 工具索引（tools/INDEX.md）
+
+MiniShell 的可执行脚本都在 `browsershell/tools/`（构建目录 `browsershell/build-msvc`）。
+这里是按用途的索引；每条细节（参数、断言）也写在 `browsershell/AGENTS.md` 的工具表里。
+
+## 探针与截图
+
+| 脚本 | 用途 |
+|---|---|
+| `browsershell/tools/probe.ps1` | headless 探针：`-Url -Eval -EvalFile -Inject -Wait -Settle -Timeout [-PassThru]`，退出码是权威判据 |
+| `browsershell/tools/screenshot.ps1` | headless 截图（控件自己的 mirror buffer，窗口不显示）：`-Url -Out [-Rect]` |
+| `browsershell/tools/offscreen-probe.ps1` | 只依赖 `mb132_x64.dll` 的非控件（离屏）能力探针，见 `docs/arch-mb-offscreen.md` |
+| `browsershell/tools/inspect-check.ps1` | F12 元素标记页面的回归 |
+| `browsershell/tools/inspect_hang.ps1` | 卡死时挂 cdb 抓全线程栈（只读） |
+
+## 功能回归（headless）
+
+| 脚本 | 用途 |
+|---|---|
+| `browsershell/tools/settings-check.ps1` | 设置页双向协议（主题/搜索/缩放/启动/引擎/版本链接） |
+| `browsershell/tools/settings-restore-check.ps1` | 恢复会话时后台 settings 页也能拿到值 |
+| `browsershell/tools/newtab-check.ps1` | 新标签页：搜索归属参数、logo、深浅色背景 |
+| `browsershell/tools/newtab-open-check.ps1` | `--new-tab` / Ctrl+T 打开新标签不崩 |
+| `browsershell/tools/newtab-slot-check.ps1` | 新标签落在标签条最右侧 |
+| `browsershell/tools/startup-check.ps1` | On startup（新标签页/继续会话/指定页面）+ 旧键迁移 |
+| `browsershell/tools/tabsearch-check.ps1` | 标签搜索弹窗：加载中不被关闭、键盘激活、按钮复位 |
+| `browsershell/tools/tabsearch-live-check.ps1` | 打开着的标签搜索列表跟随新建/关闭标签 |
+| `browsershell/tools/tab-close-slide-check.ps1` | 关闭标签时的宽度冻结与滑动 |
+| `browsershell/tools/last-tab-close-check.ps1` | 关掉最后一个标签会关闭窗口 |
+| `browsershell/tools/window-frame-check.ps1` | 页面内缩 1–2 px，窗口 resize 边缘命中 |
+| `browsershell/tools/address-uiedit-check.ps1` | 地址栏/查找框的 UiTextEdit（键入、点击 caret、IME、查找） |
+| `browsershell/tools/offline-mode-check.ps1` | 视图后端：env / 保存的 offline / 保存的 engine |
+| `browsershell/tools/favicon-check.ps1` | favicon 解码、缓存、下载中关标签 |
+| `browsershell/tools/zoom-check.ps1` | 页面缩放的着色高度与 dpr |
+| `browsershell/tools/scale-check.ps1` | 系统缩放跟随 |
+| `browsershell/tools/crash-report-check.ps1` | 崩溃报告内容与脱敏 |
+| `browsershell/tools/navguard-check.ps1` | 导航守卫销毁在途控件不崩 |
+| `browsershell/tools/layered-dib-check.ps1` | `UpdateLayeredWindow` 的 DIB 规则 |
+| `browsershell/tools/repro-destroy-inflight.ps1` | 只依赖 DLL 的“在途销毁”最小复现 |
+| `browsershell/tools/dlserver.ps1` | 下载/新窗口用的本地 HTTP 服务 |
+| `browsershell/tools/hangserver.ps1` | 只 accept 不响应的 TCP 服务（加载永不提交） |
+
+## 构建辅助
+
+| 脚本 | 用途 |
+|---|---|
+| `browsershell/tools/gen-shell-version.ps1` | 构建前生成 `shell_version.h`（tag 或 6 位 commit，脏树加 `-dirty`） |
+| `browsershell/tools/gen_import_lib.ps1` | 换了 `mb132_x64.dll` 后重新生成导入库 |
+
+## 测试耗时
+
+见 `docs/test-timing.md`（2026-11-15：12 个常用脚本合计约 92 s）。

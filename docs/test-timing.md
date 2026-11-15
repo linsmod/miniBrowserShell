@@ -1,0 +1,31 @@
+# 测试耗时（docs/test-timing.md）
+
+最后核对：2026-11-15 · 串行执行 · Windows 11（125% 缩放）· `build-msvc\Release\minishell.exe`
+（`5812de`）· 数值是脚本端 `Stopwatch` 的墙钟时间，含 PowerShell 启动与进程冷启动。
+
+| 脚本 | 实测 | 说明 |
+|---|---|---|
+| `tools/settings-check.ps1` | 3.0 s | probe 一页，最快的一组 |
+| `tools/window-frame-check.ps1` | 2.6 s | 隐藏壳，布局 + 命中 |
+| `tools/last-tab-close-check.ps1` | 2.9 s | 隐藏壳 + 关最后一个标签 |
+| `tools/tab-close-slide-check.ps1` | 3.9 s | `--ui-shot --ui-close-slide` 几何 |
+| `tools/crash-report-check.ps1` | 4.6 s | 崩溃报告 + 脱敏 |
+| `tools/newtab-slot-check.ps1` | 6.1 s | 关闭后新建的槽位 |
+| `tools/tabsearch-live-check.ps1` | 6.3 s | 弹窗跟随新建标签 |
+| `tools/newtab-check.ps1` | 7.0 s | 新标签页主题 + 搜索归属 |
+| `tools/startup-check.ps1` | 9.1 s | 4 个 profile case |
+| `tools/tabsearch-check.ps1` | 11.5 s | 弹窗 + 键盘激活 |
+| `tools/offline-mode-check.ps1` | 13.5 s | 3 个启动 case（每 case 3 s 存活断言） |
+| `tools/address-uiedit-check.ps1` | 21.8 s | 4 个 case（地址键入/点击/IME + 查找），每 case 4 s 等待 |
+
+合计约 92 s（不含 `favicon-check` / `navguard-check` / `settings-restore-check` 等长用例）。
+
+## 备注
+
+- `address-uiedit-check.ps1` 最慢：四个 case 都是“启动隐藏壳 + 等 `WaitMs=4000`”。如果以后串到
+  `test-all`，可以把它拆成并行（各 case 独立 profile/日志），或把 `WaitMs` 降到一个仍能稳定
+  跑完 `ui-edit start` 的值（当前首次日志约 0.4 s，3 s 足够）。
+- `offline-mode-check.ps1` 的 3 s 存活断言是故意留的（要观察“不崩、不卡”），不要压到 1 s。
+- 所有用例都是 headless：隐藏壳 / probe / `--ui-shot`，不占用桌面输入。
+- 这些脚本都是幂等的，可以并行；共用 `build-msvc\Release\shell.log` 时按 `pid=` 过滤各自的
+  进程（`newtab-slot-check` / `address-uiedit-check` 已经这么做了）。
