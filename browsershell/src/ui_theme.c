@@ -412,6 +412,21 @@ int uiThemeScale(const UiTheme* theme, int value)
     return scalePx(theme->dpi, value);
 }
 
+int uiHiddenRun(void)
+{
+    static int cached = -1;
+
+    if (cached < 0) {
+        const char* hidden = getenv("AGB_SHELL_HIDDEN");
+
+        /* Same rule as the shell's own flag: anything but an empty value or a
+         * lone "0" means hidden. */
+        cached = hidden && hidden[0] && !(hidden[0] == '0' && hidden[1] == 0);
+    }
+
+    return cached;
+}
+
 /* ------------------------------------------------------------------------- */
 /* rect helpers                                                              */
 /* ------------------------------------------------------------------------- */

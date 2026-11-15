@@ -112,7 +112,7 @@ Set-Content -Encoding UTF8 $evalFile $eval
 $work = Join-Path $env:TEMP ('mb-settings-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Force $work | Out-Null
 
-$log = Join-Path $root 'build-msvc\Release\shell.log'
+$log = if ($env:AGB_LOG_FILE) { $env:AGB_LOG_FILE } else { Join-Path $root 'build-msvc\Release\shell.log' }
 $before = if (Test-Path $log) { (Get-Content $log).Count } else { 0 }
 
 $out = & (Join-Path $PSScriptRoot 'probe.ps1') -Url 'minishell://settings' `

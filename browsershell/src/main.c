@@ -210,6 +210,11 @@ typedef struct ShellWindow {
 static HINSTANCE    g_instance;
 static ShellWindow  g_windows[MAX_SHELL_WINDOWS];
 static ShellWindow* g_cur;          /* window the UI thread is acting on */
+/* AGB_SHELL_HIDDEN=1 creates the windows without showing them and never steals
+ * the foreground: automation needs the real UI thread and the real handoff
+ * path, not a flashing window. Declared here because the prompt and the status
+ * bubble (both earlier in the file) consult it. */
+static int          g_shellHidden;
 static ShellWindow* g_lastActive;   /* handoff target = last active window */
 /* Monotonic creation counter: the tab-search list shows the newest tab first. */
 static unsigned long long g_tabCreatedSeq;
@@ -3090,6 +3095,14 @@ static int showHangPrompt(int tabIndex, unsigned int busyMs, const char* stackPa
 
     if (!g_hwnd || tabIndex < 0 || tabIndex >= MAX_TABS || !g_tabs[tabIndex].used)
         return 0;
+
+    /* A hidden run has nobody to answer a modal prompt; showing it would put a
+     * stray window on the user's desktop during a test. Keep waiting. */
+    if (g_shellHidden) {
+        agbLog(AGB_LOG_SHELL, "unresponsive prompt suppressed (hidden run, tab=%d busy=%ums)",
+               tabIndex, busyMs);
+        return 0;
+    }
 
     agbLog(AGB_LOG_SHELL, "unresponsive prompt: show tab=%d busy=%ums", tabIndex, busyMs);
 
@@ -7904,7 +7917,11 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
         break;
 
     case WM_ACTIVATEAPP:
-        if (!wParam && uiTabSearchIsOpen()) {
+        /* A hidden run never had the foreground, so a deactivation there carries
+         * no user intent: honouring it closed the popup at a random moment
+         * (another test shell taking the foreground) and the test could not see
+         * its refresh. Off-screen popups have no "app switched away" meaning. */
+        if (!wParam && uiTabSearchIsOpen() && !g_shellHidden) {
             agbLog(AGB_LOG_SHELL, "tab search closed: application deactivated");
             closeTabSearchPopup();
         }
@@ -14268,11 +14285,6 @@ static void applySystemColorScheme(void)
 /* shell windows (one process, several windows)                               */
 /* ------------------------------------------------------------------------- */
 
-/* AGB_SHELL_HIDDEN=1 creates the windows without showing them and never steals
- * the foreground: automation needs the real UI thread and the real handoff
- * path, not a flashing window. */
-static int g_shellHidden;
-
 /* ------------------------------------------------------------------------- */
 /* find bar overlay                                                          */
 /* ------------------------------------------------------------------------- */
@@ -14688,7 +14700,9 @@ static void syncStatusOverlay(void)
             g_cur->statusBar = createStatusOverlay(g_cur);
 
         if (g_cur->statusBar) {
-            if (statusBarRender(g_cur->statusBar, g_cur, bubble))
+            /* Hidden run: render the bubble (so the surface stays valid) but do
+             * not put it on the desktop. */
+            if (statusBarRender(g_cur->statusBar, g_cur, bubble) && !g_shellHidden)
                 ShowWindow(g_cur->statusBar, SW_SHOWNA);
             else
                 ShowWindow(g_cur->statusBar, SW_HIDE);
@@ -16349,13 +16363,22 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
     {
         char logPath[MAX_PATH];
 
-        GetModuleFileNameA(NULL, logPath, MAX_PATH);
-        {
-            char* slash = strrchr(logPath, '\\');
-            if (slash)
-                *slash = 0;
+        /* A caller may name the file: the parallel test suite gives every script
+         * its own log (<exe>\logs\<script>.log), so one script's line count is
+         * not shifted by the shells another script started. Without the
+         * variable the single fixed name stays the default. */
+        logPath[0] = 0;
+        if (!GetEnvironmentVariableA("AGB_LOG_FILE", logPath, MAX_PATH) ||
+            !logPath[0]) {
+            GetModuleFileNameA(NULL, logPath, MAX_PATH);
+            {
+                char* slash = strrchr(logPath, '\\');
+                if (slash)
+                    *slash = 0;
+            }
+            strncat(logPath, "\\shell.log", MAX_PATH - strlen(logPath) - 1);
         }
-        strncat(logPath, "\\shell.log", MAX_PATH - strlen(logPath) - 1);
+
         agbLogSetFile(logPath);
 
         /* Backend DLLs cannot call our logger; they append to the same file

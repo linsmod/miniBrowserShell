@@ -25,10 +25,14 @@ MiniShell 是 miniblink 132 的桌面浏览器外壳（`src/` 下的 `agave_webv
 7. **测试要快**：新增用例尽量 < 15s，本地文件页不要用大 `--wait/--settle`。
 8. **能力缺口要如实记录**：某些行为（真实右键、焦点转移、宿主覆盖窗口）在 probe 里测不到，
    要么加探针能力，要么明确写"只能人工验证"，不要假装测过。
+9. **隐藏运行不得把窗口放到桌面上**：测试跑在用户的桌面上，菜单、对话框、状态气泡、元素标记、
+   标签搜索这些 overlay 在 `AGB_SHELL_HIDDEN` 下只构建 surface、由消息驱动，绝不 `ShowWindow`
+   （统一走 `uiHiddenRun()`，`src/ui_theme.h`）。`tools/window-leak-check.ps1` 采样
+   `EnumWindows` 断言该进程可见顶层窗口为 0；新增 overlay 时要接同一个开关。
 
 ## 现有工具
 
-**全套回归：`pwsh -File tools\test-all.ps1`**（25 个 headless 脚本并行，`-Jobs` / `-Only` / `-List`；2026-11-15 实测 `-Jobs 6` 52.8 s 全绿）。新增脚本时把它加进 `test-all.ps1` 的 `$suite`。
+**全套回归：`pwsh -File tools\test-all.ps1`**（26 个 headless 脚本并行，`-Jobs` / `-Only` / `-List`；2026-11-16 实测 `-Jobs 6` 约 40 s 全绿）。每个脚本有自己的日志 `<exe>\logs\<script>.log`（`AGB_LOG_FILE`，由 `test-all` 设置），不再共用一个 `shell.log`。新增脚本时把它加进 `test-all.ps1` 的 `$suite`。
 
 | 脚本 | 用途 |
 |---|---|
@@ -63,6 +67,7 @@ MiniShell 是 miniblink 132 的桌面浏览器外壳（`src/` 下的 `agave_webv
 | `tools/agave-internal-page-check.ps1` | 外部后端能显示内部页：用 `build-msvc\Release\agaveengine.dll` 跑 `minishell://newtab`/`downloads`，断言 `internal page … len=`（走了 `host->res()`）、页面脚本真的执行（`__agb_newtab_get__`）、表面 dump 不是空占位帧；DLL 不在就 SKIP。`minishell://settings` 是引擎侧崩溃，见 `issues/agave-settings-page-av.md` |
 | `tools/window-frame-check.ps1` | 页面只让出 1-2px 的外壳条（控件跨线程，不能把命中测试交回）：隐藏壳里断言页面四周内缩 1..6px、外壳边缘 `WM_NCHITTEST` 返回 `HTLEFT/HTBOTTOM`、内容区 `HTCLIENT`，页面自身边缘仍回 `HTTRANSPARENT` |
 | `tools/context-menu-check.ps1` | 三处上下文菜单（标签条 / 页面 / 元素标记）非模态：`AGB_TEST_TAB_MENU=<index>`、`AGB_TEST_PAGE_MENU=1`、`AGB_TEST_INSPECT_MENU=1` 从消息循环开菜单，`AGB_TEST_MENU_PICK=<id>` 让 `ui_menu_host` 走一次真实的选择路径（不动鼠标），断言 "open → after open → choice" 顺序以及复制标签 / 新标签打开链接 / 退出标记的结果 |
+| `tools/window-leak-check.ps1` | 隐藏运行不得把窗口放到桌面上：`AGB_TEST_SHELL_MENU` + `AGB_TEST_SHELL_DIALOG` 开菜单和对话框，采样 `EnumWindows` 断言该进程可见顶层窗口为 0，日志必须含 `menu popup: off-screen run` / `dialog popup: off-screen run` |
 | `tools/gen-shell-version.ps1` | 构建前生成 `build-msvc/generated/shell_version.h`（tag 或 6 位 commit，脏树加 `-dirty`） |
 
 崩溃链路（报告 → 崩溃页）可以 headless 验证，不要开窗口：

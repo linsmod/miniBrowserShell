@@ -17,6 +17,7 @@
 
 #include "ui_menu_host.h"
 #include "ui_paint_gdiplus.h"
+#include "agb_log.h"
 
 #include <windows.h>
 #include <windowsx.h>
@@ -32,6 +33,9 @@ typedef struct {
     HWND hwnd;
     HWND previous_focus;
     int  shown;
+    /* 0 in a hidden run: the popup exists and answers messages, but it was
+     * never put on screen (see uiHiddenRun). */
+    int  visible;
     POINT reopen_point;   /* screen coords of the dismissing right click */
     int  done;
     int  chosen;
@@ -395,7 +399,9 @@ static LRESULT CALLBACK menuHostProc(HWND hwnd, UINT message, WPARAM wParam,
         return 0;
 
     case WM_CAPTURECHANGED:
-        if (host->shown && (HWND)lParam != hwnd) {
+        /* Only a popup the user could see loses the pointer to a click
+         * somewhere else; an off-screen popup (hidden test run) never had it. */
+        if (host->shown && host->visible && (HWND)lParam != hwnd) {
             host->has_capture = 0;
             hostDismiss(host, 0);
         }
@@ -525,13 +531,23 @@ int uiMenuHostShow(const UiTheme* theme, const UiMenu* root, int x, int y,
     hostRender(host);
 
     host->previous_focus = GetFocus();
-    ShowWindow(host->hwnd, SW_SHOWNOACTIVATE);
     host->shown = 1;
+    host->visible = !uiHiddenRun();
 
-    if (SetCapture(host->hwnd))
-        host->has_capture = 1;
+    /* A headless run has no desktop window to dismiss the menu, and putting it
+     * on screen would be a popup the user did not ask for. It still answers
+     * UI_MENU_MSG_PICK / keys, which is what the menu tests drive. */
+    if (host->visible) {
+        ShowWindow(host->hwnd, SW_SHOWNOACTIVATE);
 
-    SetFocus(host->hwnd);
+        if (SetCapture(host->hwnd))
+            host->has_capture = 1;
+
+        SetFocus(host->hwnd);
+    } else {
+        agbLog(AGB_LOG_SHELL, "menu popup: off-screen run, built but not shown (pid=%lu)",
+               (unsigned long)GetCurrentProcessId());
+    }
 
     g_asyncDone = done;
     g_asyncCtx = ctx;

@@ -16,6 +16,7 @@
 #include "ui_paint.h"
 #include "ui_paint_gdiplus.h"
 #include "ui_textedit.h"
+#include "agb_log.h"
 
 #define UI_DIALOG_CLASS L"AgaveShellDialogPopup"
 /* Private: the popup closes itself from a message (never from a mouse handler). */
@@ -31,6 +32,8 @@ typedef struct {
     UiTextEdit edit;
     int   hot;                  /* 0 none, 1 ok, 2 cancel */
     int   done;
+    /* 0 in a hidden run: built and driven by messages, never put on screen. */
+    int   visible;
     int   accepted;
     int   width;
     int   height;
@@ -358,7 +361,9 @@ static LRESULT CALLBACK dialogProc(HWND hwnd, UINT message, WPARAM wParam,
         return 0;
 
     case WM_CAPTURECHANGED:
-        if (!d->done && (HWND)lParam != hwnd)
+        /* An off-screen dialog (hidden run) never had the pointer: the system
+         * releasing it is not "the user clicked away". */
+        if (!d->done && d->visible && (HWND)lParam != hwnd)
             dialogDismiss(d, 0);
         return 0;
 
@@ -501,9 +506,19 @@ int uiDialogShow(const UiTheme* theme, HWND owner, int kind, const char* text,
     g_asyncCtx = ctx;
 
     dialogRender(d);
-    ShowWindow(d->hwnd, SW_SHOWNOACTIVATE);
-    SetCapture(d->hwnd);
-    SetFocus(d->hwnd);
+    d->visible = !uiHiddenRun();
+
+    /* A headless run has no desktop window to dismiss this one, and showing it
+     * would be a popup the user did not ask for. Messages still reach it, so a
+     * test can drive the same path. */
+    if (d->visible) {
+        ShowWindow(d->hwnd, SW_SHOWNOACTIVATE);
+        SetCapture(d->hwnd);
+        SetFocus(d->hwnd);
+    } else {
+        agbLog(AGB_LOG_SHELL, "dialog popup: off-screen run, built but not shown (pid=%lu)",
+               (unsigned long)GetCurrentProcessId());
+    }
 
     return 1;
 }

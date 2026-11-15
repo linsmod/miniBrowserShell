@@ -146,7 +146,11 @@ static int presentLayered(HWND hwnd, InspectSurface* surface, int x, int y, int 
         return 0;
     }
 
-    ShowWindow(hwnd, SW_SHOWNA);
+    /* Hidden run: the mark is rendered into the layered surface but never put
+     * on the user's desktop (uiHiddenRun). */
+    if (!uiHiddenRun())
+        ShowWindow(hwnd, SW_SHOWNA);
+
     return 1;
 }
 

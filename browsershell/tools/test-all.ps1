@@ -1,9 +1,12 @@
 # tools/test-all.ps1 - the whole headless regression suite, in parallel.
 #
 # Every script here is already headless (hidden shell / --probe / --ui-shot) and
-# uses its own profile directory, so they can run at the same time: each one
-# filters the shared shell.log by its own pid. Servers (dlserver/hangserver)
-# are started by the scripts that need them.
+# uses its own profile directory, so they can run at the same time. Each script
+# also gets its own log file (<exe>\logs\<script>.log, through AGB_LOG_FILE):
+# with one shared shell.log the "skip the lines that were there before I
+# started" offset drifted as other scripts appended, so a script could miss its
+# own lines (tabsearch-live-check failed only in parallel runs). Servers
+# (dlserver/hangserver) are started by the scripts that need them.
 #
 #   pwsh -File tools\test-all.ps1                 # all of them, 4 at a time
 #   pwsh -File tools\test-all.ps1 -Jobs 6
@@ -47,6 +50,7 @@ $suite = @(
     'layered-dib-check',
     'navguard-check',
     'favicon-check',
+    'window-leak-check',
     'backend-abi-check',
     'agave-internal-page-check'
 )
@@ -72,12 +76,20 @@ if ($missing.Count -gt 0) {
 
 $started = Get-Date
 
+# One log per script, named after it. The directory has to exist before the
+# shell opens the file (the logger does not create parents).
+$logDir = Join-Path $root 'build-msvc\Release\logs'
+New-Item -ItemType Directory -Force $logDir | Out-Null
+
 $results = $suite | ForEach-Object -ThrottleLimit $Jobs -Parallel {
     $name = $_
     $file = Join-Path $using:root "tools\$name.ps1"
     $out = Join-Path $env:TEMP ("test-all-$name-" + [guid]::NewGuid().ToString('N').Substring(0, 6) + ".txt")
     $err = "$out.err"
     $watch = [Diagnostics.Stopwatch]::StartNew()
+
+    # Inherited by the script and by every shell it starts.
+    $env:AGB_LOG_FILE = Join-Path $using:logDir "$name.log"
 
     $process = Start-Process -FilePath 'pwsh' `
         -ArgumentList @('-NoProfile', '-File', $file) `
@@ -92,12 +104,19 @@ $results = $suite | ForEach-Object -ThrottleLimit $Jobs -Parallel {
 
     $watch.Stop()
 
+    # A failing script's last line is often a log line, not its verdict: keep a
+    # copy of the whole output so the failure can be read afterwards.
+    if ($code -ne 0) {
+        Copy-Item $out (Join-Path $using:logDir "$name.out.txt") -Force -ErrorAction SilentlyContinue
+        Copy-Item $err (Join-Path $using:logDir "$name.err.txt") -Force -ErrorAction SilentlyContinue
+    }
+
     $tail = ''
     if (Test-Path $out) {
-        $tail = (@(Get-Content $out) | Where-Object { $_.Trim() } | Select-Object -Last 1)
+        $tail = (@(Get-Content $out) | Where-Object { $_.Trim() } | Select-Object -Last 3) -join ' | '
     }
     if (-not $tail -and (Test-Path $err)) {
-        $tail = (@(Get-Content $err) | Where-Object { $_.Trim() } | Select-Object -Last 1)
+        $tail = (@(Get-Content $err) | Where-Object { $_.Trim() } | Select-Object -Last 3) -join ' | '
     }
     Remove-Item $out, $err -Force -ErrorAction SilentlyContinue
 

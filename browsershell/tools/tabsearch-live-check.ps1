@@ -19,7 +19,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $exe = Join-Path $root 'build-msvc\Release\minishell.exe'
-$log = Join-Path $root 'build-msvc\Release\shell.log'
+$log = if ($env:AGB_LOG_FILE) { $env:AGB_LOG_FILE } else { Join-Path $root 'build-msvc\Release\shell.log' }
 if (-not (Test-Path $exe)) { throw "minishell.exe not found: $exe" }
 
 $work = Join-Path $env:TEMP ('mb-tslive-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -41,12 +41,24 @@ $shell = Start-Process -FilePath $exe `
     -WorkingDirectory $work -PassThru -WindowStyle Hidden
 
 try {
-    $null = $shell.WaitForExit(4000)
-
+    # Poll for the refresh line instead of waiting a fixed 4 s: in the parallel
+    # suite (25 shells) a cold start plus the 1.2 s new-tab timer did not always
+    # fit in that window, and the check failed only there. $Timeout bounds it.
+    $deadline = [DateTime]::UtcNow.AddMilliseconds($Timeout)
     $lines = @()
-    if (Test-Path $log) {
-        $lines = @(Get-Content $log | Select-Object -Skip $before |
-            Where-Object { $_ -match "pid=$($shell.Id)" })
+
+    while ($true) {
+        $lines = @()
+        if (Test-Path $log) {
+            $lines = @(Get-Content $log | Select-Object -Skip $before |
+                Where-Object { $_ -match "pid=$($shell.Id)" })
+        }
+
+        if ($lines | Where-Object { $_ -match 'tab search: refresh items=' }) { break }
+        if ($shell.HasExited) { break }
+        if ([DateTime]::UtcNow -ge $deadline) { break }
+
+        Start-Sleep -Milliseconds 100
     }
 
     $openLine = $null

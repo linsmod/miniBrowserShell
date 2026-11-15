@@ -25,7 +25,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $exe = Join-Path $root 'build-msvc\Release\minishell.exe'
-$log = Join-Path $root 'build-msvc\Release\shell.log'
+$log = if ($env:AGB_LOG_FILE) { $env:AGB_LOG_FILE } else { Join-Path $root 'build-msvc\Release\shell.log' }
 if (-not (Test-Path $exe)) { throw "minishell.exe not found: $exe" }
 
 function Run-Case([string]$name, [string]$typed, [switch]$click, [switch]$drag, [string]$compose = '') {

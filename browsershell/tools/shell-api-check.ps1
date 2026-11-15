@@ -22,7 +22,7 @@ $ErrorActionPreference = 'Stop'
 $AliveMsDefault = $AliveMs
 $root = Split-Path $PSScriptRoot -Parent
 $exe = Join-Path $root 'build-msvc\Release\minishell.exe'
-$log = Join-Path $root 'build-msvc\Release\shell.log'
+$log = if ($env:AGB_LOG_FILE) { $env:AGB_LOG_FILE } else { Join-Path $root 'build-msvc\Release\shell.log' }
 if (-not (Test-Path $exe)) { throw "minishell.exe not found: $exe" }
 
 $work = Join-Path $env:TEMP ('mb-api-' + [guid]::NewGuid().ToString('N').Substring(0, 8))

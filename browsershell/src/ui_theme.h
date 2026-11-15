@@ -130,6 +130,13 @@ void uiThemeFree(UiTheme* theme);
 
 int uiThemeScale(const UiTheme* theme, int value);
 
+/* 1 when this process runs with AGB_SHELL_HIDDEN=1 (headless tests): the shell
+ * window is never shown, so an overlay that calls ShowWindow() would put a
+ * stray popup on the user's desktop for a window nobody asked for. Code that
+ * shows an overlay consults this: the surface is still built and can still be
+ * driven by messages, it just stays off the screen. */
+int uiHiddenRun(void);
+
 int  uiRectContains(UiRect r, int x, int y);
 UiRect uiRectInset(UiRect r, int dx, int dy);
 UiRect uiRectMake(int x, int y, int w, int h);

@@ -924,11 +924,20 @@ static LRESULT CALLBACK tsProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lP
     case WM_CAPTURECHANGED:
         if (g_ts.captured) {
             HWND thief = GetCapture();
+            /* An off-screen popup (hidden test run) cannot hold the pointer:
+             * any foreground change in another process releases it, and
+             * treating that as "the user clicked elsewhere" closed the popup
+             * before the test could observe it. The click-outside meaning only
+             * exists for a popup that is on screen. */
+            int onScreen = !uiHiddenRun();
 
-            agbLog(AGB_LOG_SHELL, "tab search: capture lost to hwnd=%p (pid=%lu)",
-                   (void*)thief, (unsigned long)GetCurrentProcessId());
+            agbLog(AGB_LOG_SHELL, "tab search: capture lost to hwnd=%p%s (pid=%lu)",
+                   (void*)thief, onScreen ? "" : " (off-screen run, kept open)",
+                   (unsigned long)GetCurrentProcessId());
             g_ts.captured = 0;
-            uiTabSearchClose();
+
+            if (onScreen)
+                uiTabSearchClose();
         }
         return 0;
 
