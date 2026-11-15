@@ -23,6 +23,32 @@
 | `tools/context-menu-check.ps1` | 2.6 s | 三处上下文菜单非模态：开菜单 + 选一行，等日志即结束 |
 
 合计约 147 s（不含 `favicon-check` / `navguard-check` / `settings-restore-check` 等长用例）。
+完整清单与并行结果见下面的“全套”。
+
+## 全套：tools/test-all.ps1（2026-11-15）
+
+```powershell
+pwsh -File tools\test-all.ps1 -Jobs 6      # 25/25 PASS，墙钟 52.8 s
+```
+
+同一台机器、同一天，串行合计约 276 s；每个脚本独立 profile，共用 `shell.log` 时按 pid 过滤。
+单脚本实测（同一批次，含 PowerShell 启动与进程冷启动）：
+
+| 脚本 | 实测 | 脚本 | 实测 |
+|---|---|---|---|
+| `address-uiedit-check` | 32.4 s | `shortcut-check` | 18.7 s |
+| `zoom-check` | 27.0 s | `startup-check` | 14.9 s |
+| `shell-api-check` | 26.8 s | `favicon-check` | 14.5 s |
+| `null-engine-check` | 22.0 s | `tabsearch-check` | 13.6 s |
+| `navguard-check` | 13.5 s | `agave-internal-page-check` | 13.2 s |
+| `newtab-check` | 10.6 s | `backend-abi-check` | 9.8 s |
+| `newtab-slot-check` | 7.3 s | `tabsearch-live-check` | 7.3 s |
+| `settings-check` | 6.2 s | `scale-check` | 5.8 s |
+| `newtab-open-check` | 5.3 s | `tab-close-slide-check` | 5.3 s |
+| `crash-report-check` | 4.7 s | `last-tab-close-check` | 4.3 s |
+| `settings-restore-check` | 3.3 s | `inspect-check` | 3.2 s |
+| `window-frame-check` | 2.9 s | `context-menu-check` | 2.6 s |
+| `layered-dib-check` | 1.2 s | | |
 
 ## 备注
 

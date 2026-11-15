@@ -23,10 +23,11 @@
    ```
 
    输出必须是 `build-msvc\Release\minishell.exe`。
-3. **跑受影响的检查**（按改动面选，全量见 `tools/INDEX.md`）：
+3. **跑受影响的检查**（按改动面选；不确定就 `pwsh -File tools\test-all.ps1`，
+   25 个脚本并行，`-Jobs 6` 约 53 s）：
 
-   - UI/chrome/标签条：`minishell.exe --ui-shot %TEMP%\ui.png`（194 checks）、
-     `tab-close-slide-check.ps1`、`window-frame-check.ps1`
+   - UI/chrome/标签条：`minishell.exe --ui-shot %TEMP%\ui.png`（215 checks）、
+     `tab-close-slide-check.ps1`、`window-frame-check.ps1`、`context-menu-check.ps1`
    - 标签搜索/设置/启动：`tabsearch-check.ps1`、`tabsearch-live-check.ps1`、`settings-check.ps1`、
      `startup-check.ps1`
    - 文本字段/视图后端：`address-uiedit-check.ps1`、`null-engine-check.ps1`、`newtab-check.ps1`
@@ -46,7 +47,9 @@
 
 ## 经验
 
-- `--ui-shot` 的 194 条断言是最快的“没把 chrome 画坏”信号；改动绘制/布局先用它。
+- `--ui-shot` 的 215 条断言是最快的“没把 chrome 画坏”信号；改动绘制/布局先用它。
+- `tools/test-all.ps1` 能一次跑完 25 个 headless 脚本（`-Jobs 6` 约 53 s）；新增脚本要加进
+  它的 `$suite`，否则不算“全套回归”。
 - 需要像素证明时优先 `AGB_TEST_FB_DUMP` / `screenshot.ps1`，不要 `SetCursorPos`/`mouse_event`。
 - 并行 agent 的改动若在同文件：用临时 blobs + `update-index --cacheinfo` 只提交自己的版本，
   或先等其提交；不要 `reset --hard`/`checkout --` 掉别人的改动。

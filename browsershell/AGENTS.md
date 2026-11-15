@@ -28,6 +28,8 @@ MiniShell 是 miniblink 132 的桌面浏览器外壳（`src/` 下的 `agave_webv
 
 ## 现有工具
 
+**全套回归：`pwsh -File tools\test-all.ps1`**（25 个 headless 脚本并行，`-Jobs` / `-Only` / `-List`；2026-11-15 实测 `-Jobs 6` 52.8 s 全绿）。新增脚本时把它加进 `test-all.ps1` 的 `$suite`。
+
 | 脚本 | 用途 |
 |---|---|
 | `tools/probe.ps1` | headless 探针：`-Url -Eval -EvalFile -Inject -Wait -Settle -Timeout [-PassThru]` |
