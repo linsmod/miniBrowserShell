@@ -245,7 +245,16 @@ static ShellWindow* windowForHwnd(HWND hwnd)
 
     win = (ShellWindow*)GetWindowLongPtrA(root, GWLP_USERDATA);
 
-    return (win && win->used) ? win : NULL;
+    /* Other windows on this thread (the menu/dialog popups) also keep a private
+     * pointer in GWLP_USERDATA. Reading `used` off one of those is how a pointer
+     * that is not a ShellWindow became g_cur - and the next mouse message
+     * dereferenced it. Only pointers into g_windows are ours. */
+    if (!win || (uintptr_t)win < (uintptr_t)&g_windows[0] ||
+        (uintptr_t)win >= (uintptr_t)&g_windows[MAX_SHELL_WINDOWS] ||
+        !win->used)
+        return NULL;
+
+    return win;
 }
 
 static ShellWindow* windowForView(AgaveWebView* view)
@@ -5810,19 +5819,23 @@ static void settingsAction(AgaveWebView* view, const char* action)
     settingsSendAll(view);
 }
 
+static void mainMenuDone(void* ctx, int choice);
+
 static void showMainMenu(void)
 {
-    UiMenu root;
-    UiMenu bookmarks;
-    UiMenu history;
-    UiMenu theme;
-    UiMenu engine;
+    /* Static: the non-modal popup borrows these tables (and their labels) until
+     * it closes, which is after this function returns. One menu at a time, so a
+     * single set of tables is enough. */
+    static UiMenu root;
+    static UiMenu bookmarks;
+    static UiMenu history;
+    static UiMenu theme;
+    static UiMenu engine;
     POINT anchor;
-    int choice;
     int i;
 
     /* Submenu labels borrow the bookmarks/history storage: it stays valid for
-     * the whole modal call, which is all uiMenuHostRun needs. */
+     * as long as the popup lives. */
     uiMenuInit(&bookmarks);
 
     for (i = 0; i < g_bookmarkCount && i < 20; ++i)
@@ -5951,29 +5964,40 @@ static void showMainMenu(void)
     InvalidateRect(g_hwnd, NULL, FALSE);
     UpdateWindow(g_hwnd);
 
-    agbLog(AGB_LOG_SHELL, "app menu open");
+    agbLog(AGB_LOG_SHELL, "app menu open (pid=%lu)",
+           (unsigned long)GetCurrentProcessId());
 
+    /* Non-modal: the popup returns immediately and mainMenuDone() applies the
+     * choice from the shell's message handling. No nested loop on this stack. */
     {
-        /* uiMenuHostRun runs a modal loop; restore the context so the menu
-         * actions above/below always act on this window. */
         ShellWindow* previous = g_cur;
 
         if (previous)
             uiChromePopupOpen(&previous->chrome, UI_FOCUS_SURFACE_MENU);
-        choice = uiMenuHostRun(&CHROME->theme, &root, anchor.x, anchor.y,
-                               UI_MENU_ALIGN_RIGHT, g_hwnd, NULL);
-        if (previous)
-            uiChromePopupClose(&previous->chrome, UI_FOCUS_SURFACE_MENU);
-        g_cur = previous;
+
+        if (!uiMenuHostShow(&CHROME->theme, &root, anchor.x, anchor.y,
+                            UI_MENU_ALIGN_RIGHT, g_hwnd, mainMenuDone, previous)) {
+            if (previous)
+                uiChromePopupClose(&previous->chrome, UI_FOCUS_SURFACE_MENU);
+            CHROME->toolbar.menu.toggled = 0;
+            InvalidateRect(g_hwnd, NULL, FALSE);
+            agbLog(AGB_LOG_SHELL, "app menu: could not show (pid=%lu)",
+                   (unsigned long)GetCurrentProcessId());
+        }
     }
+}
 
-    /* The app menu has no "re-open where the pointer is" behaviour in Chrome:
-     * a right click just puts it away (UI_MENU_REOPEN falls through the switch
-     * below as a no-op). */
-    agbLog(AGB_LOG_SHELL, "app menu choice=%d", choice);
-
+/* The app menu's dispatch: runs from the shell's message handling once the
+ * non-modal popup closed, with the same context the modal call used to have. */
+static void mainMenuChosen(int choice)
+{
     CHROME->toolbar.menu.toggled = 0;
     InvalidateRect(g_hwnd, NULL, FALSE);
+
+    /* The app menu has no "re-open where the pointer is" behaviour in Chrome:
+     * a right click just puts it away (UI_MENU_REOPEN falls through as a no-op). */
+    agbLog(AGB_LOG_SHELL, "app menu choice=%d (pid=%lu)", choice,
+           (unsigned long)GetCurrentProcessId());
 
     if (choice >= 200) {
         int index = g_historyCount - 1 - (choice - 200);
@@ -6028,6 +6052,17 @@ static void showMainMenu(void)
         }
         break;
     }
+}
+
+static void mainMenuDone(void* ctx, int choice)
+{
+    ShellWindow* previous = (ShellWindow*)ctx;
+
+    if (previous)
+        uiChromePopupClose(&previous->chrome, UI_FOCUS_SURFACE_MENU);
+
+    g_cur = previous;
+    mainMenuChosen(choice);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -16072,8 +16107,7 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
 
     /* Test hook: the dialog surface is asynchronous too (prompt with initial
      * text, cancelled after a beat). */
-    if (getenv("AGB_TEST_SHELL_DIALOG")) {
-        const ShellHost* host = shellHostTable();
+    if (getenv("AGB_TEST_SHELL_DIALOG")) {        const ShellHost* host = shellHostTable();
 
         agbLog(AGB_LOG_SHELL, "test: dialog show -> %d (pid=%lu)",
                host->dialog(host->user, 2, "Type a value", "initial",
@@ -16082,6 +16116,15 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
         agbLog(AGB_LOG_SHELL, "test: after dialog show (pid=%lu)",
                (unsigned long)GetCurrentProcessId());
         SetTimer(g_hwnd, TEST_DIALOG_TIMER, 350, NULL);
+    }
+
+    /* Test hook: the app menu itself is non-modal now. The proof is the same
+     * order as the host menu: open -> this line -> choice 0 after the cancel. */
+    if (getenv("AGB_TEST_APP_MENU")) {
+        showMainMenu();
+        agbLog(AGB_LOG_SHELL, "test: after app menu (pid=%lu)",
+               (unsigned long)GetCurrentProcessId());
+        SetTimer(g_hwnd, TEST_MENU_TIMER, 400, NULL);
     }
 
     agbLog(AGB_LOG_SHELL, "entering message loop");
