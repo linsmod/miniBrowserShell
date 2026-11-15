@@ -52,7 +52,7 @@ MiniShell 是 miniblink 132 的桌面浏览器外壳（`src/` 下的 `agave_webv
 | `tools/startup-check.ps1` | 启动时设置：新标签页 / 继续上次会话 / 打开指定网页（多个），以及旧 `restore=`/`home=` 的迁移：每个 case 独立 profile，隐藏壳断言 `tab create` 的 URL |
 | `tools/last-tab-close-check.ps1` | 关掉最后一个标签会关闭窗口（单窗口即退出）：隐藏壳 + `AGB_TEST_CLOSE_TAB_MS`，断言进程 0 退出、日志有 close 路径、无崩溃报告 |
 | `tools/newtab-slot-check.ps1` | 新标签页落在最右侧：关掉最左标签留下空槽后，`Ctrl+T` / `+` 走的 `createTab` 必须建在最右槽位 +1 而不是填空洞（满槽时退回旧规则）；`AGB_TEST_CLOSE_TAB_MS` + `AGB_TEST_NEW_TAB_MS` 驱动，隐藏壳 |
-| `tools/null-engine-check.ps1` | 视图后端开关（`src/view_backend.h`）+ NullEngineOps（`src/null_view.c`）：`AGB_SHELL_NULL=1`、保存的 `engine=null`、旧的 `engine=offline`、`engine=engine` 四种情况，断言隐藏壳存活、**页面窗口数为 0（null）/ 1（engine）**、`null engine:` 调用数、以及 `AGB_TEST_NULL_DUMP` 把页面表面渲染成 PNG（>5KB）。null 引擎是 UI 开发与“下一个引擎”的参考实现：无窗口、无网络，页面是一块品牌面板，列出外壳调用视图 API 的顺序 |
+| `tools/null-engine-check.ps1` | 视图后端开关（`src/view_backend.h`）+ NullEngineOps（`src/null_view.c` → `nullengine.dll`）：`AGB_SHELL_NULL=1`、保存的 `engine=null`、旧的 `engine=offline`、`engine=engine` 四种情况，断言隐藏壳存活、**页面窗口数为 0（null）/ 1（engine）**、`backend dll:` 加载行、DLL 的 `null engine:` 调用日志、以及 `AGB_TEST_NULL_DUMP` 把页面表面渲染成 PNG（>5KB）。null 引擎是一张独立的 45 项函数表 DLL（导出 `agave_view_ops()`），拥有自己的 framebuffer；页面是一块品牌面板 + 外壳调用视图 API 的记录，`AGB_SHELL_BACKEND_DLL=<path>` 可换成任意后端 DLL |
 | `tools/address-uiedit-check.ps1` | offscreen 文本字段（null 引擎；字段始终启用，`AGB_SHELL_UI_EDIT` 已无实际作用）：四个 case——地址栏输入替换并 `navigate (enter)`；点 pill 右端再输入 `Z`（点击换算 caret）；`AGB_TEST_UI_EDIT_COMPOSE=abc` 走 IME 合成提交；查找框 `AGB_SHELL_FIND=1` + `AGB_TEST_FIND_TEXT=alpha` 边打边搜并 `find text='alpha' forward=1`（该行带 pid） |
 | `tools/tab-close-slide-check.ps1` | 点 X 关闭后宽度冻结、右侧左移（下一个 X 落到鼠标下），指针离开 tab 条后重新压缩：`AGB_TEST_CLOSE_CHIP` 合成鼠标位置，`--ui-shot --ui-close-slide` 锁几何 |
 | `tools/shortcut-check.ps1` | 快捷键表（`src/ui_shortcut.h`）按精确掩码派发：`AGB_TEST_KEY` + `AGB_TEST_MODS` 强制一次合成按键的修饰键掩码（不动真实键盘），断言 `ctrl+T` 导航到 `minishell://newtab`、`ctrl+shift+A` 开标签搜索、`ctrl+A` **不**开、`ctrl+shift+T` 恢复刚关的标签 |
@@ -152,6 +152,12 @@ Release 用 `/Zi` + `/DEBUG` 构建，`build-msvc/Release/minishell.pdb` 是崩�
 exe 被占用时先按上面的命令杀进程，不要换目录绕开。
 
 编译完必须确认输出行是 `build-msvc\Release\minishell.exe`，再跑 `tools/` 里的脚本（它们固定用这个路径）。
+
+`nullengine.dll` 是同一个构建的第二产物（`add_library(nullengine SHARED src/null_view.c)`），
+POST_BUILD 复制到 exe 旁边。外壳按 `agave_view_ops()` 加载它（`view_ops.c`），
+路径取自 exe 目录而不是工作目录（测试脚本用临时目录当 cwd）。
+`AGB_SHELL_BACKEND_DLL=<path>` 可以换成任意实现了该导出的后端 DLL；缺 DLL 时外壳会
+在日志里写明 `backend dll: cannot load ...` 并退回内置引擎，不会白屏。
 
 ## 编译坑
 

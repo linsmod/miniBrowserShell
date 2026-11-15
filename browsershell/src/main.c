@@ -15124,6 +15124,10 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
         }
         strncat(logPath, "\\shell.log", MAX_PATH - strlen(logPath) - 1);
         agbLogSetFile(logPath);
+
+        /* Backend DLLs cannot call our logger; they append to the same file
+         * through this env var (null_view.c does exactly that). */
+        SetEnvironmentVariableA("AGB_LOG_FILE", logPath);
     }
 
     applySystemColorScheme();

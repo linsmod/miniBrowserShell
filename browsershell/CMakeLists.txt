@@ -32,7 +32,6 @@ src/view_ops.c
 src/view_dispatch.c
 src/ui_shortcut.c
 src/ui_input.c
-src/null_view.c
     src/ui_ring.c
     src/ui_focus.c
     src/ui_surface.c
@@ -91,6 +90,36 @@ target_link_libraries(minishell PRIVATE
     advapi32
     version
     dbghelp)
+
+# ---------------------------------------------------------------------------
+# nullengine.dll: NullEngineOps as a backend DLL, the same decoupling the engine
+# has. It exports agave_view_ops(); the shell loads it from its own directory
+# when the backend is "null" (view_backend.h / view_ops.c). It owns its
+# framebuffer and may use the platform freely - the shell only sees the table.
+# ---------------------------------------------------------------------------
+add_library(nullengine SHARED src/null_view.c)
+
+target_compile_definitions(nullengine PRIVATE
+    _CRT_SECURE_NO_WARNINGS
+    _CRT_NONSTDC_NO_DEPRECATE
+    AGW_BUILD_BACKEND=1)
+
+set_target_properties(nullengine PROPERTIES
+    OUTPUT_NAME "nullengine"
+    PREFIX "")
+
+target_include_directories(nullengine PRIVATE src)
+
+target_link_libraries(nullengine PRIVATE user32 gdi32)
+
+# Next to minishell.exe: the loader resolves it from the exe directory, so the
+# working directory the tests use does not matter.
+add_dependencies(minishell nullengine)
+add_custom_command(TARGET nullengine POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:nullengine>"
+            "$<TARGET_FILE_DIR:minishell>/$<TARGET_FILE_NAME:nullengine>"
+    COMMENT "Copying nullengine.dll next to minishell.exe")
 
 # Runtime payload: the DLL and the optional bundled fonts live next to the exe.
 add_custom_command(TARGET minishell POST_BUILD

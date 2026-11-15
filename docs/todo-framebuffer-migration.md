@@ -16,14 +16,18 @@ Win32 消息”的模式已删除（2026-11-15）。
 视图后端选择在 `browsershell/src/view_backend.h`：
 
 - `engine`（默认）：真实引擎；当前实现就是 framebuffer 模式。
-- `null`：NullEngineOps（`browsershell/src/null_view.c`），不创建引擎、不建窗口、不联网；
-  页面区域由外壳自己绘制，表面是一块品牌面板，逐条列出外壳调用视图 API 的记录，
-  既是 UI 开发/回归的后端，也是“写下一个引擎”的参考实现。
+- `null`：NullEngineOps（`browsershell/src/null_view.c`，构建为独立的 `nullengine.dll`），
+  不创建引擎、不建窗口、不联网，导出 `agave_view_ops()` 供外壳加载；拥有自己的
+  framebuffer（DIB），每次状态变化重绘，`paint_to()` 把它贴给外壳。页面区域由外壳
+  合成（`paintShell` → `paint_to`），表面是一块品牌面板，逐条列出外壳调用视图 API 的
+  记录，既是 UI 开发/回归的后端，也是“写下一个引擎”的参考实现与 DLL 边界示例。
 
-null 引擎是一张独立的 45 项函数表（`agaveNullViewOps`），引擎适配层不再包含任何
-“无引擎分支”。选择来源优先级：`viewBackendSelect()`（保存的偏好
-`engine=engine|null`，旧的 `engine=offline` 仍映射到 null）> `AGB_SHELL_NULL` >
-旧名 `AGB_SHELL_OFFLINE` / `AGB_SHELL_NO_ENGINE` > engine。
+后端就是一张 45 项函数表（`AgaveViewOps`，定义在 `agave_webview.h`）：内置的
+`engine` 表在 exe 里，其他后端是 exe 旁的 DLL，必须导出
+`const AgaveViewOps* agave_view_ops(void)`（`AGB_SHELL_BACKEND_DLL=<path>` 可指定任意实现）。
+选择来源优先级：`viewBackendSelect()`（保存的偏好 `engine=engine|null`，旧的
+`engine=offline` 仍映射到 null）> `AGB_SHELL_NULL` > 旧名 `AGB_SHELL_OFFLINE` /
+`AGB_SHELL_NO_ENGINE` > engine。
 
 ## 2. 现在的实现（framebuffer）
 
