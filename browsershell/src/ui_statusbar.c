@@ -88,8 +88,12 @@ void uiStatusBarPaint(const UiStatusBarPaint* ctx, UiPainter* painter)
     uiFillRoundRect(painter, rect, uiThemeScale(theme, 8), theme->surface);
     uiStrokeRoundRect(painter, rect, uiThemeScale(theme, 8), theme->border, 1.0f);
 
+    /* A view can ask for a warning/error colour; everything else (hovered
+     * links, downloads, the shell's own messages) stays plain text. */
     uiText(painter, ctx->status, text, theme->font_small,
-           theme->text, UI_ALIGN_LEFT);
+           ctx->kind == 1 ? theme->accent : ctx->kind == 2 ? theme->danger
+                                                           : theme->text,
+           UI_ALIGN_LEFT);
 }
 
 UiPart uiStatusBarHit(const UiStatusBar* bar, int x, int y)

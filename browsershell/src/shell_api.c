@@ -63,10 +63,115 @@ static int host_res(void* user, const char* url, void* out, int cap)
 
 /* One menu at a time; the shell's non-modal popup borrows these labels and the
  * UiMenu itself, so they must outlive the call. */
+#define HOST_MENU_LABELS 64
+#define HOST_MENU_SUBS   8
+
 static UiMenu s_hostMenu;
-static char   s_hostMenuLabels[64][128];
+static UiMenu s_hostSubs[HOST_MENU_SUBS];
+static int    s_hostSubCount;
+static char   s_hostMenuLabels[HOST_MENU_LABELS][128];
+static int    s_hostLabelCount;
 static ShellIntDone s_menuDone;
 static void*        s_menuCtx;
+
+/* Builds one level: items[*cursor] is its first row, and a row whose `submenu`
+ * is SHELL_MENU_SUB_END terminates it (that row is not shown). Preorder: a
+ * parent row is immediately followed by its children. */
+static int hostMenuFill(UiMenu* menu, const ShellMenuItem* items, int count,
+                        int* cursor, int depth)
+{
+    uiMenuInit(menu);
+
+    while (*cursor < count) {
+        const ShellMenuItem* item = &items[*cursor];
+        unsigned flags = 0;
+        char* label;
+
+        if (item->submenu == SHELL_MENU_SUB_END) {
+            ++*cursor;
+            return 0;
+        }
+
+        if (!item->label || !item->label[0] || item->id == 0) {
+            uiMenuAddSeparator(menu);
+            ++*cursor;
+            continue;
+        }
+
+        if (s_hostLabelCount >= HOST_MENU_LABELS)
+            return -1;
+
+        label = s_hostMenuLabels[s_hostLabelCount++];
+        _snprintf(label, sizeof(s_hostMenuLabels[0]), "%s", item->label);
+        label[sizeof(s_hostMenuLabels[0]) - 1] = 0;
+
+        if (item->flags & SHELL_MENU_ITEM_DISABLED)
+            flags |= UI_MENU_ITEM_DISABLED;
+
+        if (item->submenu >= 0) {
+            UiMenu* sub;
+
+            /* ui_menu caps nesting at UI_MENU_MAX_LEVELS (root = 1). */
+            if (depth + 1 >= UI_MENU_MAX_LEVELS || s_hostSubCount >= HOST_MENU_SUBS)
+                return -1;
+
+            sub = &s_hostSubs[s_hostSubCount++];
+            ++*cursor;
+
+            if (hostMenuFill(sub, items, count, cursor, depth + 1) != 0)
+                return -1;
+
+            uiMenuAdd(menu, label, item->shortcut, item->id, flags,
+                      UI_MENU_ICON_NONE, sub);
+        } else {
+            uiMenuAdd(menu, label, item->shortcut, item->id, flags,
+                      (item->flags & SHELL_MENU_ITEM_CHECKED) ? UI_MENU_ICON_CHECK
+                                                              : UI_MENU_ICON_NONE,
+                      NULL);
+            ++*cursor;
+        }
+    }
+
+    return 0;
+}
+
+static void hostMenuFinished(void* ctx, int id);
+
+static int host_menu(void* user, const ShellMenuItem* items, int count, int x,
+                     int y, ShellIntDone done, void* ctx)
+{
+    int cursor = 0;
+
+    (void)user;
+
+    if (!items || count <= 0)
+        return SHELL_ERR_BAD_KEY;
+
+    s_hostSubCount = 0;
+    s_hostLabelCount = 0;
+
+    if (hostMenuFill(&s_hostMenu, items, count, &cursor, 1) != 0)
+        return SHELL_ERR_BAD_KEY;
+
+    uiMenuTrim(&s_hostMenu);
+
+    if (s_hostMenu.count <= 0)
+        return SHELL_ERR_BAD_KEY;
+
+    agbLog(AGB_LOG_SHELL, "host menu: %d items, %d submenus (pid=%lu)",
+           s_hostMenu.count, s_hostSubCount, (unsigned long)GetCurrentProcessId());
+
+    s_menuDone = done;
+    s_menuCtx = ctx;
+
+    if (shellStateMenuShow(&s_hostMenu, x, y, hostMenuFinished, NULL) != 0) {
+        s_menuDone = NULL;
+        s_menuCtx = NULL;
+        return SHELL_ERR_UNSUPPORTED;
+    }
+
+    return 0;
+}
 
 /* Runs on the shell's message handling once the popup closes. The reopen
  * sentinel is an internal shell gesture, not a menu choice. */
@@ -82,60 +187,6 @@ static void hostMenuFinished(void* ctx, int id)
 
     if (done)
         done(user, id == UI_MENU_REOPEN ? 0 : id);
-}
-
-static int host_menu(void* user, const ShellMenuItem* items, int count, int x,
-                     int y, ShellIntDone done, void* ctx)
-{
-    (void)user;
-
-    if (!items || count <= 0 ||
-        count > (int)(sizeof(s_hostMenuLabels) / sizeof(s_hostMenuLabels[0])))
-        return SHELL_ERR_BAD_KEY;
-
-    uiMenuInit(&s_hostMenu);
-
-    {
-        int i;
-
-        for (i = 0; i < count; ++i) {
-            int id = items[i].id;
-            unsigned flags = 0;
-
-            if (!items[i].label || !items[i].label[0] || id == 0) {
-                uiMenuAddSeparator(&s_hostMenu);
-                continue;
-            }
-
-            _snprintf(s_hostMenuLabels[i], sizeof(s_hostMenuLabels[i]), "%s",
-                      items[i].label);
-            s_hostMenuLabels[i][sizeof(s_hostMenuLabels[i]) - 1] = 0;
-
-            if (items[i].flags & SHELL_MENU_ITEM_DISABLED)
-                flags |= UI_MENU_ITEM_DISABLED;
-
-            uiMenuAdd(&s_hostMenu, s_hostMenuLabels[i], items[i].shortcut, id, flags,
-                      (items[i].flags & SHELL_MENU_ITEM_CHECKED) ? UI_MENU_ICON_CHECK
-                                                                 : UI_MENU_ICON_NONE,
-                      NULL);
-        }
-    }
-
-    uiMenuTrim(&s_hostMenu);
-
-    if (s_hostMenu.count <= 0)
-        return SHELL_ERR_BAD_KEY;
-
-    s_menuDone = done;
-    s_menuCtx = ctx;
-
-    if (shellStateMenuShow(&s_hostMenu, x, y, hostMenuFinished, NULL) != 0) {
-        s_menuDone = NULL;
-        s_menuCtx = NULL;
-        return SHELL_ERR_UNSUPPORTED;
-    }
-
-    return 0;
 }
 
 static ShellTextDone s_dialogDone;
@@ -191,8 +242,7 @@ static int host_panel(void* user, int panel, int visible)
 static int host_popup(void* user, int kind, const char* text, int ms)
 {
     (void)user;
-    (void)ms;
-    return shellStatePopup(text, kind);
+    return shellStatePopup(text, kind, ms);
 }
 
 static int host_tabs(void* user, int action, int index, const char* url)
@@ -297,6 +347,14 @@ void shellApiSelfTest(void)
            (unsigned long)GetCurrentProcessId());
 
     n = host->query(host->user, "downloads", buf, (int)sizeof(buf));
-    agbLog(AGB_LOG_SHELL, "shell-api: query downloads -> %d %.80s (pid=%lu)", n,
+    agbLog(AGB_LOG_SHELL, "shell-api: query downloads -> %d %.140s (pid=%lu)", n,
            n > 0 ? buf : "", (unsigned long)GetCurrentProcessId());
+
+    n = host->panel(host->user, SHELL_PANEL_DOWNLOADS, 1);
+    agbLog(AGB_LOG_SHELL, "shell-api: panel downloads -> %d (pid=%lu)", n,
+           (unsigned long)GetCurrentProcessId());
+
+    n = host->popup(host->user, 2, "shell-api popup", 250);
+    agbLog(AGB_LOG_SHELL, "shell-api: popup error -> %d (pid=%lu)", n,
+           (unsigned long)GetCurrentProcessId());
 }

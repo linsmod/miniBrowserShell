@@ -335,6 +335,7 @@ void uiChromePaintStatusOverlay(UiChrome* chrome, UiPainter* painter)
     ctx.bar = &chrome->statusbar;
     ctx.theme = &chrome->theme;
     ctx.status = chrome->model.status;
+    ctx.kind = chrome->model.status_kind;
     ctx.dx = -chrome->statusbar.rect.x;
     ctx.dy = -chrome->statusbar.rect.y;
 

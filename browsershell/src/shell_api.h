@@ -29,7 +29,7 @@ int  shellStateAction(const char* name, const char* json);
 
 /* UI hooks: implemented in main.c, callable from the host table. */
 int  shellStatePanel(const char* panel, int visible);
-int  shellStatePopup(const char* text, int kind);
+int  shellStatePopup(const char* text, int kind, int ms);
 int  shellStateTabs(const char* action, int index, const char* url);
 int  shellStateClipboard(int get, char* text, int cap);
 void shellStateStatus(const char* text);

@@ -200,6 +200,9 @@ typedef struct ShellWindow {
     int           findVisible;
     int           minimized;     /* this window is minimized */
     char          status[1024];
+    /* Colour class of that text: 0 info, 1 warning, 2 error. Only a popup from
+     * a view sets it; any other producer leaves it at 0. */
+    int           statusKind;
     ClosedTab     closed[MAX_CLOSED_TABS];
     int           closedCount;
 } ShellWindow;
@@ -219,6 +222,7 @@ static int          g_shellWindows; /* used entries in g_windows */
 #define g_findVisible (g_cur->findVisible)
 #define g_minimized   (g_cur->minimized)
 #define g_status      (g_cur->status)
+#define g_statusKind  (g_cur->statusKind)
 
 /* Find match counter, reported by the page's find script
  * ("__agb_findcount__3/12"). Process-wide: one find bar at a time. */
@@ -430,8 +434,10 @@ static void dataDirInit(void)
     /* Collections live in <profile>/shell.db; shell_store imports the legacy
      * text files once when its tables are empty. Guarded: the probe path may
      * already have opened it. */
-    if (g_dataDir[0])
+    if (g_dataDir[0]) {
         shellStoreOpen(g_dataDir);
+        shellDownloadsInit();
+    }
 }
 
 /* Headless runs must not share the GUI profile: cookies, localStorage, the
@@ -1121,6 +1127,7 @@ static void syncChrome(void)
     }
 
     _snprintf(model->status, sizeof(model->status), "%s", g_status);
+    model->status_kind = g_statusKind;
     model->zoom = g_zoom;
     model->find_visible = g_findVisible;
     model->find_index = g_findIndex;
@@ -1332,10 +1339,25 @@ static void layoutAll(void)
  * flag instead of being deleted - a real loading state may come back. */
 #define STATUS_SHOW_LOADING 0
 
+/* The only kind-carrying status producer: a view's popup(). Remembering the
+ * text it set lets updateStatus drop the class again as soon as anything else
+ * writes the bubble (hovered link, download, error). */
+static char g_popupText[512];
+static int  g_popupKind;
+
+static int popupStatusKind(const char* text)
+{
+    if (text && g_popupText[0] && strcmp(text, g_popupText) == 0)
+        return g_popupKind;
+
+    return 0;
+}
+
 static void updateStatus(void)
 {
     Tab* tab = &g_tabs[g_activeTab];
     char text[1024];
+    int kind = 0;
 
     /* The bubble only exists while it has something to say: a message (hover
      * link / download / error / bookmark / inspect target). The plain URL is not
@@ -1346,8 +1368,10 @@ static void updateStatus(void)
     if (tab->used) {
         if (STATUS_SHOW_LOADING && tab->loading)
             _snprintf(text, sizeof(text), "Loading %s... %d%%", tab->url, tab->progress);
-        else if (tab->status[0])
+        else if (tab->status[0]) {
             _snprintf(text, sizeof(text), "%s", tab->status);
+            kind = popupStatusKind(tab->status);
+        }
     }
 
     text[sizeof(text) - 1] = 0;
@@ -1356,11 +1380,12 @@ static void updateStatus(void)
      * every call used to re-sync the model, invalidate the whole window and
      * re-place the bubble. The bubble is identical when the text is - skip
      * then, so a mouse move over the same link costs nothing. */
-    if (strcmp(text, g_status) == 0)
+    if (strcmp(text, g_status) == 0 && kind == g_statusKind)
         return;
 
     strncpy(g_status, text, sizeof(g_status) - 1);
     g_status[sizeof(g_status) - 1] = 0;
+    g_statusKind = kind;
 
     if (!g_hwnd) {
         syncChrome();
@@ -4495,12 +4520,24 @@ static int createTabIn(int index, const char* url)
            (unsigned long)GetCurrentProcessId());
 
     /* The GUI saves where a user expects to find downloads; the probe keeps the
-     * engine default (<AGB_USERDATA>/downloads) so tests never touch this. */
+     * engine default (<AGB_USERDATA>/downloads) so tests never touch this.
+     * AGB_TEST_DOWNLOADS_DIR redirects a hidden run into a temp directory. */
     {
         char downloads[MAX_PATH_CHARS];
         static int logged;
+        const char* testDir = getenv("AGB_TEST_DOWNLOADS_DIR");
+        int have = 0;
 
-        if (shellOps()->downloads_dir(NULL, downloads, sizeof(downloads))) {
+        if (testDir && testDir[0]) {
+            _snprintf(downloads, sizeof(downloads), "%s", testDir);
+            downloads[sizeof(downloads) - 1] = 0;
+            createDirTree(downloads);
+            have = 1;
+        } else if (shellOps()->downloads_dir(NULL, downloads, sizeof(downloads))) {
+            have = 1;
+        }
+
+        if (have) {
             agave_webview_set_download_dir(tab->view, downloads);
 
             /* Once per process: the directory is per view, the message is not. */
@@ -4573,6 +4610,8 @@ static void createTab(const char* url)
 #define TEST_MENU_TIMER       10
 /* AGB_TEST_SHELL_DIALOG: same for the dialog surface. */
 #define TEST_DIALOG_TIMER     11
+/* Clears a view's popup() bubble after its advertised lifetime. */
+#define STATUS_HIDE_TIMER     12
 /* One frame clock for the chrome's hover fades; armed on mouse activity and
  * killed by uiChromeTick() when nothing is left to animate. */
 #define CHROME_ANIM_TIMER      5
@@ -7431,6 +7470,23 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
         return 0;
 
     case WM_TIMER:
+        if (wParam == STATUS_HIDE_TIMER) {
+            Tab* tab = &g_tabs[g_activeTab];
+
+            KillTimer(hwnd, STATUS_HIDE_TIMER);
+
+            /* Only clear the message this timer belongs to: the user may have
+             * hovered a link since, and that bubble has its own reason to live. */
+            if (tab->used && strcmp(tab->status, g_popupText) == 0) {
+                tab->status[0] = 0;
+                g_popupText[0] = 0;
+                g_popupKind = 0;
+                updateStatus();
+            }
+
+            return 0;
+        }
+
         if (wParam == CHROME_ANIM_TIMER) {
             if (!uiChromeTick(CHROME, (unsigned)GetTickCount64()))
                 KillTimer(hwnd, CHROME_ANIM_TIMER);
@@ -15513,8 +15569,9 @@ int shellStateAction(const char* name, const char* json)
 
     if (!strcmp(name, "downloads.cancel") || !strcmp(name, "downloads.reveal")) {
         int id = 0;
+        int engineId = 0;
+        void* view = NULL;
         const char* path = NULL;
-        int i;
 
         if (json) {
             const char* at = strstr(json, "\"id\"");
@@ -15523,20 +15580,9 @@ int shellStateAction(const char* name, const char* json)
                 id = atoi(strchr(at, ':') ? strchr(at, ':') + 1 : "0");
         }
 
-        for (i = 0; i < shellDownloadsCount(); ++i) {
-            int jobId = 0;
-            const char* jobPath = NULL;
-
-            if (!shellDownloadsGet(i, &jobId, NULL, NULL, &jobPath, NULL, NULL))
-                break;
-
-            if (jobId == id) {
-                path = jobPath;
-                break;
-            }
-        }
-
-        if (i >= shellDownloadsCount() || (!id && !path))
+        /* `id` is the store id the query returned: it survives a restart, the
+         * engine job id does not. */
+        if (id <= 0 || !shellDownloadsFind(id, &engineId, &view, &path))
             return SHELL_ERR_BAD_KEY;
 
         if (!strcmp(name, "downloads.reveal")) {
@@ -15553,13 +15599,12 @@ int shellStateAction(const char* name, const char* json)
                        : SHELL_ERR_BAD_KEY;
         }
 
-        /* Cancel goes through the view that owns the job; the engine id is the
-         * one it gave us. shellDownloadsGet does not expose the view, so ask the
-         * adapter directly through the public API of the active tab's view when
-         * the job belongs to it. */
-        if (path && g_tabs[g_activeTab].used && g_tabs[g_activeTab].view)
-            agave_webview_cancel_download(g_tabs[g_activeTab].view, id);
+        /* Cancel goes through the view that owns the job. A row loaded from a
+         * previous session has no view - the record is real, the job is gone. */
+        if (!view)
+            return SHELL_ERR_UNSUPPORTED;
 
+        agave_webview_cancel_download((AgaveWebView*)view, engineId);
         return 0;
     }
 
@@ -15574,20 +15619,44 @@ int shellStatePanel(const char* panel, int visible)
         return 0;
     }
 
+    if (panel && !strcmp(panel, "downloads")) {
+        /* Downloads is a page, not a toggleable overlay: "show" navigates the
+         * active tab to it, "hide" has nothing to close (the page behaves like
+         * any other page the user navigates away from). */
+        if (!visible)
+            return 0;
+
+        navigateActive("minishell://downloads", 1, "host panel");
+        return 0;
+    }
+
     return SHELL_ERR_UNSUPPORTED;
 }
 
-int shellStatePopup(const char* text, int kind)
+int shellStatePopup(const char* text, int kind, int ms)
 {
     Tab* tab = &g_tabs[g_activeTab];
-
-    (void)kind;
 
     if (!tab->used)
         return SHELL_ERR_BAD_KEY;
 
     _snprintf(tab->status, sizeof(tab->status) - 1, "%s", text ? text : "");
+    tab->status[sizeof(tab->status) - 1] = 0;
+
+    /* Remember what a view asked for so updateStatus can colour it and so the
+     * timer knows which message it is allowed to clear. */
+    _snprintf(g_popupText, sizeof(g_popupText), "%s", tab->status);
+    g_popupText[sizeof(g_popupText) - 1] = 0;
+    g_popupKind = kind < 0 ? 0 : (kind > 2 ? 2 : kind);
+
     updateStatus();
+
+    if (g_hwnd) {
+        KillTimer(g_hwnd, STATUS_HIDE_TIMER);
+        if (ms > 0)
+            SetTimer(g_hwnd, STATUS_HIDE_TIMER, (UINT)ms, NULL);
+    }
+
     return 0;
 }
 
@@ -16091,6 +16160,12 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
             { "First", NULL, 1, 0, -1 },
             { NULL, NULL, 0, 0, -1 },
             { "Second", "Ctrl+S", 2, 0, -1 },
+            /* A submenu: the parent row's `submenu` is the index of its first
+             * child; the children end at the SUB_END terminator row. */
+            { "More", NULL, 20, 0, 4 },
+            { "Sub one", NULL, 21, 0, -1 },
+            { "Sub two", NULL, 22, SHELL_MENU_ITEM_CHECKED, -1 },
+            { NULL, NULL, 0, 0, SHELL_MENU_SUB_END },
             { "Disabled", NULL, 3, SHELL_MENU_ITEM_DISABLED, -1 },
         };
         const ShellHost* host = shellHostTable();

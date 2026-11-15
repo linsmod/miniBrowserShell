@@ -38,6 +38,7 @@ typedef struct {
     int        progress;        /* 0..100 */
     char       address[512];
     char       status[1024];
+    int        status_kind;     /* 0 info, 1 warning, 2 error (bubble colour) */
     int        zoom;            /* percent */
     int        find_visible;
     char       find_text[256];

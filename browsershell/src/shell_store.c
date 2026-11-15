@@ -223,6 +223,16 @@ int shellStoreOpen(const char* profileDir)
             " id INTEGER PRIMARY KEY,"
             " url TEXT NOT NULL,"
             " pos INTEGER NOT NULL DEFAULT 0)");
+    execSql("CREATE TABLE IF NOT EXISTS downloads("
+            " id INTEGER PRIMARY KEY,"
+            " engine_id INTEGER NOT NULL DEFAULT 0,"
+            " url TEXT NOT NULL DEFAULT '',"
+            " path TEXT NOT NULL DEFAULT '',"
+            " state INTEGER NOT NULL DEFAULT 0,"
+            " received INTEGER NOT NULL DEFAULT 0,"
+            " total INTEGER NOT NULL DEFAULT 0,"
+            " err INTEGER NOT NULL DEFAULT 0,"
+            " at INTEGER NOT NULL DEFAULT 0)");
 
     importLegacy(profileDir);
 
@@ -538,6 +548,185 @@ int shellStoreBookmarksReplace(const char* const* urls, const char* const* title
 
     sqlite3_exec(s_db, "COMMIT", NULL, NULL, NULL);
     return 0;
+}
+
+/* --- downloads ----------------------------------------------------------- */
+
+int shellStoreDownloadAdd(int engineId, const char* url, const char* path,
+                          int state, long long received, long long total, int err)
+{
+    sqlite3_stmt* st = NULL;
+    int id = 0;
+
+    if (!s_db)
+        return 0;
+
+    if (sqlite3_prepare_v2(s_db,
+                           "INSERT INTO downloads(engine_id, url, path, state,"
+                           " received, total, err, at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+                           -1, &st, NULL) != SQLITE_OK)
+        return 0;
+
+    sqlite3_bind_int(st, 1, engineId);
+    sqlite3_bind_text(st, 2, url ? url : "", -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 3, path ? path : "", -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(st, 4, state);
+    sqlite3_bind_int64(st, 5, (sqlite3_int64)received);
+    sqlite3_bind_int64(st, 6, (sqlite3_int64)total);
+    sqlite3_bind_int(st, 7, err);
+    sqlite3_bind_int64(st, 8, (sqlite3_int64)time(NULL));
+
+    if (sqlite3_step(st) == SQLITE_DONE)
+        id = (int)sqlite3_last_insert_rowid(s_db);
+
+    sqlite3_finalize(st);
+
+    if (id > 0)
+        shellStoreDownloadTrim(200);
+
+    return id;
+}
+
+int shellStoreDownloadUpdate(int id, int state, long long received,
+                             long long total, int err)
+{
+    sqlite3_stmt* st = NULL;
+    int changed = 0;
+
+    if (!s_db || id <= 0)
+        return 0;
+
+    if (sqlite3_prepare_v2(s_db,
+                           "UPDATE downloads SET state = ?, received = ?, total = ?,"
+                           " err = ? WHERE id = ?",
+                           -1, &st, NULL) != SQLITE_OK)
+        return 0;
+
+    sqlite3_bind_int(st, 1, state);
+    sqlite3_bind_int64(st, 2, (sqlite3_int64)received);
+    sqlite3_bind_int64(st, 3, (sqlite3_int64)total);
+    sqlite3_bind_int(st, 4, err);
+    sqlite3_bind_int(st, 5, id);
+
+    if (sqlite3_step(st) == SQLITE_DONE)
+        changed = sqlite3_changes(s_db) > 0;
+
+    sqlite3_finalize(st);
+    return changed;
+}
+
+int shellStoreDownloadCount(void)
+{
+    sqlite3_stmt* st = NULL;
+    int count = 0;
+
+    if (!s_db)
+        return 0;
+
+    if (sqlite3_prepare_v2(s_db, "SELECT COUNT(*) FROM downloads", -1, &st, NULL) ==
+            SQLITE_OK &&
+        sqlite3_step(st) == SQLITE_ROW)
+        count = sqlite3_column_int(st, 0);
+
+    if (st)
+        sqlite3_finalize(st);
+
+    return count;
+}
+
+int shellStoreDownloadAt(int index, int* id, int* engineId, int* state,
+                         char* url, int urlCap, char* path, int pathCap,
+                         long long* received, long long* total, int* err)
+{
+    sqlite3_stmt* st = NULL;
+    int ok = 0;
+
+    if (!s_db || index < 0)
+        return 0;
+
+    /* Newest first: the list shows the most recent job at the top. */
+    if (sqlite3_prepare_v2(s_db,
+                           "SELECT id, engine_id, url, path, state, received, total, err"
+                           " FROM downloads ORDER BY id DESC LIMIT 1 OFFSET ?",
+                           -1, &st, NULL) != SQLITE_OK)
+        return 0;
+
+    sqlite3_bind_int(st, 1, index);
+
+    if (sqlite3_step(st) == SQLITE_ROW) {
+        const char* u = (const char*)sqlite3_column_text(st, 2);
+        const char* p = (const char*)sqlite3_column_text(st, 3);
+
+        if (id)
+            *id = sqlite3_column_int(st, 0);
+        if (engineId)
+            *engineId = sqlite3_column_int(st, 1);
+        if (url && urlCap > 0) {
+            _snprintf(url, (size_t)urlCap, "%s", u ? u : "");
+            url[urlCap - 1] = 0;
+        }
+        if (path && pathCap > 0) {
+            _snprintf(path, (size_t)pathCap, "%s", p ? p : "");
+            path[pathCap - 1] = 0;
+        }
+        if (state)
+            *state = sqlite3_column_int(st, 4);
+        if (received)
+            *received = (long long)sqlite3_column_int64(st, 5);
+        if (total)
+            *total = (long long)sqlite3_column_int64(st, 6);
+        if (err)
+            *err = sqlite3_column_int(st, 7);
+        ok = 1;
+    }
+
+    sqlite3_finalize(st);
+    return ok;
+}
+
+int shellStoreDownloadMarkInterrupted(int state)
+{
+    sqlite3_stmt* st = NULL;
+    int changed = 0;
+
+    if (!s_db)
+        return 0;
+
+    if (sqlite3_prepare_v2(s_db,
+                           "UPDATE downloads SET state = ? WHERE state = 0", -1,
+                           &st, NULL) != SQLITE_OK)
+        return 0;
+
+    sqlite3_bind_int(st, 1, state);
+
+    if (sqlite3_step(st) == SQLITE_DONE)
+        changed = sqlite3_changes(s_db);
+
+    sqlite3_finalize(st);
+    return changed;
+}
+
+int shellStoreDownloadTrim(int keep)
+{
+    sqlite3_stmt* st = NULL;
+    int deleted = 0;
+
+    if (!s_db || keep <= 0)
+        return 0;
+
+    if (sqlite3_prepare_v2(s_db,
+                           "DELETE FROM downloads WHERE id <"
+                           " (SELECT id FROM downloads ORDER BY id DESC LIMIT 1 OFFSET ?)",
+                           -1, &st, NULL) != SQLITE_OK)
+        return 0;
+
+    sqlite3_bind_int(st, 1, keep - 1);
+
+    if (sqlite3_step(st) == SQLITE_DONE)
+        deleted = sqlite3_changes(s_db);
+
+    sqlite3_finalize(st);
+    return deleted;
 }
 
 /* --- session ------------------------------------------------------------- */

@@ -107,15 +107,18 @@ browsershell/
 | **S3a 非模态菜单** | 完成（2026-11-15）：`uiMenuHostShow()` 显示即返回（1 成功），选择/关闭后向 owner 发 `UI_MENU_MSG_DONE`，由 `uiMenuHostDeliver()` 在壳的栈上跑完成回调；`host->menu` 用它实现（把 `ShellMenuItem[]` 转成 `UiMenu`）；`AGB_TEST_SHELL_MENU=1` 断言"show 返回 → after show → cancel → done"的顺序，证明没有嵌套循环 |
 | **S3b 非模态对话框** | 完成（2026-11-15）：`src/ui_dialog.c`——layered popup（alert/confirm/prompt，输入复用 `UiTextEdit`），`uiDialogShow()` 显示即返回，关闭后向 owner 发 `UI_DIALOG_MSG_DONE` → `uiDialogDeliver()`；`host->dialog` 接上，`done(ctx, text)` 里 **NULL = 取消**、`""` = 接受但无输入、其他 = 输入值。`AGB_TEST_SHELL_DIALOG=1` 覆盖 show/after/cancel/done 顺序与取消语义 |
 | **S3c 应用菜单非模态** | 完成（2026-11-15）：`showMainMenu` 改用 `uiMenuHostShow`，菜单与标签改静态存储，选择后的分发移进 `mainMenuChosen()`，由 `mainMenuDone()` 在壳的栈上执行；`AGB_TEST_APP_MENU=1` 断言 "app menu open → after app menu → choice=0" 的顺序。**顺带修了一个真崩溃**：`windowForHwnd()` 把任何窗口的 `GWLP_USERDATA` 当成 `ShellWindow*`，菜单/对话框弹窗的自有指针被当成壳窗口写进 `g_cur`，下一条鼠标消息解引用崩溃；现在只接受 `g_windows[]` 范围内的指针 |
-| **S3d 剩余** | 未开始：标签/页面的右键菜单（`tabMenuAt`、`pageMenuAt`、`inspectMenuAt`）仍走模态 `uiMenuHostRun`；`panel` 只有 find；`popup` 只有状态气泡 |
+| **S3d 剩余** | 部分完成（2026-11-15）：`panel` 补上 downloads（导航到 `minishell://downloads`）、`popup` 用上 kind/ms、`menu` 支持 `submenu`（见 `docs/task-downloads-persistence.md`）。**仍剩**：标签/页面的右键菜单（`tabMenuAt`、`pageMenuAt`、`inspectMenuAt`）还走模态 `uiMenuHostRun` |
+| **下载记录入库** | 完成（2026-11-15）：`downloads` 表落 `profile/shell.db`（稳定 id、进度节流、启动载入、重启后 Downloading → Interrupted）；`shell-api-check` 新增"完成→重启仍在"与"中断"两个 case。见 `docs/task-downloads-persistence.md` |
 | **B8 ABI 守卫** | 完成（2026-11-15）：用户报的崩溃（`agave_webview_set_host` 读 `0xffffffffffffffff`，第一个标签就崩）根因是旧 `agaveengine.dll` 还是 ABI 1（45 项表），主机调用第 46 项 `set_host` 越界。`view_ops.c` 现在 `abi_version < AGW_ABI_VERSION` 直接拒绝并回退内置引擎（没有 `agave_backend_info` 的 DLL 表长未知 → 关掉主机服务但仍可用）；`agave_webview_set_host` 用 `agaveViewSupportsHost()` 再判一次，且按**解析后的表**判断，DLL 加载失败回退内置引擎时内部页照常工作。`tools/backend-abi-check.ps1` 现场编译一张 45 项、声明 abi=1 的假 DLL 做回归 |
 | **B9 agave 内部页** | 完成（2026-11-15，agave 仓库）：按设计 §3.4，`minishell://` 由**视图**解析——适配器 `ae_navigate` 现在把 `minishell://newtab/settings/downloads` 映射到 `host->res("….html")`，取到内容后 `load_html`（base 用原始 URL），未知内部页给 not found 页面；适配器只镜像 `ShellHost` 到 `res` 为止的前缀，并用 `size` 字段判断能否读。`tools/agave-internal-page-check.ps1` 断言 `internal page … len=` + 页面脚本真的跑了（`__agb_newtab_get__`）+ 表面不是占位帧。**遗留**：`minishell://settings` 在 libagave 里必崩（`issues/agave-settings-page-av.md`，agave 自己的 host 也能复现，与外壳无关） |
 | S4 | 未开始 |
 
 ### S1/S2 的偏差（记录在案）
 
-- downloads 列表只在内存里（和改造前一样），重启后清空；持久化留给以后；
-- `downloads.cancel` 通过当前标签的视图调用 `agave_webview_cancel_download`：只有该视图拥有的 job 能被取消（多窗口下的精确归属留给 S3 的 `tabs` 回调）；
+- ~~downloads 列表只在内存里（和改造前一样），重启后清空~~：已改为落
+  `profile/shell.db`（`docs/task-downloads-persistence.md`，2026-11-15）；
+- `downloads.cancel` 走记录自己持有的 view（不再借用当前活动标签），因此任意窗口的 job 都能取消；
+  重启前遗留的行没有 view，返回 `SHELL_ERR_UNSUPPORTED`；
 - SQLite 是 3.7.6.1（没有 `ON CONFLICT ... DO UPDATE`，历史写入用 `INSERT OR REPLACE`）；
 - `?rev=` 按约定没做；
 - `menu/dialog` 仍是 `SHELL_ERR_UNSUPPORTED`（S3）。

@@ -30,7 +30,7 @@ MiniShell 的可执行脚本都在 `browsershell/tools/`（构建目录 `browser
 | `browsershell/tools/window-frame-check.ps1` | 页面内缩 1–2 px，窗口 resize 边缘命中 |
 | `browsershell/tools/address-uiedit-check.ps1` | 地址栏/查找框的 UiTextEdit（键入、点击 caret、IME、查找） |
 | `browsershell/tools/shortcut-check.ps1` | 快捷键表（`src/ui_shortcut.h`）：`ctrl+T` / `ctrl+shift+A` / `ctrl+A` / `ctrl+shift+T` 的精确掩码派发 |
-| `browsershell/tools/shell-api-check.ps1` | 视图侧主机服务表 + SQLite 存储（迁移、只读容器键、查询、重启持久化） |
+| `browsershell/tools/shell-api-check.ps1` | 视图侧主机服务表 + SQLite 存储（迁移、只读容器键、查询、重启持久化、下载记录入库/中断、panel/popup/子菜单） |
 | `browsershell/tools/backend-abi-check.ps1` | 后端 ABI 守卫：现场编译 `tools/backend-abi/old_abi.c`（45 项、声明 abi=1）作为 DLL，断言被拒绝、说明原因、回退内置引擎、标签仍能建、无崩溃报告 |
 | `browsershell/tools/agave-internal-page-check.ps1` | 外部后端（`agaveengine.dll`）显示内部页：`newtab`/`downloads` 走 `host->res()` + `load_html`，断言页面脚本执行过、表面不是占位帧；DLL 不在时 SKIP |
 | `browsershell/tools/null-engine-check.ps1` | 视图后端：env / 保存的 null / 旧的 offline 名 / 保存的 engine + NullEngineOps 的 DLL 加载与表面渲染 |

@@ -2,7 +2,7 @@
  * shell_store.h - the shell's own data, in SQLite.
  *
  * Settings stay in prefs.txt (a handful of keys a user may want to edit by
- * hand). The collections - history, bookmarks, session - live in
+ * hand). The collections - history, bookmarks, session, downloads - live in
  * <profile>/shell.db: rewriting one whole text file on every change is how a
  * crashed process used to lose all of it.
  *
@@ -47,5 +47,26 @@ int shellStoreBookmarksReplace(const char* const* urls, const char* const* title
 int shellStoreSessionReplace(const char* const* urls, int count);
 int shellStoreSessionCount(void);
 int shellStoreSessionAt(int index, char* url, int urlCap);
+
+/* --- downloads ----------------------------------------------------------- */
+/* The engine's job id is per-session: it restarts at 1 in the next process, so
+ * it cannot be the key. The row's `id` (AUTOINCREMENT-like rowid) is the stable
+ * one a view sees; `engineId` is kept only to cancel a live job. */
+int shellStoreDownloadAdd(int engineId, const char* url, const char* path,
+                          int state, long long received, long long total, int err);
+/* 1 when a row with that stable id was updated. */
+int shellStoreDownloadUpdate(int id, int state, long long received,
+                             long long total, int err);
+int shellStoreDownloadCount(void);
+/* Newest first (index 0 = most recent). 1 when the row exists; every out
+ * parameter except the index may be NULL. */
+int shellStoreDownloadAt(int index, int* id, int* engineId, int* state,
+                         char* url, int urlCap, char* path, int pathCap,
+                         long long* received, long long* total, int* err);
+/* Rows left "Downloading" by a previous process cannot be resumed; rewrite
+ * them (5 = interrupted) and return how many rows changed. */
+int shellStoreDownloadMarkInterrupted(int state);
+/* Drops everything past the newest `keep` rows; returns rows deleted. */
+int shellStoreDownloadTrim(int keep);
 
 #endif /* AGAVE_SHELL_STORE_H */

@@ -37,6 +37,19 @@
 
 #define SHELL_MENU_ITEM_DISABLED 0x1u
 #define SHELL_MENU_ITEM_CHECKED  0x2u
+/* ShellMenuItem.submenu: index of the first child row in the same array, -1 for
+ * a leaf. The children are contiguous (preorder: a parent is immediately
+ * followed by its children) and the list ends at the first row whose `submenu`
+ * is SHELL_MENU_SUB_END; that terminator row is not shown. Nesting deeper than
+ * the shell's menu model allows is refused with SHELL_ERR_BAD_KEY. */
+#define SHELL_MENU_SUB_END (-2)
+
+/* panel() numbering is the shell's (a view passes the number, not an enum):
+ *   FIND      - the find bar overlay (visible 0/1 toggles it)
+ *   DOWNLOADS - the downloads page: visible 1 opens it in the active tab,
+ *               visible 0 is a no-op (a page has nothing to "close"). */
+#define SHELL_PANEL_FIND      0
+#define SHELL_PANEL_DOWNLOADS 1
 
 typedef void (*ShellIntDone)(void* ctx, int value);
 typedef void (*ShellTextDone)(void* ctx, const char* text);
@@ -46,7 +59,7 @@ typedef struct ShellMenuItem {
     const char* shortcut;   /* UTF-8 or NULL */
     int         id;         /* 0 for a separator */
     unsigned    flags;      /* SHELL_MENU_ITEM_* */
-    int         submenu;    /* index of the first child, -1 = none */
+    int         submenu;    /* first child index, -1 = leaf, see SUB_END */
 } ShellMenuItem;
 
 typedef struct ShellHost {
@@ -61,8 +74,10 @@ typedef struct ShellHost {
     int (*get)(void* user, const char* key, char* out, int cap);
     int (*set)(void* user, const char* key, const char* json);
     int (*del)(void* user, const char* key);
-    /* Read-only collections: "history?limit=50&q=foo", "bookmarks", "session".
-     * The result is a JSON array. */
+    /* Read-only collections: "history?limit=50&q=foo", "bookmarks", "session",
+     * "downloads", "tabs". The result is a JSON array. Download rows carry the
+     * stable "id" that downloads.cancel / downloads.reveal take (the engine's
+     * job id changes every run, so it is never exposed). */
     int (*query)(void* user, const char* q, char* out, int cap);
     /* Named actions: "history.clear", "bookmarks.clear", "session.save". */
     int (*action)(void* user, const char* name, const char* json);
@@ -81,7 +96,11 @@ typedef struct ShellHost {
      * typed value. */ 
     int (*dialog)(void* user, int kind, const char* text, const char* initial,
                   ShellTextDone done, void* ctx);
+    /* SHELL_PANEL_*; returns 0 or SHELL_ERR_*. */
     int (*panel)(void* user, int panel, int visible);
+    /* A status bubble. kind: 0 info, 1 warning, 2 error (colour only); ms > 0
+     * clears it after that many milliseconds, 0 leaves it until something else
+     * replaces the message. */
     int (*popup)(void* user, int kind, const char* text, int ms);
 
     /* --- navigation / misc ----------------------------------------------- */

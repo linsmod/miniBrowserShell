@@ -19,6 +19,26 @@ while ((Get-Date) -lt $deadline) {
         $ctx.Response.ContentType = 'text/html'
         $ctx.Response.ContentLength64 = $bytes.Length
         $ctx.Response.OutputStream.Write($bytes, 0, $bytes.Length)
+    } elseif ($path -eq '/slow.bin') {
+        # Headers arrive at once, the body drips: the shell starts a real job
+        # (state 0) that is still running when a test kills the process.
+        $total = 1048576
+        $chunk = New-Object byte[] 16384
+        for ($i = 0; $i -lt $chunk.Length; $i++) { $chunk[$i] = 66 }
+        $ctx.Response.ContentType = 'application/octet-stream'
+        $ctx.Response.AddHeader('Content-Disposition', 'attachment; filename="slow.bin"')
+        $ctx.Response.ContentLength64 = $total
+        try {
+            for ($sent = 0; $sent -lt $total; $sent += $chunk.Length) {
+                $ctx.Response.OutputStream.Write($chunk, 0, $chunk.Length)
+                $ctx.Response.OutputStream.Flush()
+                Start-Sleep -Milliseconds 120
+            }
+        } catch {
+            # The client went away mid-body: expected when a test kills it.
+        }
+        $ctx.Response.Close()
+        continue
     } else {
         $bytes = New-Object byte[] 1048576
         for ($i = 0; $i -lt $bytes.Length; $i++) { $bytes[$i] = 65 }

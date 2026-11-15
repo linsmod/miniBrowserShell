@@ -8,7 +8,9 @@
 | `design-backend-abi.md` | design | 后端 ABI 与接入真引擎的实测缺口：DLL 边界可用；缺脏区/光标/IME 信号、能力声明、ABI 版本；附建议签名。不是现状 |
 | `design-shell-host-api.md` | design | 立项：Shell 向视图提供的**C 主机服务表**（数据读写 + 菜单/面板/弹窗/标签/剪贴板），视图无页面/无 JS 也适用；HTML 与 JS 投影只是视图自己的选择。S1–S4 分阶段。不是现状 |
 | `task-shell-host-api.md` | task | Shell 主机服务 API 的执行文档（S1：扁平表 + SQLite 存储 + 迁移；S2 页面资源；S3 非模态 surface；S4 清理） |
-| `design-compositor.md` | design | B7 合成器范围：现状四类画面各自负责；目标“页面层 + chrome 显示列表 + overlay 层 + 脏区合成”；分 P1 脏区重画 / P2 页面成层 / P3 overlay 入窗 / P4 popup 收尾。不是现状 || `arch-mb-offscreen.md` | arch | miniblink 非控件（离屏）集成：`mbCreateWebView` 生命周期、三种取帧方式、输入坐标/键盘/IME、DPI 坑、实测数据 |
+| `task-downloads-persistence.md` | task | 下载记录入库（<profile>/shell.db）+ ShellHost 三个半实现表项（panel/downloads、popup kind+ms、menu 子菜单） |
+| `design-compositor.md` | design | B7 合成器范围：现状四类画面各自负责；目标“页面层 + chrome 显示列表 + overlay 层 + 脏区合成”；分 P1 脏区重画 / P2 页面成层 / P3 overlay 入窗 / P4 popup 收尾。不是现状 |
+| `arch-mb-offscreen.md` | arch | miniblink 非控件（离屏）集成：`mbCreateWebView` 生命周期、三种取帧方式、输入坐标/键盘/IME、DPI 坑、实测数据 |
 | `todo-framebuffer-migration.md` | todo | framebuffer 后端的收尾清单（T1–T8）：验 B2 死锁、输入/IME 人工验证、has_frame、删 windowed 与原生 EDIT、vtable、B3/B5/B7/B8、文档基础设施 |
 | `test-timing.md` | arch | 常用 headless 脚本的实测耗时（2026-11-15）与并行/耗时建议 |
 | `todo-dillo-engine.md` | todo | dillo 引擎后端（`dilloengine.dll`）的计划与可行性实测：官方仓库/本地 clone 现状、dw core 无 FLTK 可编、`html.cc` 的 shim 面、M0–M3 验收、无 JS/flexbox 的限制。未开工 |

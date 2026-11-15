@@ -2,8 +2,9 @@
  * shell_downloads.c - the list of download jobs, newest first.
  *
  * The adapter reports events by id (the engine's download id); nothing here
- * knows what miniblink is. The list is capped so a long session cannot grow it
- * without bound.
+ * knows what miniblink is. The rows live in <profile>/shell.db, so the list
+ * survives a restart; only a job that is still running keeps a view handle
+ * (used for cancel), and that handle never outlives the process.
  */
 
 #include <windows.h>
@@ -11,14 +12,19 @@
 #include <string.h>
 
 #include "shell_downloads.h"
+#include "shell_store.h"
+#include "agb_log.h"
 
 typedef struct ShellDownload {
-    int    id;
-    int    state;          /* MC_DL_* */
+    int    id;             /* engine job id, this session only */
+    int    dbId;           /* stable id (<profile>/shell.db), 0 = not stored */
+    int    state;          /* MC_DL_*, plus SHELL_DL_INTERRUPTED */
     void*  view;           /* opaque; used for cancel only */
     double received;
     double total;
     int    error;
+    DWORD  writeMs;        /* throttles progress writes */
+    double writeBytes;
     char   url[SHELL_DL_URL_CHARS];
     char   path[SHELL_DL_PATH_CHARS];
 } ShellDownload;
@@ -36,6 +42,47 @@ static ShellDownload* findById(int id)
             return &s_jobs[i];
 
     return NULL;
+}
+
+void shellDownloadsInit(void)
+{
+    int i;
+    int interrupted = 0;
+
+    s_count = 0;
+
+    if (!shellStoreReady()) {
+        agbLog(AGB_LOG_SHELL, "downloads: store unavailable, list starts empty (pid=%lu)",
+               (unsigned long)GetCurrentProcessId());
+        return;
+    }
+
+    /* A job that was running when the process died has nothing to resume; say
+     * "interrupted" instead of leaving a permanent "Downloading" row. */
+    interrupted = shellStoreDownloadMarkInterrupted(SHELL_DL_INTERRUPTED);
+
+    for (i = 0; i < SHELL_DL_MAX; ++i) {
+        ShellDownload* job = &s_jobs[s_count];
+        int state = 0;
+        long long received = 0;
+        long long total = 0;
+
+        if (!shellStoreDownloadAt(i, &job->dbId, &job->id, &state, job->url,
+                                  sizeof(job->url), job->path, sizeof(job->path),
+                                  &received, &total, &job->error))
+            break;
+
+        job->state = state;
+        job->view = NULL;   /* a row from a previous process has no job */
+        job->received = (double)received;
+        job->total = (double)total;
+        job->writeMs = GetTickCount();
+        job->writeBytes = job->received;
+        ++s_count;
+    }
+
+    agbLog(AGB_LOG_SHELL, "downloads: %d loaded from the store (%d interrupted) (pid=%lu)",
+           s_count, interrupted, (unsigned long)GetCurrentProcessId());
 }
 
 int shellDownloadsAdd(int id, const char* url, const char* path, void* view)
@@ -60,8 +107,28 @@ int shellDownloadsAdd(int id, const char* url, const char* path, void* view)
     _snprintf(job->path, sizeof(job->path), "%s", path ? path : "");
     job->path[sizeof(job->path) - 1] = 0;
 
+    job->dbId = shellStoreDownloadAdd(id, job->url, job->path, job->state, 0, 0, 0);
+    job->writeMs = GetTickCount();
+
     ++s_count;
     return 1;
+}
+
+/* The engine's progress callback is much denser than a disk write should be:
+ * one UPDATE per half second (or per megabyte) is enough for a list nobody
+ * watches at frame rate. */
+static int shouldWrite(const ShellDownload* job, double received, double total)
+{
+    DWORD now = GetTickCount();
+
+    if (job->total <= 0 && total > 0)
+        return 1;
+    if ((DWORD)(now - job->writeMs) >= 500)
+        return 1;
+    if (received - job->writeBytes >= 1048576.0)
+        return 1;
+
+    return 0;
 }
 
 void shellDownloadsProgress(int id, double received, double total)
@@ -75,6 +142,13 @@ void shellDownloadsProgress(int id, double received, double total)
 
     if (total > 0)
         job->total = total;
+
+    if (shouldWrite(job, received, total)) {
+        shellStoreDownloadUpdate(job->dbId, job->state, (long long)received,
+                                 (long long)job->total, job->error);
+        job->writeMs = GetTickCount();
+        job->writeBytes = received;
+    }
 }
 
 void shellDownloadsFinish(int id, int state, double received, double total,
@@ -93,6 +167,11 @@ void shellDownloadsFinish(int id, int state, double received, double total,
 
     job->error = error;
     job->view = NULL;   /* the adapter drops its view reference at this point */
+
+    shellStoreDownloadUpdate(job->dbId, state, (long long)received,
+                             (long long)job->total, error);
+    job->writeMs = GetTickCount();
+    job->writeBytes = received;
 }
 
 int shellDownloadsCount(void)
@@ -100,14 +179,17 @@ int shellDownloadsCount(void)
     return s_count;
 }
 
-int shellDownloadsGet(int index, int* id, int* state, const char** url,
-                      const char** path, double* received, double* total)
+int shellDownloadsGet(int index, int* id, int* dbId, int* state,
+                      const char** url, const char** path, double* received,
+                      double* total)
 {
     if (index < 0 || index >= s_count)
         return 0;
 
     if (id)
         *id = s_jobs[index].id;
+    if (dbId)
+        *dbId = s_jobs[index].dbId;
     if (state)
         *state = s_jobs[index].state;
     if (url)
@@ -121,6 +203,27 @@ int shellDownloadsGet(int index, int* id, int* state, const char** url,
 
     return 1;
 }
+
+int shellDownloadsFind(int dbId, int* engineId, void** view, const char** path)
+{
+    int i;
+
+    for (i = 0; i < s_count; ++i) {
+        if (s_jobs[i].dbId != dbId || dbId <= 0)
+            continue;
+
+        if (engineId)
+            *engineId = s_jobs[i].id;
+        if (view)
+            *view = s_jobs[i].view;
+        if (path)
+            *path = s_jobs[i].path;
+        return 1;
+    }
+
+    return 0;
+}
+
 
 /* --- JSON ---------------------------------------------------------------- */
 
@@ -163,14 +266,16 @@ int shellDownloadsJson(char* out, int cap)
         if (used > 1)
             out[used++] = ',';
 
-        used += _snprintf(out + used, (size_t)(cap - used), "{\"url\":\"");
+        used += _snprintf(out + used, (size_t)(cap - used),
+                          "{\"id\":%d,\"state\":%d,\"url\":\"", s_jobs[i].dbId,
+                          s_jobs[i].state);
         used = jsonEscape(s_jobs[i].url, out, cap, used);
         used += _snprintf(out + used, (size_t)(cap - used),
                           "\",\"path\":\"");
         used = jsonEscape(s_jobs[i].path, out, cap, used);
         used += _snprintf(out + used, (size_t)(cap - used),
-                          "\",\"state\":%d,\"received\":%lld,\"total\":%lld}",
-                          s_jobs[i].state, (long long)s_jobs[i].received,
+                          "\",\"received\":%lld,\"total\":%lld}",
+                          (long long)s_jobs[i].received,
                           (long long)s_jobs[i].total);
     }
 
@@ -243,7 +348,9 @@ int shellDownloadsHtml(void* out, int cap)
         const char* state = job->state == 0 ? "Downloading"
                           : job->state == 2 ? "Done"
                           : job->state == 3 ? "Failed"
-                          : job->state == 4 ? "Cancelled" : "?";
+                          : job->state == 4 ? "Cancelled"
+                          : job->state == SHELL_DL_INTERRUPTED ? "Interrupted"
+                          : "?";
         char size[64];
 
         if (job->total > 0)
