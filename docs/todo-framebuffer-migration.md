@@ -184,5 +184,6 @@ framebuffer 已有真实首帧（`fbPainted` + 尺寸），可以按“当前尺
 | T6 vtable | 完成（2026-11-15）：新增 `src/view_ops.h`（`AgaveViewOps`，45 项，与 `agave_webview_*` 一一对应）、`src/view_impl.h`（`mbv_*` 实现声明）、`src/view_ops.c`（`agaveEngineViewOps` / `agaveOfflineViewOps` 两张表 + `agaveViewOps()`）、`src/view_dispatch.c`（公开 API 只做表分发）。`mb_view.c` 的实现改名为 `mbv_*`，create 拆成 `mbv_create` 与 `mbv_create_offline`。外壳调用点零改动。回归全绿 |
 | T7 B5 快捷键表 | 完成（2026-11-15）：`src/ui_shortcut.h/.c`（`UiShortcut` + `uiShortcutFind`，精确掩码）、`main.c` 的 `kShellShortcuts` / `SC_*` / `handleShortcut(command,label)`。回归：`--ui-shot` 201/201（含 7 条 `shortcut-*`）、新增 `tools/shortcut-check.ps1`（ctrl+T / ctrl+shift+A / ctrl+A / ctrl+shift+T），其余功能脚本全绿 |
 | T7 B3a 输入路由（纯逻辑） | 完成（2026-11-15）：`src/ui_input.h/.c`——`UiInputEvent`（Win32 指针消息压平：按钮/双击/滚轮刻度/mods）+ `uiInputHitTest()` 命中链（surface 栈 → chrome → 页面 → 外壳条），模态挡页面。11 条 `--ui-shot` 断言（`input-route-*`、`input-event-*`）。**不接线，运行时行为零变化**；B3b 随 B7 落地，见 `docs/design-input-routing.md` |
-| T7 B3b/B7/B8 | 未开始 |
+| T7 B7 P1 脏区重画 | 完成（2026-11-15）：`paintShell()` 用 `BeginPaint` 的 `rcPaint` 只重画该矩形（`uiPainterClipRect`）并只 `BitBlt` 那块；新分配的背板（首帧/resize）仍全幅。`--ui-shot` 新增 3 条不变量断言：脏区非空、脏区小于半屏、**只画脏区 == 全幅重画**（逐像素比对）。`AGB_TEST_PAINT_STATS=1` 时每次绘制记 `paint: WxH of WxH area=…`（隐藏窗口不产生 WM_PAINT，只有可见会话有数） |
+| T7 B7 P2–P4 | 未开始：P2 页面 DIB 作为层、删 `MiniShellViewHost` 子窗口；P3 查找条/状态气泡/元素标记入窗；P4 popup 走 surface 栈。见 `docs/design-compositor.md` |
 | T8 文档/基础设施 | 完成（2026-11-15）：`docs/test-timing.md`（12 个常用脚本实测 ~92 s）、`tools/INDEX.md`、`workflows/INDEX.md` + `wf-shell-headless-change.md` |

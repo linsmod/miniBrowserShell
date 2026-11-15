@@ -152,4 +152,12 @@ exe 被占用时先按上面的命令杀进程，不要换目录绕开。
 
 编译完必须确认输出行是 `build-msvc\Release\minishell.exe`，再跑 `tools/` 里的脚本（它们固定用这个路径）。
 
+## 编译坑
+
+- **别把局部变量命名为 `small`**：老 Windows SDK 的 `rpcndr.h` 里有 `#define small char`，
+  `RECT small;` 会报 `C2059 语法错误:“类型”`，看起来像头文件坏了。改个名字即可。
+- 绘制统计：`AGB_TEST_PAINT_STATS=1` 时每次 `WM_PAINT` 记一行
+  `paint: WxH of WxH frames=… area=…`（脏区 vs 全幅）。隐藏窗口不产生 `WM_PAINT`，
+  这个数字只在可见会话里有意义。
+
 改 DLL 后重生成导入库：`pwsh -File tools\gen_import_lib.ps1`。

@@ -65,7 +65,7 @@ blit damage 到窗口
 
 | 阶段 | 内容 | 依赖 | 收益 | 风险 |
 |---|---|---|---|---|
-| **P1** | chrome 按脏区重画：`WM_PAINT` 里取 `GetUpdateRect`，只重画相交组件，只 `BitBlt` 那块；页面侧保持现状 | 无 | 加载/输入时的 CPU 直接下降，可测（同一脚本的 `shell.log` 帧数/耗时） | 低：纯优化，像素必须零差异 |
+| **P1** | chrome 按脏区重画：`WM_PAINT` 里取 `GetUpdateRect`，只重画相交组件，只 `BitBlt` 那块；页面侧保持现状 | 无 | 加载/输入时的 CPU 直接下降，可测（同一脚本的 `shell.log` 帧数/耗时） | 低：纯优化，像素必须零差异（**已实施，2026-11-15**） |
 | **P2** | 页面 DIB 作为层贴进壳窗口：删 `MiniShellViewHost` 子窗口，输入经 `uiInputHitTest()` 转给 `mbFire*`，光标按引擎通知设置 | P1 + B3a | overlay 可以画在页面上；B3b 的接线点 | 中高：输入、光标、IME、焦点全在这条路径上 |
 | **P3** | 查找条、状态气泡、元素标记改为同窗口图层，删 3 个子窗口与位置同步 | P2 | 少 3 个窗口和 `SetCapture`，overlay 可以任意位置/透明 | 中：命中与绘制顺序要切到 `ui_input` |
 | **P4** | 菜单 / 标签搜索保持 popup 窗口，但输入与焦点统一走 surface 栈 | P3 | 收尾 B3b | 低 |
@@ -81,6 +81,11 @@ P1：
   （PNG 内容同类，允许编码差异，比对解码后的像素）。
 - 页面加载脚本（`newtab-check`、`settings-check`）仍绿；记录一次“整窗重画 vs 脏区重画”
   的 `WM_PAINT` 次数或耗时对比，写进 `docs/test-timing.md` 的备注。
+- 实施结果（2026-11-15）：`paintShell()` 取 `ps.rcPaint` → `uiPainterClipRect` 后只
+  `BitBlt` 该矩形；新分配的背板（首帧 / resize）仍走全幅。`--ui-shot` 用“只画脏区 ==
+  全幅重画”的逐像素比对锁住正确性（`paint-dirty-matches-full`）。耗时对比**没做**：
+  隐藏窗口不产生 `WM_PAINT`，headless 拿不到“整窗 vs 脏区”的真实数字，
+  `AGB_TEST_PAINT_STATS=1` 留给可见会话统计。
 
 P2：
 - 客户区里没有子窗口；`mini` 窗口的 `--ui-shot` 仍绿；页面像素通过

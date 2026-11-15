@@ -6054,8 +6054,10 @@ static void paintCacheFree(void)
 
 /* The chrome only sees an opaque painter (ui_paint.h); every HDC-shaped step
  * stays in this platform file. These three wrap the begin/end around the
- * component paint call, so the call sites below stay one line each. */
-static void paintChromeToDc(UiChrome* chrome, HDC dc)
+ * component paint call, so the call sites below stay one line each.
+ * `clip` limits the pixels actually rasterized: the backing store already holds
+ * the rest of the last frame (see paintShell). */
+static void paintChromeToDc(UiChrome* chrome, HDC dc, const UiRect* clip)
 {
     UiPainter* painter;
 
@@ -6066,6 +6068,9 @@ static void paintChromeToDc(UiChrome* chrome, HDC dc)
 
     if (!painter)
         return;
+
+    if (clip)
+        uiPainterClipRect(painter, *clip);
 
     uiChromePaint(chrome, painter);
     uiPaintEnd(painter);
@@ -6107,7 +6112,9 @@ static void paintShell(HWND hwnd)
 {
     PAINTSTRUCT ps;
     RECT client;
+    RECT update;
     HDC hdc;
+    int fresh = 0;
 
     hdc = BeginPaint(hwnd, &ps);
     GetClientRect(hwnd, &client);
@@ -6128,14 +6135,67 @@ static void paintShell(HWND hwnd)
             g_paintHwnd = hwnd;
             g_paintW = client.right;
             g_paintH = client.bottom;
+            fresh = 1;
         } else {
             paintCacheFree();
         }
     }
 
+    /* P1 of docs/design-compositor.md: the backing store survives paints, so
+     * only the rectangle Windows marked dirty has to be re-rasterized - a hover,
+     * a tab slide or a caret blink costs one small rect instead of the whole
+     * scene. A freshly allocated DIB (first paint, resize) has undefined
+     * content, so it always gets the full frame. */
+    update = ps.rcPaint;
+
+    if (fresh) {
+        update.left = 0;
+        update.top = 0;
+        update.right = client.right;
+        update.bottom = client.bottom;
+    }
+
+    if (update.left >= update.right || update.top >= update.bottom) {
+        EndPaint(hwnd, &ps);
+        return;
+    }
+
     if (g_paintDc) {
-        paintChromeToDc(CHROME, g_paintDc);
-        BitBlt(hdc, 0, 0, client.right, client.bottom, g_paintDc, 0, 0, SRCCOPY);
+        UiRect clip;
+
+        clip.x = update.left;
+        clip.y = update.top;
+        clip.w = update.right - update.left;
+        clip.h = update.bottom - update.top;
+
+        paintChromeToDc(CHROME, g_paintDc, fresh ? NULL : &clip);
+
+        BitBlt(hdc, clip.x, clip.y, clip.w, clip.h, g_paintDc, clip.x, clip.y,
+               SRCCOPY);
+
+        /* AGB_TEST_PAINT_STATS: prove the damage path actually engages (how many
+         * paints were partial, and the total area vs. whole-frame repaint). */
+        {
+            static int stats = -1;
+            static unsigned long paints;
+            static unsigned long dirtyPx;
+            static unsigned long fullPx;
+
+            if (stats < 0)
+                stats = getenv("AGB_TEST_PAINT_STATS") != NULL;
+
+            if (stats) {
+                ++paints;
+                dirtyPx += (unsigned long)clip.w * (unsigned long)clip.h;
+                fullPx += (unsigned long)client.right * (unsigned long)client.bottom;
+
+                agbLog(AGB_LOG_SHELL,
+                       "paint: %ldx%ld of %ldx%ld frames=%lu area=%lu/%lu (pid=%lu)",
+                       (long)clip.w, (long)clip.h, (long)client.right,
+                       (long)client.bottom, paints, dirtyPx, fullPx,
+                       (unsigned long)GetCurrentProcessId());
+            }
+        }
     }
 
     EndPaint(hwnd, &ps);
@@ -10608,7 +10668,7 @@ static int uiShotMain(void)
         chrome.toolbar.menu.toggled = 1;
     }
 
-    paintChromeToDc(&chrome, memory);
+    paintChromeToDc(&chrome, memory, NULL);
 
     if (g_uiShotMenu)
         shotBuildMenu(&chrome, memory, width, height);
@@ -11196,7 +11256,7 @@ static int uiShotMain(void)
         uiChromeMouse(&chrome, &move);
         uiCheck("dirty-still", uiChromeTakeDirty(&chrome, &dirty) == 0);
 
-        paintChromeToDc(&chrome, memory);
+        paintChromeToDc(&chrome, memory, NULL);
         GdiFlush();
 
         /* The pill floats: filled just inside the top, strip at the bottom. */
@@ -11220,9 +11280,101 @@ static int uiShotMain(void)
                                     tab3.y + tab3.h - uiThemeScale(&chrome.theme, 8)),
                           chrome.theme.tab_hover));
 
+        /* P1 invariant (docs/design-compositor.md): repainting only the chrome's
+         * dirty rect into the previous frame must produce exactly the pixels a
+         * full repaint would. This is the whole bet behind damage-driven paint,
+         * and it can be checked headlessly because the offscreen DIB is the same
+         * canvas the shell keeps between paints. */
+        {
+            UiRect d;
+            HDC verifyDc;
+            HBITMAP verifyBitmap;
+            HGDIOBJ verifyOld;
+            void* verifyBits = NULL;
+            BITMAPINFO vinfo;
+            int equal = 1;
+            int stride = width * 4;
+            int x, y;
+
+            memset(&vinfo, 0, sizeof(vinfo));
+            vinfo.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            vinfo.bmiHeader.biWidth = width;
+            vinfo.bmiHeader.biHeight = height;
+            vinfo.bmiHeader.biPlanes = 1;
+            vinfo.bmiHeader.biBitCount = 32;
+            vinfo.bmiHeader.biCompression = BI_RGB;
+
+            /* Hover a toolbar button: a small, realistic state change. */
+            move.x = chrome.toolbar.reload.rect.x + chrome.toolbar.reload.rect.w / 2;
+            move.y = chrome.toolbar.reload.rect.y + chrome.toolbar.reload.rect.h / 2;
+            uiChromeMouse(&chrome, &move);
+
+            d.x = d.y = d.w = d.h = 0;
+            uiCheck("paint-dirty-rect", uiChromeTakeDirty(&chrome, &d) == 1 &&
+                                           d.w > 0 && d.h > 0);
+            uiCheck("paint-dirty-partial",
+                    d.w * d.h < width * height / 2);
+
+            /* Clip to exactly what the chrome says changed: that is the bet -
+             * missing pixels show up as a mismatch against the full repaint. */
+            {
+                UiRect clip = d;
+
+                paintChromeToDc(&chrome, memory, &clip);
+                GdiFlush();
+
+                verifyDc = CreateCompatibleDC(screen);
+                verifyBitmap = CreateDIBSection(verifyDc, &vinfo, DIB_RGB_COLORS,
+                                                &verifyBits, NULL, 0);
+                verifyOld = NULL;
+
+                if (verifyDc && verifyBitmap && verifyBits) {
+                    verifyOld = SelectObject(verifyDc, verifyBitmap);
+                    paintChromeToDc(&chrome, verifyDc, NULL);
+                    GdiFlush();
+
+                    for (y = clip.y; y < clip.y + clip.h && y < height && equal; ++y) {
+                        const unsigned char* a = (const unsigned char*)bits +
+                                                 (size_t)y * stride + clip.x * 4;
+                        const unsigned char* b =
+                            (const unsigned char*)verifyBits +
+                            (size_t)y * stride + clip.x * 4;
+
+                        for (x = 0; x < clip.w && x < width; ++x) {
+                            if (memcmp(a + x * 4, b + x * 4, 4) != 0) {
+                                equal = 0;
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    equal = 0;
+                }
+
+                uiCheck("paint-dirty-matches-full", equal);
+
+                if (verifyDc) {
+                    if (verifyOld)
+                        SelectObject(verifyDc, verifyOld);
+                    DeleteDC(verifyDc);
+                }
+                if (verifyBitmap)
+                    DeleteObject(verifyBitmap);
+            }
+
+            /* Back to the tab strip: the checks below still expect tab 3. */
+            move.x = tab3.x + tab3.w / 2 + uiThemeScale(&chrome.theme, 2);
+            move.y = tab3.y + tab3.h / 2;
+            move.type = UI_MOUSE_MOVE;
+            uiChromeMouse(&chrome, &move);
+            uiChromeTakeDirty(&chrome, &d);
+            paintChromeToDc(&chrome, memory, NULL);
+            GdiFlush();
+        }
+
         move.type = UI_MOUSE_DOWN;
         uiChromeMouse(&chrome, &move);
-        paintChromeToDc(&chrome, memory);
+        paintChromeToDc(&chrome, memory, NULL);
         GdiFlush();
         uiCheck("pixel-tab-pressed",
                 sameColor(shotPixel((const unsigned char*)bits, width, height,
@@ -11245,7 +11397,7 @@ static int uiShotMain(void)
             move.x = cx;
             move.y = cy;
             uiChromeMouse(&chrome, &move);
-            paintChromeToDc(&chrome, memory);
+            paintChromeToDc(&chrome, memory, NULL);
             GdiFlush();
 
             uiCheck("pixel-close-chip",
@@ -11262,7 +11414,7 @@ static int uiShotMain(void)
         move.x = chrome.toolbar.address.x + uiThemeScale(&chrome.theme, 5);
         move.y = chrome.toolbar.address.y + chrome.toolbar.address.h / 2;
         uiChromeMouse(&chrome, &move);
-        paintChromeToDc(&chrome, memory);
+        paintChromeToDc(&chrome, memory, NULL);
         GdiFlush();
         uiCheck("pixel-address-hover",
                 sameColor(shotPixel((const unsigned char*)bits, width, height,
@@ -11282,7 +11434,7 @@ static int uiShotMain(void)
         move.x = chrome.toolbar.go.rect.x + chrome.toolbar.go.rect.w / 2;
         move.y = chrome.toolbar.go.rect.y + chrome.toolbar.go.rect.h / 2;
         uiChromeMouse(&chrome, &move);
-        paintChromeToDc(&chrome, memory);
+        paintChromeToDc(&chrome, memory, NULL);
         GdiFlush();
 
         uiCheck("field-state-go-hover",
@@ -11302,7 +11454,7 @@ static int uiShotMain(void)
         move.y = -1;
         uiChromeMouse(&chrome, &move);
         uiChromeTakeDirty(&chrome, &dirty);
-        paintChromeToDc(&chrome, memory);
+        paintChromeToDc(&chrome, memory, NULL);
         GdiFlush();
 
         /* Cursor policy lives in WM_SETCURSOR (main.c); this is the part it
@@ -12227,7 +12379,7 @@ static int uiShotMain(void)
             move.x = chrome.tabstrip.tab[3].x + chrome.tabstrip.tab[3].w / 2;
             move.y = sy;
             uiChromeMouse(&chrome, &move);
-            paintChromeToDc(&chrome, memory);
+            paintChromeToDc(&chrome, memory, NULL);
             GdiFlush();
 
             sx = chrome.tabstrip.tab[3].x - (chrome.theme.tab_gap + sep) / 2;
@@ -12243,7 +12395,7 @@ static int uiShotMain(void)
             move.type = UI_MOUSE_LEAVE;
             uiChromeMouse(&chrome, &move);
             uiChromeTakeDirty(&chrome, &dirty);
-            paintChromeToDc(&chrome, memory);
+            paintChromeToDc(&chrome, memory, NULL);
             GdiFlush();
         }
     }
@@ -12288,7 +12440,7 @@ static int uiShotMain(void)
                 chrome.model.active >= 0 &&
                 chrome.tabstrip.close[chrome.model.active].w > 0);
 
-        paintChromeToDc(&chrome, memory);
+        paintChromeToDc(&chrome, memory, NULL);
         GdiFlush();
 
         if (chrome.tabstrip.count > 0) {
