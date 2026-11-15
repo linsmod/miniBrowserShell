@@ -183,5 +183,6 @@ framebuffer 已有真实首帧（`fbPainted` + 尺寸），可以按“当前尺
 | T5 删原生 EDIT | 完成（2026-11-15）：两个 EDIT 及其 `WM_CTLCOLOREDIT`/`pillEditProc`/`applyEditFonts`/`syncFieldBackgrounds`/`uiChromeSetNative`/theme 的 GDI 句柄字段全部删除；`g_uiEditMode` 常量也去掉了。回归：`--ui-shot` 194/194、`address-uiedit-check`、`offline-mode-check`、`newtab-check`、`settings-check`、`tabsearch-live-check`、`window-frame-check` |
 | T6 vtable | 完成（2026-11-15）：新增 `src/view_ops.h`（`AgaveViewOps`，45 项，与 `agave_webview_*` 一一对应）、`src/view_impl.h`（`mbv_*` 实现声明）、`src/view_ops.c`（`agaveEngineViewOps` / `agaveOfflineViewOps` 两张表 + `agaveViewOps()`）、`src/view_dispatch.c`（公开 API 只做表分发）。`mb_view.c` 的实现改名为 `mbv_*`，create 拆成 `mbv_create` 与 `mbv_create_offline`。外壳调用点零改动。回归全绿 |
 | T7 B5 快捷键表 | 完成（2026-11-15）：`src/ui_shortcut.h/.c`（`UiShortcut` + `uiShortcutFind`，精确掩码）、`main.c` 的 `kShellShortcuts` / `SC_*` / `handleShortcut(command,label)`。回归：`--ui-shot` 201/201（含 7 条 `shortcut-*`）、新增 `tools/shortcut-check.ps1`（ctrl+T / ctrl+shift+A / ctrl+A / ctrl+shift+T），其余功能脚本全绿 |
-| T7 B3/B7/B8 | 未开始 |
+| T7 B3a 输入路由（纯逻辑） | 完成（2026-11-15）：`src/ui_input.h/.c`——`UiInputEvent`（Win32 指针消息压平：按钮/双击/滚轮刻度/mods）+ `uiInputHitTest()` 命中链（surface 栈 → chrome → 页面 → 外壳条），模态挡页面。11 条 `--ui-shot` 断言（`input-route-*`、`input-event-*`）。**不接线，运行时行为零变化**；B3b 随 B7 落地，见 `docs/design-input-routing.md` |
+| T7 B3b/B7/B8 | 未开始 |
 | T8 文档/基础设施 | 完成（2026-11-15）：`docs/test-timing.md`（12 个常用脚本实测 ~92 s）、`tools/INDEX.md`、`workflows/INDEX.md` + `wf-shell-headless-change.md` |

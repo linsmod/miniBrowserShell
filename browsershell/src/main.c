@@ -41,6 +41,7 @@
 #include "ui_tabsearch.h"
 #include "ui_textedit.h"
 #include "ui_shortcut.h"
+#include "ui_input.h"
 #include "view_backend.h"
 
 #define MAX_TABS        UI_MAX_TABS
@@ -11479,6 +11480,86 @@ static int uiShotMain(void)
                 probe.surface[UI_FOCUS_SURFACE_CHROME].last = UI_PART_MENU;
                 uiFocusRestore(&probe, uiFocusSave(&probe));
                 uiCheck("focus-token-roundtrip", uiFocusCurrent(&probe) == UI_PART_MENU);
+            }
+
+            /* Input routing (docs/design-input-routing.md, B3a): the chain is
+             * surface stack -> chrome -> page, as pure logic. The real pointer
+             * is never moved; these assertions lock the order the single-window
+             * compositor will rely on. */
+            {
+                UiInputHit hit;
+                UiInputEvent event;
+                UiRect page = chrome.content;
+                int ax = chrome.toolbar.address.x + 10;
+                int ay = chrome.toolbar.address.y + chrome.toolbar.address.h / 2;
+
+                uiInputHitTest(&chrome, page, ax, ay, &hit);
+                uiCheck("input-route-address",
+                        hit.target == UI_INPUT_TARGET_CHROME &&
+                        hit.part == UI_PART_ADDRESS);
+
+                uiInputHitTest(&chrome, page, page.x + page.w / 2,
+                               page.y + page.h / 2, &hit);
+                uiCheck("input-route-page",
+                        hit.target == UI_INPUT_TARGET_PAGE &&
+                        hit.page_x == page.w / 2 && hit.page_y == page.h / 2);
+
+                /* The find bar floats inside the page rect and still belongs to
+                 * the chrome: the page must not get those clicks. */
+                uiInputHitTest(&chrome, page,
+                               chrome.findbar.rect.x + chrome.findbar.rect.w / 2,
+                               chrome.findbar.rect.y + chrome.findbar.rect.h / 2,
+                               &hit);
+                uiCheck("input-route-findbar",
+                        hit.target == UI_INPUT_TARGET_CHROME &&
+                        isFindRingPart(hit.part));
+
+                /* Outside the window entirely: nothing claims it. */
+                uiInputHitTest(&chrome, page, chrome.width + 40,
+                               chrome.height / 2, &hit);
+                uiCheck("input-route-outside",
+                        hit.target == UI_INPUT_TARGET_NONE && hit.part == UI_PART_NONE);
+
+                uiCheck("input-route-popup-open",
+                        uiChromePopupOpen(&chrome, UI_FOCUS_SURFACE_MENU) == 1);
+                uiInputHitTest(&chrome, page, page.x + page.w / 2,
+                               page.y + page.h / 2, &hit);
+                uiCheck("input-route-popup",
+                        hit.target == UI_INPUT_TARGET_SURFACE &&
+                        hit.surface == UI_FOCUS_SURFACE_MENU);
+                uiChromePopupClose(&chrome, UI_FOCUS_SURFACE_MENU);
+
+                /* A modal takes the click even outside its own rect. */
+                uiSurfaceDeclare(&chrome.surfaces, UI_FOCUS_SURFACE_TABSEARCH,
+                                 UI_SURFACE_KIND_MODAL, 0);
+                uiSurfaceOpen(&chrome.surfaces, UI_FOCUS_SURFACE_TABSEARCH,
+                              uiFocusSave(&chrome.focus));
+                uiInputHitTest(&chrome, page, page.x + 4, page.y + 4, &hit);
+                uiCheck("input-route-modal-blocked",
+                        hit.target == UI_INPUT_TARGET_BLOCKED &&
+                        hit.surface == UI_FOCUS_SURFACE_TABSEARCH);
+                uiSurfaceClose(&chrome.surfaces, UI_FOCUS_SURFACE_TABSEARCH, NULL);
+                uiSurfaceDeclare(&chrome.surfaces, UI_FOCUS_SURFACE_TABSEARCH,
+                                 UI_SURFACE_KIND_POPUP, 0);
+
+                /* Platform flattening: buttons, mods, wheel notches. */
+                uiCheck("input-event-move",
+                        uiInputEventFromMouse(WM_MOUSEMOVE, 0, 0, 12, 34, 0,
+                                              &event) == 1 &&
+                        event.kind == UI_INPUT_MOVE && event.button == 0 &&
+                        event.x == 12 && event.y == 34 && event.mods == 0);
+                uiCheck("input-event-dblclk",
+                        uiInputEventFromMouse(WM_LBUTTONDBLCLK, MK_SHIFT, 0, 1, 2, 0,
+                                              &event) == 1 &&
+                        event.kind == UI_INPUT_DBLCLK && event.button == 1 &&
+                        event.mods == UI_MOD_SHIFT);
+                uiCheck("input-event-wheel",
+                        uiInputEventFromMouse(WM_MOUSEWHEEL, MK_CONTROL, 1, 5, 6,
+                                              WHEEL_DELTA * 2, &event) == 1 &&
+                        event.kind == UI_INPUT_WHEEL && event.wheel == 2 &&
+                        event.mods == (UI_MOD_CTRL | UI_MOD_ALT));
+                uiCheck("input-event-ignored",
+                        uiInputEventFromMouse(WM_PAINT, 0, 0, 0, 0, 0, &event) == 0);
             }
 
             /* Popup surfaces are bookkeeping; the window path is unchanged. */
