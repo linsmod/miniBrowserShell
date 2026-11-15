@@ -1,7 +1,8 @@
 # 测试耗时（docs/test-timing.md）
 
 最后核对：2026-11-15 · 串行执行 · Windows 11（125% 缩放）· `build-msvc\Release\minishell.exe`
-（`5812de`）· 数值是脚本端 `Stopwatch` 的墙钟时间，含 PowerShell 启动与进程冷启动。
+（`5812de` 之后的一批提交，含快捷键表）· 数值是脚本端 `Stopwatch` 的墙钟时间，
+含 PowerShell 启动与进程冷启动。
 
 | 脚本 | 实测 | 说明 |
 |---|---|---|
@@ -17,8 +18,9 @@
 | `tools/tabsearch-check.ps1` | 11.5 s | 弹窗 + 键盘激活 |
 | `tools/offline-mode-check.ps1` | 13.5 s | 3 个启动 case（每 case 3 s 存活断言） |
 | `tools/address-uiedit-check.ps1` | 21.8 s | 4 个 case（地址键入/点击/IME + 查找），每 case 4 s 等待 |
+| `tools/shortcut-check.ps1` | 15.5 s | 4 个 case（ctrl+T / ctrl+shift+A / ctrl+A / ctrl+shift+T），每个隐藏壳跑约 2 s |
 
-合计约 92 s（不含 `favicon-check` / `navguard-check` / `settings-restore-check` 等长用例）。
+合计约 107 s（不含 `favicon-check` / `navguard-check` / `settings-restore-check` 等长用例）。
 
 ## 备注
 

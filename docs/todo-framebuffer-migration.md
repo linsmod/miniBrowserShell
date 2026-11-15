@@ -125,10 +125,29 @@ framebuffer 已有真实首帧（`fbPainted` + 尺寸），可以按“当前尺
 ### T7. B3 / B5 / B7 / B8（计划表剩余阶段）
 
 - B3：输入路由收归 UI 层（surface hit-test），Win32 后端压平事件。
-- B5：加速器表 + 键事件管线（现在散在 `main.c` 的消息循环里）。
+- B5：快捷键表 + 键事件管线（完成，见下）。名字用“快捷键”而不是 Win32 的
+  accelerator / 中文“加速器”，避免读成性能特性。
 - B7：合成器最小闭环——framebuffer 已顶替一部分，需要重新界定剩余范围
   （页面纹理 + chrome 显示列表 + overlay 合成，脏矩形 diff）。
 - B8：第二后端（SDL/GL）只换执行器；依赖 T6。
+
+#### T7.B5 快捷键表（2026-11-15）
+
+散在消息循环里的 `Ctrl+T/W/L/F/R/J/D/A/I`、`Ctrl+Tab`、`F5/F6/F12`、
+`Alt+←/→` 现在是一张数据表：
+
+- `src/ui_shortcut.h`：`UiShortcut { vk, mods, command, label }` +
+  `uiShortcutFind(list, count, vk, mods)`；`mods` 是**精确**掩码，
+  `Ctrl+T` 与 `Ctrl+Shift+T` 各自一条（修饰键少一个不会落到短的那条）。
+- `src/main.c`：`kShellShortcuts[]`（Chrome 的绑定，具体掩码在前）、
+  `enum { SC_* }`、`handleShortcut(command, label)`；`label` 就是日志里的来源
+  （`navigate (ctrl+t)`、`reload (F5)`、`back (alt+left)`），所以 `Ctrl+R` 与
+  `F5` 同命令仍可区分。页面相关的键（reload/inspect/back/forward）保留
+  “没有标签就不动作”的旧门槛。
+- 测试：`--ui-shot` 的 7 条 `shortcut-*` 断言锁匹配规则；`tools/shortcut-check.ps1`
+  用 `AGB_TEST_KEY` / `AGB_TEST_MODS`（强制一次按键的修饰键掩码）真跑消息循环，
+  断言 `ctrl+T` 建新标签页、`ctrl+shift+A` 开标签搜索、`ctrl+A` 不开、
+  `ctrl+shift+T` 恢复刚关的标签。假键盘不动真实输入。
 
 ### T8. 文档与基础设施
 
@@ -163,5 +182,6 @@ framebuffer 已有真实首帧（`fbPainted` + 尺寸），可以按“当前尺
 | T4 删 windowed | 完成（2026-11-15）：`AGB_SHELL_VIEW`、`mbCreateWebWindowEx`、`mbGetHostHWND`、`originalProc` 全部删除；宿主窗口类就是 `mbvViewProc`。回归：`--ui-shot` 194/194、`offline-mode-check`、`newtab-check`、`settings-check`、`tabsearch-live-check` |
 | T5 删原生 EDIT | 完成（2026-11-15）：两个 EDIT 及其 `WM_CTLCOLOREDIT`/`pillEditProc`/`applyEditFonts`/`syncFieldBackgrounds`/`uiChromeSetNative`/theme 的 GDI 句柄字段全部删除；`g_uiEditMode` 常量也去掉了。回归：`--ui-shot` 194/194、`address-uiedit-check`、`offline-mode-check`、`newtab-check`、`settings-check`、`tabsearch-live-check`、`window-frame-check` |
 | T6 vtable | 完成（2026-11-15）：新增 `src/view_ops.h`（`AgaveViewOps`，45 项，与 `agave_webview_*` 一一对应）、`src/view_impl.h`（`mbv_*` 实现声明）、`src/view_ops.c`（`agaveEngineViewOps` / `agaveOfflineViewOps` 两张表 + `agaveViewOps()`）、`src/view_dispatch.c`（公开 API 只做表分发）。`mb_view.c` 的实现改名为 `mbv_*`，create 拆成 `mbv_create` 与 `mbv_create_offline`。外壳调用点零改动。回归全绿 |
-| T7 B3/B5/B7/B8 | 未开始 |
+| T7 B5 快捷键表 | 完成（2026-11-15）：`src/ui_shortcut.h/.c`（`UiShortcut` + `uiShortcutFind`，精确掩码）、`main.c` 的 `kShellShortcuts` / `SC_*` / `handleShortcut(command,label)`。回归：`--ui-shot` 201/201（含 7 条 `shortcut-*`）、新增 `tools/shortcut-check.ps1`（ctrl+T / ctrl+shift+A / ctrl+A / ctrl+shift+T），其余功能脚本全绿 |
+| T7 B3/B7/B8 | 未开始 |
 | T8 文档/基础设施 | 完成（2026-11-15）：`docs/test-timing.md`（12 个常用脚本实测 ~92 s）、`tools/INDEX.md`、`workflows/INDEX.md` + `wf-shell-headless-change.md` |

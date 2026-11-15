@@ -30,6 +30,7 @@ src/ui_textedit.c
 src/view_backend.c
 src/view_ops.c
 src/view_dispatch.c
+src/ui_shortcut.c
     src/ui_ring.c
     src/ui_focus.c
     src/ui_surface.c

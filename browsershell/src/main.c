@@ -13,6 +13,7 @@
 #include <imm.h>
 #include <shellapi.h>
 #include <errno.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,6 +40,7 @@
 #include "ui_menu_host.h"
 #include "ui_tabsearch.h"
 #include "ui_textedit.h"
+#include "ui_shortcut.h"
 #include "view_backend.h"
 
 #define MAX_TABS        UI_MAX_TABS
@@ -1985,7 +1987,8 @@ static void reopenClosedAt(int slot)
         g_closed[i] = g_closed[i + 1];
     g_closedCount--;
 
-    agbLog(AGB_LOG_SHELL, "tab reopen url=%s left=%d", closed.url, g_closedCount);
+    agbLog(AGB_LOG_SHELL, "tab reopen url=%s left=%d (pid=%lu)",
+           closed.url, g_closedCount, (unsigned long)GetCurrentProcessId());
     createTab(closed.url);
 }
 
@@ -4608,12 +4611,88 @@ static void createTab(const char* url)
 #define TEST_NEW_TAB_TIMER     6
 /* AGB_TEST_UI_EDIT: type into the offscreen address field from the message loop. */
 #define TEST_UI_EDIT_TIMER     7
+/* AGB_TEST_KEY + AGB_TEST_MODS: post one key with a forced modifier mask, so a
+ * shortcut can be proven without a keyboard. */
+#define TEST_SHORTCUT_TIMER    8
 /* One frame clock for the chrome's hover fades; armed on mouse activity and
  * killed by uiChromeTick() when nothing is left to animate. */
 #define CHROME_ANIM_TIMER      5
 #define NAV_GUARD_POLL_MS      250
 #define NAV_GUARD_DEFAULT_MS   4000
 #define NAV_GUARD_MAX_RESPAWNS 2
+
+/* Headless shortcut hook (AGB_TEST_KEY / AGB_TEST_MODS). Posted keys carry no
+ * modifier state: GetKeyState reports the real keyboard, which a hidden test run
+ * must not touch. These let a test replace the mask for one posted key; empty
+ * means "use the real keyboard". */
+static int      g_testModsForced;
+static unsigned g_testMods;
+static int      g_testShortcutVk;
+
+static unsigned testParseMods(const char* text)
+{
+    unsigned mods = 0;
+
+    while (text && *text) {
+        char word[10];
+        int n = 0;
+
+        while (*text == '+' || *text == '|' || *text == ',' || *text == ' ')
+            ++text;
+
+        while (*text && *text != '+' && *text != '|' && *text != ',' &&
+               *text != ' ' && n < (int)sizeof(word) - 1)
+            word[n++] = (char)tolower((unsigned char)*text++);
+
+        word[n] = 0;
+
+        if (!n)
+            break;
+        if (!strcmp(word, "ctrl") || !strcmp(word, "control"))
+            mods |= UI_MOD_CTRL;
+        else if (!strcmp(word, "shift"))
+            mods |= UI_MOD_SHIFT;
+        else if (!strcmp(word, "alt") || !strcmp(word, "menu"))
+            mods |= UI_MOD_ALT;
+    }
+
+    return mods;
+}
+
+static int testParseVk(const char* text)
+{
+    static const struct {
+        const char* name;
+        int         vk;
+    } names[] = {
+        { "tab", VK_TAB }, { "left", VK_LEFT }, { "right", VK_RIGHT },
+        { "f5", VK_F5 },   { "f6", VK_F6 },     { "f12", VK_F12 },
+        { "add", VK_ADD }, { "subtract", VK_SUBTRACT },
+    };
+    char word[10];
+    int i;
+    int n = 0;
+
+    while (text && *text == ' ')
+        ++text;
+
+    while (text && *text && n < (int)sizeof(word) - 1)
+        word[n++] = (char)tolower((unsigned char)*text++);
+
+    word[n] = 0;
+
+    if (!n)
+        return 0;
+
+    for (i = 0; i < (int)(sizeof(names) / sizeof(names[0])); ++i)
+        if (!strcmp(word, names[i].name))
+            return names[i].vk;
+
+    if (n == 1)
+        return toupper((unsigned char)word[0]);
+
+    return 0;
+}
 
 static long g_navGuardMs = -1;
 static int  g_navGuardOn;
@@ -4774,9 +4853,11 @@ static void navigateActive(const char* text, int newTab, const char* source)
 
     /* The one line that tells which entry point started the navigation: the
      * engine only logs [nav] open url, which every path shares. Without this
-     * an address-bar Enter, a Go click and a history-menu pick look identical. */
-    agbLog(AGB_LOG_SHELL, "navigate (%s) url=%s newtab=%d",
-           source ? source : "?", url, newTab);
+     * an address-bar Enter, a Go click and a history-menu pick look identical.
+     * The pid keeps parallel test runs apart (scripts filter on it). */
+    agbLog(AGB_LOG_SHELL, "navigate (%s) url=%s newtab=%d (pid=%lu)",
+           source ? source : "?", url, newTab,
+           (unsigned long)GetCurrentProcessId());
 
     if (newTab || !g_tabs[g_activeTab].used) {
         createTab(url);
@@ -7195,6 +7276,20 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
 
             if (g_testCursorSet)
                 SetTimer(hwnd, TEST_SLIDE_END_TIMER, 400, NULL);
+            return 0;
+        }
+
+        if (wParam == TEST_SHORTCUT_TIMER) {
+            KillTimer(hwnd, TEST_SHORTCUT_TIMER);
+
+            if (!g_testShortcutVk)
+                return 0;
+
+            agbLog(AGB_LOG_SHELL,
+                   "test: posting key vk=0x%02X mods=0x%X (forced=%d pid=%lu)",
+                   g_testShortcutVk, g_testMods, g_testModsForced,
+                   (unsigned long)GetCurrentProcessId());
+            PostMessageA(hwnd, WM_KEYDOWN, (WPARAM)g_testShortcutVk, 0);
             return 0;
         }
 
@@ -10404,7 +10499,35 @@ static int uiShotMain(void)
                                      chrome.theme.font_address) == measure_w - 5);
         }
 
-        /* Key mapping: the shell hands Win32 keys to the model through this. */
+        /* --- keyboard shortcut matcher ------------------------------------- */        {
+            static const UiShortcut table[] = {
+                { 'T', UI_MOD_CTRL, 1, "ctrl+t" },
+                { 'T', UI_MOD_CTRL | UI_MOD_SHIFT, 2, "ctrl+shift+t" },
+                { VK_F5, 0, 3, "F5" },
+                { VK_LEFT, UI_MOD_ALT, 4, "alt+left" },
+            };
+            int count = (int)(sizeof(table) / sizeof(table[0]));
+            const UiShortcut* hit;
+
+            hit = uiShortcutFind(table, count, 'T', UI_MOD_CTRL);
+            uiCheck("shortcut-exact", hit && hit->command == 1 &&
+                                          !strcmp(hit->label, "ctrl+t"));
+            hit = uiShortcutFind(table, count, 'T',
+                                 UI_MOD_CTRL | UI_MOD_SHIFT);
+            uiCheck("shortcut-shift-is-separate", hit && hit->command == 2);
+            hit = uiShortcutFind(table, count, VK_F5, 0);
+            uiCheck("shortcut-no-modifier", hit && hit->command == 3);
+            hit = uiShortcutFind(table, count, VK_LEFT, UI_MOD_ALT);
+            uiCheck("shortcut-alt", hit && hit->command == 4);
+            uiCheck("shortcut-wrong-mods",
+                    uiShortcutFind(table, count, 'T', 0) == NULL);
+            uiCheck("shortcut-extra-mod",
+                    uiShortcutFind(table, count, VK_F5, UI_MOD_CTRL) == NULL);
+            uiCheck("shortcut-unmapped",
+                    uiShortcutFind(table, count, 'Q', UI_MOD_CTRL) == NULL);
+        }
+
+
         uiTextEditSetText(&edit, "alpha beta");
         uiCheck("textedit-key-left",
                 uiTextEditKey(&edit, VK_LEFT, 0, 0, 0) == UI_TEXTEDIT_ACTION_CARET &&
@@ -14423,6 +14546,120 @@ static int handoffProbeMain(void)
 }
 
 
+/* Shortcut commands (ui_shortcut.h): what a key binding runs. Distinct from the
+ * UI_CMD_* ids because several shortcuts share a command's action but not its
+ * origin (Ctrl+R vs F5 both reload). */
+enum {
+    SC_NONE = 0,
+    SC_NEW_TAB,
+    SC_REOPEN_TAB,
+    SC_CLOSE_TAB,
+    SC_FIND,
+    SC_DOWNLOADS,
+    SC_BOOKMARK,
+    SC_TAB_SEARCH,
+    SC_RELOAD,
+    SC_RELOAD_HARD,
+    SC_INSPECT,
+    SC_ADDRESS,
+    SC_ZOOM_IN,
+    SC_ZOOM_OUT,
+    SC_ZOOM_RESET,
+    SC_NEXT_TAB,
+    SC_PREV_TAB,
+    SC_BACK,
+    SC_FORWARD,
+    SC_FOCUS_TOGGLE
+};
+
+/* Chrome's bindings, most specific mask first. The label is what the log and
+ * the shortcut table say the binding is, so Ctrl+R and F5 stay distinguishable
+ * even though both run SC_RELOAD. */
+static const UiShortcut kShellShortcuts[] = {
+    { 'T', UI_MOD_CTRL, SC_NEW_TAB, "ctrl+t" },
+    { 'T', UI_MOD_CTRL | UI_MOD_SHIFT, SC_REOPEN_TAB, "ctrl+shift+t" },
+    { 'W', UI_MOD_CTRL, SC_CLOSE_TAB, "ctrl+w" },
+    { 'F', UI_MOD_CTRL, SC_FIND, "ctrl+f" },
+    { 'J', UI_MOD_CTRL, SC_DOWNLOADS, "ctrl+j" },
+    { 'D', UI_MOD_CTRL, SC_BOOKMARK, "ctrl+d" },
+    { 'A', UI_MOD_CTRL | UI_MOD_SHIFT, SC_TAB_SEARCH, "ctrl+shift+a" },
+    { 'R', UI_MOD_CTRL, SC_RELOAD, "ctrl+r" },
+    { 'R', UI_MOD_CTRL | UI_MOD_SHIFT, SC_RELOAD_HARD, "ctrl+shift+r" },
+    { 'I', UI_MOD_CTRL | UI_MOD_SHIFT, SC_INSPECT, "ctrl+shift+i" },
+    { 'L', UI_MOD_CTRL, SC_ADDRESS, "ctrl+l" },
+    { '0', UI_MOD_CTRL, SC_ZOOM_RESET, "ctrl+0" },
+    { VK_ADD, UI_MOD_CTRL, SC_ZOOM_IN, "ctrl+plus" },
+    { 0xBB, UI_MOD_CTRL, SC_ZOOM_IN, "ctrl+plus" },     /* "=" without shift */
+    { VK_SUBTRACT, UI_MOD_CTRL, SC_ZOOM_OUT, "ctrl+minus" },
+    { 0xBD, UI_MOD_CTRL, SC_ZOOM_OUT, "ctrl+minus" },   /* "-" without shift */
+    { VK_TAB, UI_MOD_CTRL, SC_NEXT_TAB, "ctrl+tab" },
+    { VK_TAB, UI_MOD_CTRL | UI_MOD_SHIFT, SC_PREV_TAB, "ctrl+shift+tab" },
+    { VK_F5, 0, SC_RELOAD, "F5" },
+    { VK_F5, UI_MOD_CTRL, SC_RELOAD_HARD, "ctrl+F5" },
+    { VK_F6, 0, SC_FOCUS_TOGGLE, "F6" },
+    { VK_F12, 0, SC_INSPECT, "F12" },
+    { VK_LEFT, UI_MOD_ALT, SC_BACK, "alt+left" },
+    { VK_RIGHT, UI_MOD_ALT, SC_FORWARD, "alt+right" },
+};
+
+static void handleShortcut(int command, const char* label)
+{
+    /* The page-bound keys (reload / inspect / history) only make sense with a
+     * tab; the ctrl chords that manage tabs and chrome do not need one. */
+    if (!g_tabs[g_activeTab].used &&
+        (command == SC_RELOAD || command == SC_RELOAD_HARD ||
+         command == SC_INSPECT || command == SC_BACK ||
+         command == SC_FORWARD))
+        return;
+
+    switch (command) {
+    case SC_NEW_TAB:      navigateActive(NEW_TAB_URL, 1, label); break;
+    case SC_REOPEN_TAB:   reopenClosedTab(); break;
+    case SC_CLOSE_TAB:    closeTab(g_activeTab); break;
+    case SC_FIND:         openFind(); break;
+    case SC_DOWNLOADS:    navigateActive("minishell://downloads", 1, label); break;
+    case SC_BOOKMARK:     addBookmarkCurrent(); break;
+    case SC_TAB_SEARCH:   toggleTabSearchPopup(); break;
+    case SC_RELOAD:       reloadActive(label); break;
+    case SC_RELOAD_HARD:  reloadHardActive(label); break;
+    case SC_INSPECT:      toggleInspect(); break;
+    case SC_ADDRESS:      focusAddressField(g_cur); break;
+    case SC_ZOOM_IN:      setZoom(zoomStep(g_zoom, 1), label); break;
+    case SC_ZOOM_OUT:     setZoom(zoomStep(g_zoom, -1), label); break;
+    case SC_ZOOM_RESET:   setZoom(100, label); break;
+
+    case SC_NEXT_TAB:
+        if (uiTabSearchIsOpen())
+            closeTabSearchPopup();
+        switchTab(1);
+        break;
+
+    case SC_PREV_TAB:
+        if (uiTabSearchIsOpen())
+            closeTabSearchPopup();
+        switchTab(-1);
+        break;
+
+    case SC_BACK:         backActive(label); break;
+    case SC_FORWARD:      forwardActive(label); break;
+
+    case SC_FOCUS_TOGGLE:
+        if (!g_cur)
+            break;
+        if (g_cur->addressActive)
+            closeAddressField(g_cur);
+        else {
+            uiChromeFocusClear(CHROME);
+            focusAddressField(g_cur);
+        }
+        invalidateChromeDirty(g_hwnd);
+        break;
+
+    default:
+        break;
+    }
+}
+
 int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, int show)
 {
     MSG msg;
@@ -14748,6 +14985,33 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
         }
     }
 
+    /* Headless hook: post one key with a forced modifier mask (AGB_TEST_KEY /
+     * AGB_TEST_MODS), so Ctrl+T and friends can be proven without touching the
+     * real keyboard. AGB_TEST_KEY_MS sets the delay. */
+    {
+        const char* key = getenv("AGB_TEST_KEY");
+        const char* mods = getenv("AGB_TEST_MODS");
+
+        g_testShortcutVk = testParseVk(key);
+
+        if (g_testShortcutVk) {
+            const char* msEnv = getenv("AGB_TEST_KEY_MS");
+            int ms = msEnv && msEnv[0] ? atoi(msEnv) : 700;
+
+            g_testMods = testParseMods(mods);
+            g_testModsForced = 1;
+
+            if (ms < 50)
+                ms = 50;
+
+            agbLog(AGB_LOG_SHELL,
+                   "test: shortcut key vk=0x%02X mods=0x%X in %d ms (pid=%lu)",
+                   g_testShortcutVk, g_testMods, ms,
+                   (unsigned long)GetCurrentProcessId());
+            SetTimer(g_hwnd, TEST_SHORTCUT_TIMER, (UINT)ms, NULL);
+        }
+    }
+
     agbLog(AGB_LOG_SHELL, "entering message loop");
 
     if (uiAnimSpeed() != 1.0f)
@@ -15001,82 +15265,32 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
                 continue;
             }
 
-            if (GetKeyState(VK_CONTROL) & 0x8000) {
-                int shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            {
+                /* Shortcuts are data (ui_shortcut.h): exact modifier masks, so
+                 * Ctrl+T and Ctrl+Shift+T stay separate. */
+                unsigned mods = 0;
+                const UiShortcut* hit;
 
-                if (msg.wParam == 'D' && !shift) { addBookmarkCurrent(); continue; }
-                if (msg.wParam == 'J' && !shift) { navigateActive("minishell://downloads", 1, "ctrl+j"); continue; }
-                if (msg.wParam == 'F' && !shift) { openFind(); continue; }
-                if (msg.wParam == 'T') {
-                    /* ctrl+shift+T reopens the last closed tab, ctrl+T a new one. */
-                    if (shift) reopenClosedTab();
-                    else navigateActive(NEW_TAB_URL, 1, "ctrl+t");
-                    continue;
+                if (g_testModsForced) {
+                    mods = g_testMods;
+                } else {
+                    if (GetKeyState(VK_CONTROL) & 0x8000)
+                        mods |= UI_MOD_CTRL;
+                    if (GetKeyState(VK_SHIFT) & 0x8000)
+                        mods |= UI_MOD_SHIFT;
+                    if (GetKeyState(VK_MENU) & 0x8000)
+                        mods |= UI_MOD_ALT;
                 }
-                if (msg.wParam == 'W' && !shift) { closeTab(g_activeTab); continue; }
-                /* Ctrl+Shift+A: Chrome's "Search tabs". Toggling keeps it a
-                 * one-key round trip, and it must run before the popup-open
-                 * branch below swallows keys. */
-                if (msg.wParam == 'A' && shift) { toggleTabSearchPopup(); continue; }
-                if (msg.wParam == 'R') {
-                    if (shift)
-                        reloadHardActive("ctrl+shift+r");
-                    else
-                        reloadActive("ctrl+r");
-                    continue;
-                }
-                /* Ctrl+Shift+I, like Chrome: the same host-side marker as F12. */
-                if (msg.wParam == 'I' && shift && g_tabs[g_activeTab].used) {
-                    toggleInspect();
-                    continue;
-                }
-                if (msg.wParam == VK_TAB) {
-                    if (uiTabSearchIsOpen())
-                        closeTabSearchPopup();
-                    switchTab(shift ? -1 : 1);
-                    continue;
-                }
-                /* Ctrl+L selects the current URL: typing then replaces it, which
-                 * is also what stops "http://" + a typed path from being glued
-                 * onto the old one. */
-                if (msg.wParam == 'L' && !shift) {
-                    focusAddressField(g_cur);
-                    continue;
-                }
-                if (msg.wParam == VK_ADD || msg.wParam == 0xBB) {
-                    setZoom(zoomStep(g_zoom, 1), "ctrl+plus");
-                    continue;
-                }
-                if (msg.wParam == VK_SUBTRACT || msg.wParam == 0xBD) {
-                    setZoom(zoomStep(g_zoom, -1), "ctrl+minus");
-                    continue;
-                }
-                if (msg.wParam == '0') {
-                    setZoom(100, "ctrl+0");
-                    continue;
-                }
-            }
 
-            if (msg.wParam == VK_F5 && g_tabs[g_activeTab].used) {
-                if (GetKeyState(VK_CONTROL) & 0x8000)
-                    reloadHardActive("ctrl+f5");
-                else
-                    reloadActive("F5");
-                continue;
-            }
+                hit = uiShortcutFind(kShellShortcuts,
+                                     (int)(sizeof(kShellShortcuts) /
+                                           sizeof(kShellShortcuts[0])),
+                                     (int)msg.wParam, mods);
 
-            /* F12 toggles the host-side element marker (see ui_inspect.c): the
-             * page only reports rects, the box is painted by the shell. The app
-             * menu and the page context menu expose the same toggle. */
-            if (msg.wParam == VK_F12 && g_tabs[g_activeTab].used) {
-                toggleInspect();
-                continue;
-            }
-
-            /* alt+left / alt+right: back and forward. */
-            if ((GetKeyState(VK_MENU) & 0x8000) && g_tabs[g_activeTab].used) {
-                if (msg.wParam == VK_LEFT) { backActive("alt+left"); continue; }
-                if (msg.wParam == VK_RIGHT) { forwardActive("alt+right"); continue; }
+                if (hit) {
+                    handleShortcut(hit->command, hit->label);
+                    continue;
+                }
             }
         }
 

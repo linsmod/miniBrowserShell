@@ -29,6 +29,7 @@ MiniShell 的可执行脚本都在 `browsershell/tools/`（构建目录 `browser
 | `browsershell/tools/last-tab-close-check.ps1` | 关掉最后一个标签会关闭窗口 |
 | `browsershell/tools/window-frame-check.ps1` | 页面内缩 1–2 px，窗口 resize 边缘命中 |
 | `browsershell/tools/address-uiedit-check.ps1` | 地址栏/查找框的 UiTextEdit（键入、点击 caret、IME、查找） |
+| `browsershell/tools/shortcut-check.ps1` | 快捷键表（`src/ui_shortcut.h`）：`ctrl+T` / `ctrl+shift+A` / `ctrl+A` / `ctrl+shift+T` 的精确掩码派发 |
 | `browsershell/tools/offline-mode-check.ps1` | 视图后端：env / 保存的 offline / 保存的 engine |
 | `browsershell/tools/favicon-check.ps1` | favicon 解码、缓存、下载中关标签 |
 | `browsershell/tools/zoom-check.ps1` | 页面缩放的着色高度与 dpr |
@@ -49,4 +50,4 @@ MiniShell 的可执行脚本都在 `browsershell/tools/`（构建目录 `browser
 
 ## 测试耗时
 
-见 `docs/test-timing.md`（2026-11-15：12 个常用脚本合计约 92 s）。
+见 `docs/test-timing.md`（2026-11-15：13 个常用脚本合计约 107 s）。
