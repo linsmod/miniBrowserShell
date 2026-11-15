@@ -99,6 +99,8 @@ typedef struct NullView {
     int     fbW;
     int     fbH;
     int     fbDirty;
+
+    const ShellHost* host;   /* shell services, may be NULL */
 } NullView;
 
 static void nv_note(NullView* v, const char* fmt, ...)
@@ -796,6 +798,19 @@ static void nv_shutdown(void)
 {
 }
 
+/* NullEngineOps has no page and calls nothing, but it still receives the host
+ * table: that is what makes it a full backend rather than a special case. */
+static void nv_set_host(AgaveWebView* view, const ShellHost* host)
+{
+    NullView* v = (NullView*)view;
+
+    if (!v)
+        return;
+
+    v->host = host;
+    nv_note(v, "set_host %s", host ? "attached" : "detached");
+}
+
 /* ------------------------------------------------------------------------- */
 /* export                                                                    */
 /* ------------------------------------------------------------------------- */
@@ -846,6 +861,7 @@ static const AgaveViewOps kNullViewOps = {
     nv_set_log,
     nv_set_profile_dir,
     nv_shutdown,
+    nv_set_host,
 };
 
 AGW_BACKEND_API const AgaveViewOps* agave_view_ops(void)

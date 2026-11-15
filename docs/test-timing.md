@@ -19,8 +19,9 @@
 | `tools/null-engine-check.ps1` | 14.5 s | 4 个启动 case（每 case 2 s 存活断言）+ 表面 PNG 渲染 |
 | `tools/address-uiedit-check.ps1` | 21.8 s | 4 个 case（地址键入/点击/IME + 查找），每 case 4 s 等待 |
 | `tools/shortcut-check.ps1` | 15.5 s | 4 个 case（ctrl+T / ctrl+shift+A / ctrl+A / ctrl+shift+T），每个隐藏壳跑约 2 s |
+| `tools/shell-api-check.ps1` | 8.9 s | 两个隐藏壳（迁移 + 重启持久化），每次 2.5 s |
 
-合计约 108 s（不含 `favicon-check` / `navguard-check` / `settings-restore-check` 等长用例）。
+合计约 117 s（不含 `favicon-check` / `navguard-check` / `settings-restore-check` 等长用例）。
 
 ## 备注
 

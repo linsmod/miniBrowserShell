@@ -56,6 +56,7 @@ MiniShell 是 miniblink 132 的桌面浏览器外壳（`src/` 下的 `agave_webv
 | `tools/address-uiedit-check.ps1` | offscreen 文本字段（null 引擎；字段始终启用，`AGB_SHELL_UI_EDIT` 已无实际作用）：四个 case——地址栏输入替换并 `navigate (enter)`；点 pill 右端再输入 `Z`（点击换算 caret）；`AGB_TEST_UI_EDIT_COMPOSE=abc` 走 IME 合成提交；查找框 `AGB_SHELL_FIND=1` + `AGB_TEST_FIND_TEXT=alpha` 边打边搜并 `find text='alpha' forward=1`（该行带 pid） |
 | `tools/tab-close-slide-check.ps1` | 点 X 关闭后宽度冻结、右侧左移（下一个 X 落到鼠标下），指针离开 tab 条后重新压缩：`AGB_TEST_CLOSE_CHIP` 合成鼠标位置，`--ui-shot --ui-close-slide` 锁几何 |
 | `tools/shortcut-check.ps1` | 快捷键表（`src/ui_shortcut.h`）按精确掩码派发：`AGB_TEST_KEY` + `AGB_TEST_MODS` 强制一次合成按键的修饰键掩码（不动真实键盘），断言 `ctrl+T` 导航到 `minishell://newtab`、`ctrl+shift+A` 开标签搜索、`ctrl+A` **不**开、`ctrl+shift+T` 恢复刚关的标签 |
+| `tools/shell-api-check.ps1` | 视图侧主机服务表（`ShellHost`）+ SQLite 存储：旧 `history.txt`/`bookmarks.txt`/`session.txt` 首次导入、容器键只读、`query/action/res` 可用、重启后历史与书签仍在 |
 | `tools/window-frame-check.ps1` | 页面只让出 1-2px 的外壳条（控件跨线程，不能把命中测试交回）：隐藏壳里断言页面四周内缩 1..6px、外壳边缘 `WM_NCHITTEST` 返回 `HTLEFT/HTBOTTOM`、内容区 `HTCLIENT`，页面自身边缘仍回 `HTTRANSPARENT` |
 | `tools/gen-shell-version.ps1` | 构建前生成 `build-msvc/generated/shell_version.h`（tag 或 6 位 commit，脏树加 `-dirty`） |
 

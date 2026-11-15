@@ -42,6 +42,8 @@
 #include "ui_textedit.h"
 #include "ui_shortcut.h"
 #include "ui_input.h"
+#include "shell_api.h"
+#include "shell_store.h"
 #include "view_backend.h"
 #include "backend_scan.h"
 
@@ -413,6 +415,12 @@ static void dataDirInit(void)
            g_dataDir[0] ? g_dataDir : "(none)", shellOps()->name);
 
     agave_webview_set_profile_dir(g_dataDir);
+
+    /* Collections live in <profile>/shell.db; shell_store imports the legacy
+     * text files once when its tables are empty. Guarded: the probe path may
+     * already have opened it. */
+    if (g_dataDir[0])
+        shellStoreOpen(g_dataDir);
 }
 
 /* Headless runs must not share the GUI profile: cookies, localStorage, the
@@ -457,6 +465,10 @@ static void probeUserDataInit(void)
 
     agbLog(AGB_LOG_PROBE, "userdata=%s", dir[0] ? dir : "(default: not isolated!)");
     agave_webview_set_profile_dir(g_dataDir);
+
+    /* Collections live in <profile>/shell.db from now on; shell_store imports
+     * the legacy text files once when its tables are empty. */
+    shellStoreOpen(g_dataDir);
     fflush(stderr);
 }
 
@@ -468,82 +480,39 @@ static void statePath(char* out, size_t size, const char* name)
 
 static void loadBookmarks(void)
 {
-    char path[MAX_PATH_CHARS];
-    char line[1400];
-    FILE* file;
+    int i;
 
     g_bookmarkCount = 0;
-    statePath(path, sizeof(path), "bookmarks.txt");
-    file = fopen(path, "rb");
 
-    if (!file)
-        return;
-
-    while (g_bookmarkCount < AGW_MAX_BOOKMARKS && fgets(line, sizeof(line), file)) {
-        char* tab = strchr(line, '\t');
-        size_t n;
-
-        if (!tab)
-            continue;
-
-        *tab = 0;
-        n = strlen(line);
-        while (n && (line[n - 1] == '\n' || line[n - 1] == '\r'))
-            line[--n] = 0;
-
-        strncpy(g_bookmarks[g_bookmarkCount].url, line, MAX_PATH_CHARS - 1);
-        strncpy(g_bookmarks[g_bookmarkCount].title, tab + 1, sizeof(g_bookmarks[0].title) - 1);
-
-        {
-            char* title = g_bookmarks[g_bookmarkCount].title;
-            size_t m = strlen(title);
-
-            while (m && (title[m - 1] == '\n' || title[m - 1] == '\r'))
-                title[--m] = 0;
-        }
-
+    for (i = 0; i < AGW_MAX_BOOKMARKS; ++i) {
+        if (!shellStoreBookmarkAt(i, g_bookmarks[i].url, MAX_PATH_CHARS,
+                                  g_bookmarks[i].title,
+                                  (int)sizeof(g_bookmarks[i].title)))
+            break;
         ++g_bookmarkCount;
     }
 
-    fclose(file);
-    agbLog(AGB_LOG_SHELL, "bookmarks loaded: %d entr%s from %s",
-           g_bookmarkCount, g_bookmarkCount == 1 ? "y" : "ies", path);
+    agbLog(AGB_LOG_SHELL, "bookmarks: %d loaded from the store (pid=%lu)",
+           g_bookmarkCount, (unsigned long)GetCurrentProcessId());
 }
 
-/* Read the history back. It used to be append-only: recordHistory() wrote the
- * file but nothing ever loaded it, so the History menu only ever showed the
- * current session and every restart looked like "history lost". */
+/* Read the history back from the store (the SQLite table is the source of
+ * truth; shell_store imported the legacy history.txt once). */
 static void loadHistory(void)
 {
-    char path[MAX_PATH_CHARS];
-    char line[1400];
-    FILE* file;
+    int i;
 
     g_historyCount = 0;
-    statePath(path, sizeof(path), "history.txt");
-    file = fopen(path, "rb");
 
-    if (!file)
-        return;
-
-    while (g_historyCount < AGW_MAX_HISTORY && fgets(line, sizeof(line), file)) {
-        size_t len = strlen(line);
-
-        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r'))
-            line[--len] = 0;
-        if (len == 0)
-            continue;
-        if (g_historyCount > 0 && !strcmp(g_history[g_historyCount - 1], line))
-            continue;
-
-        strncpy(g_history[g_historyCount], line, MAX_PATH_CHARS - 1);
-        g_history[g_historyCount][MAX_PATH_CHARS - 1] = 0;
+    for (i = 0; i < AGW_MAX_HISTORY; ++i) {
+        if (!shellStoreHistoryAt(i, g_history[g_historyCount], MAX_PATH_CHARS,
+                                 NULL, 0))
+            break;
         ++g_historyCount;
     }
 
-    fclose(file);
-    agbLog(AGB_LOG_SHELL, "history loaded: %d entr%s from %s",
-           g_historyCount, g_historyCount == 1 ? "y" : "ies", path);
+    agbLog(AGB_LOG_SHELL, "history: %d loaded from the store (pid=%lu)",
+           g_historyCount, (unsigned long)GetCurrentProcessId());
 }
 
 /* ------------------------------------------------------------------------- */
@@ -907,23 +876,17 @@ static void shellStateInit(void)
 
 static void saveBookmarks(void)
 {
-    char path[MAX_PATH_CHARS];
-    FILE* file;
+    static const char* urls[AGW_MAX_BOOKMARKS];
+    static const char* titles[AGW_MAX_BOOKMARKS];
     int i;
 
-    statePath(path, sizeof(path), "bookmarks.txt");
-    file = fopen(path, "wb");
-
-    if (!file) {
-        agbLog(AGB_LOG_SHELL, "bookmarks: cannot write %s", path);
-        return;
+    for (i = 0; i < g_bookmarkCount; ++i) {
+        urls[i] = g_bookmarks[i].url;
+        titles[i] = g_bookmarks[i].title[0] ? g_bookmarks[i].title : g_bookmarks[i].url;
     }
 
-    for (i = 0; i < g_bookmarkCount; ++i)
-        fprintf(file, "%s\t%s\n", g_bookmarks[i].url,
-                g_bookmarks[i].title[0] ? g_bookmarks[i].title : g_bookmarks[i].url);
-
-    fclose(file);
+    if (shellStoreBookmarksReplace(urls, titles, g_bookmarkCount) != 0)
+        agbLog(AGB_LOG_SHELL, "bookmarks: store write failed");
 }
 
 /* 1 when the bookmark was added, 0 when nothing changed (empty URL, duplicate,
@@ -952,9 +915,6 @@ static int addBookmark(const char* url, const char* title)
 
 static void recordHistory(const char* url)
 {
-    char path[MAX_PATH_CHARS];
-    FILE* file;
-
     if (!url || !url[0])
         return;
 
@@ -974,58 +934,26 @@ static void recordHistory(const char* url)
     g_history[g_historyCount][MAX_PATH_CHARS - 1] = 0;
     ++g_historyCount;
 
-    statePath(path, sizeof(path), "history.txt");
-    file = fopen(path, "ab");
-
-    if (file) {
-        fprintf(file, "%s\n", url);
-        fclose(file);
-    } else {
-        /* Silent before: "history keeps disappearing" started here. The errno
-         * number (and its text) is the point: the path alone cannot tell a
-         * locked/read-only profile from a full disk or a vanished directory. */
-        int savedErrno = errno;
-
-        agbLog(AGB_LOG_SHELL, "history: cannot append to %s (errno=%d: %s)",
-               path, savedErrno, strerror(savedErrno));
-    }
+    if (!shellStoreHistoryAdd(url, ""))
+        agbLog(AGB_LOG_SHELL, "history: store rejected %s", url);
 }
 
 /* The settings page's "Clear history": empty the in-memory ring and the file.
  * recordHistory() only ever appends, so this is the one place that truncates. */
 static void clearHistoryAll(void)
 {
-    char path[MAX_PATH_CHARS];
-    FILE* file;
-
     g_historyCount = 0;
 
-    statePath(path, sizeof(path), "history.txt");
-    file = fopen(path, "wb");
-
-    if (file) {
-        fclose(file);
-    } else {
-        int savedErrno = errno;
-
-        agbLog(AGB_LOG_SHELL, "history: cannot truncate %s (errno=%d: %s)",
-               path, savedErrno, strerror(savedErrno));
-    }
+    if (shellStoreHistoryClear() != 0)
+        agbLog(AGB_LOG_SHELL, "history: store clear failed");
 }
 
 static void saveSession(void)
-{    char path[MAX_PATH_CHARS];
-    FILE* file;
+{
+    static char storage[MAX_SHELL_WINDOWS * MAX_TABS][MAX_PATH_CHARS];
+    const char* urls[MAX_SHELL_WINDOWS * MAX_TABS];
     int i, w;
     int saved = 0;
-
-    statePath(path, sizeof(path), "session.txt");
-    file = fopen(path, "wb");
-
-    if (!file) {
-        agbLog(AGB_LOG_SHELL, "session: cannot write %s", path);
-        return;
-    }
 
     /* Flat on purpose: every window's tabs go into one list, so a restart
      * restores one window with all of them (the window structure itself is not
@@ -1036,41 +964,31 @@ static void saveSession(void)
         if (!win->used)
             continue;
 
-        for (i = 0; i < MAX_TABS; ++i) {
+        for (i = 0; i < MAX_TABS && saved < (int)(sizeof(urls) / sizeof(urls[0])); ++i) {
             if (win->tabs[i].used && win->tabs[i].url[0]) {
-                fprintf(file, "%s\n", win->tabs[i].url);
+                _snprintf(storage[saved], MAX_PATH_CHARS, "%s", win->tabs[i].url);
+                storage[saved][MAX_PATH_CHARS - 1] = 0;
+                urls[saved] = storage[saved];
                 ++saved;
             }
         }
     }
 
-    fclose(file);
-    agbLog(AGB_LOG_SHELL, "session saved tabs=%d -> %s", saved, path);
+    if (shellStoreSessionReplace(urls, saved) == 0)
+        agbLog(AGB_LOG_SHELL, "session saved tabs=%d -> store (pid=%lu)", saved,
+               (unsigned long)GetCurrentProcessId());
+    else
+        agbLog(AGB_LOG_SHELL, "session: store write failed (pid=%lu)",
+               (unsigned long)GetCurrentProcessId());
 }
 
 static int loadSession(char urls[][MAX_PATH_CHARS], int max)
 {
-    char path[MAX_PATH_CHARS];
-    FILE* file;
     int count = 0;
 
-    statePath(path, sizeof(path), "session.txt");
-    file = fopen(path, "rb");
+    while (count < max && shellStoreSessionAt(count, urls[count], MAX_PATH_CHARS))
+        ++count;
 
-    if (!file)
-        return 0;
-
-    while (count < max && fgets(urls[count], MAX_PATH_CHARS, file)) {
-        size_t n = strlen(urls[count]);
-
-        while (n && (urls[count][n - 1] == '\n' || urls[count][n - 1] == '\r'))
-            urls[count][--n] = 0;
-
-        if (urls[count][0])
-            ++count;
-    }
-
-    fclose(file);
     return count;
 }
 
@@ -4548,6 +4466,9 @@ static int createTabIn(int index, const char* url)
 
     tab->hwnd = (HWND)agave_webview_hwnd(tab->view);
     strncpy(tab->url, url, MAX_PATH_CHARS - 1);
+
+    /* Every view gets the host services, whether or not it has a page. */
+    agave_webview_set_host(tab->view, shellHostTable());
 
     /* Null-engine views have no page window; nothing to hide. */
     if (tab->hwnd)
@@ -15170,6 +15091,434 @@ static void dumpNullSurface(const char* path)
     ReleaseDC(NULL, screen);
 }
 
+/* ------------------------------------------------------------------------- */
+/* shell host API hooks (shell_api.h)                                        */
+/* ------------------------------------------------------------------------- */
+
+/* Minimal JSON helpers: the shell's values are strings, integers and one array
+ * of strings. Anything richer is the view's own business, not the shell's. */
+
+static int jsonPutString(char* out, int cap, int used, const char* text)
+{
+    const unsigned char* p = (const unsigned char*)(text ? text : "");
+
+    if (used < cap - 2)
+        out[used++] = '"';
+
+    while (*p && used < cap - 8) {
+        if (*p == '"' || *p == '\\') {
+            out[used++] = '\\';
+            out[used++] = (char)*p;
+        } else if (*p < 0x20) {
+            used += _snprintf(out + used, (size_t)(cap - used), "\\u%04x", *p);
+        } else {
+            out[used++] = (char)*p;
+        }
+        ++p;
+    }
+
+    if (used < cap - 1)
+        out[used++] = '"';
+
+    out[used] = 0;
+    return used;
+}
+
+/* Reads a JSON scalar: strings are unquoted, numbers are returned as text. */
+static void jsonParseScalar(const char* json, char* out, int cap)
+{
+    int n = 0;
+
+    if (!out || cap < 1)
+        return;
+
+    out[0] = 0;
+
+    if (!json)
+        return;
+
+    while (*json == ' ' || *json == '\t')
+        ++json;
+
+    if (*json == '"') {
+        ++json;
+        while (*json && *json != '"' && n < cap - 1) {
+            if (*json == '\\' && json[1]) {
+                ++json;
+                switch (*json) {
+                case 'n': out[n++] = '\n'; break;
+                case 'r': out[n++] = '\r'; break;
+                case 't': out[n++] = '\t'; break;
+                default:  out[n++] = *json; break;
+                }
+            } else {
+                out[n++] = *json;
+            }
+            ++json;
+        }
+    } else {
+        while (*json && *json != ',' && *json != '}' && *json != ']' &&
+               n < cap - 1)
+            out[n++] = *json++;
+        while (n > 0 && (out[n - 1] == ' ' || out[n - 1] == '\n' ||
+                         out[n - 1] == '\r' || out[n - 1] == '\t'))
+            --n;
+    }
+
+    out[n] = 0;
+}
+
+static int shellSettingsJson(char* out, int cap)
+{
+    int used = 0;
+    int i;
+
+    used += _snprintf(out + used, (size_t)(cap - used), "{\"theme\":");
+    used = jsonPutString(out, cap, used, themePrefName(g_themePref));
+    used += _snprintf(out + used, (size_t)(cap - used), ",\"search\":");
+    used = jsonPutString(out, cap, used, kEngineNames[g_prefs.search]);
+    used += _snprintf(out + used, (size_t)(cap - used),
+                      ",\"zoom\":%d,\"startup\":%d,\"anim_speed\":%d,\"engine\":",
+                      g_prefs.zoom, g_prefs.startup, g_prefs.anim_speed);
+    used = jsonPutString(out, cap, used, g_prefs.engine[0] ? g_prefs.engine : "engine");
+    used += _snprintf(out + used, (size_t)(cap - used), ",\"pages\":[");
+
+    for (i = 0; i < g_prefs.pageCount && used < cap - 260; ++i) {
+        if (i)
+            out[used++] = ',';
+        used = jsonPutString(out, cap, used, g_prefs.pages[i]);
+    }
+
+    used += _snprintf(out + used, (size_t)(cap - used), "]}");
+    out[cap - 1] = 0;
+
+    return used;
+}
+
+int shellStateGet(const char* key, char* out, int cap)
+{
+    char value[64];
+
+    if (!key || !out || cap < 4)
+        return SHELL_ERR_BAD_KEY;
+
+    if (!strcmp(key, "settings"))
+        return shellSettingsJson(out, cap);
+
+    if (!strncmp(key, "settings.", 9)) {
+        const char* leaf = key + 9;
+
+        if (!strcmp(leaf, "theme"))
+            return jsonPutString(out, cap, 0, themePrefName(g_themePref));
+        if (!strcmp(leaf, "search"))
+            return jsonPutString(out, cap, 0, kEngineNames[g_prefs.search]);
+        if (!strcmp(leaf, "engine"))
+            return jsonPutString(out, cap, 0,
+                                 g_prefs.engine[0] ? g_prefs.engine : "engine");
+        if (!strcmp(leaf, "downloads_dir")) {
+            if (shellOps()->downloads_dir(NULL, value, sizeof(value)))
+                return jsonPutString(out, cap, 0, value);
+            return 0;
+        }
+        if (!strcmp(leaf, "zoom"))
+            return _snprintf(out, (size_t)cap, "%d", g_prefs.zoom);
+        if (!strcmp(leaf, "startup"))
+            return _snprintf(out, (size_t)cap, "%d", g_prefs.startup);
+        if (!strcmp(leaf, "anim_speed"))
+            return _snprintf(out, (size_t)cap, "%d", g_prefs.anim_speed);
+        if (!strcmp(leaf, "pages")) {
+            int used = 0;
+            int i;
+
+            used += _snprintf(out + used, (size_t)(cap - used), "[");
+            for (i = 0; i < g_prefs.pageCount && used < cap - 260; ++i) {
+                if (i)
+                    out[used++] = ',';
+                used = jsonPutString(out, cap, used, g_prefs.pages[i]);
+            }
+            used += _snprintf(out + used, (size_t)(cap - used), "]");
+            return used;
+        }
+
+        return 0;
+    }
+
+    return 0;
+}
+
+int shellStateSet(const char* key, const char* json)
+{
+    char value[512];
+
+    if (!key || !json)
+        return SHELL_ERR_BAD_KEY;
+
+    /* Container keys are read-only: a whole-blob write is how data gets lost. */
+    if (!strcmp(key, "settings"))
+        return SHELL_ERR_READ_ONLY;
+
+    if (strncmp(key, "settings.", 9))
+        return SHELL_ERR_BAD_KEY;
+
+    jsonParseScalar(json, value, sizeof(value));
+
+    if (!strcmp(key, "settings.theme")) {
+        int pref;
+
+        if (!themePrefFromName(value, &pref))
+            return SHELL_ERR_BAD_KEY;
+        applyThemePref(pref);
+        return 0;
+    }
+
+    if (!strcmp(key, "settings.search")) {
+        int i;
+
+        for (i = 0; i < ENGINE_COUNT; ++i) {
+            if (!_stricmp(value, kEngineNames[i])) {
+                g_prefs.search = i;
+                prefsSave();
+                return 0;
+            }
+        }
+        return SHELL_ERR_BAD_KEY;
+    }
+
+    if (!strcmp(key, "settings.zoom")) {
+        setZoom(atoi(value), "host api");
+        return 0;
+    }
+
+    if (!strcmp(key, "settings.startup")) {
+        int v = atoi(value);
+
+        if (v < 0 || v > 2)
+            return SHELL_ERR_BAD_KEY;
+        g_prefs.startup = v;
+        prefsSave();
+        return 0;
+    }
+
+    if (!strcmp(key, "settings.anim_speed")) {
+        int v = atoi(value);
+
+        if (v < 10 || v > 1000)
+            return SHELL_ERR_BAD_KEY;
+        g_prefs.anim_speed = v;
+        uiAnimSetSpeed((float)v / 100.0f);
+        prefsSave();
+        return 0;
+    }
+
+    if (!strcmp(key, "settings.engine")) {
+        if (!value[0])
+            return SHELL_ERR_BAD_KEY;
+        _snprintf(g_prefs.engine, sizeof(g_prefs.engine), "%s", value);
+        prefsSave();
+        return 0;
+    }
+
+    return SHELL_ERR_BAD_KEY;
+}
+
+int shellStateDel(const char* key)
+{
+    if (!key || !key[0])
+        return SHELL_ERR_BAD_KEY;
+
+    return SHELL_ERR_READ_ONLY;
+}
+
+int shellStateQuery(const char* q, char* out, int cap)
+{
+    if (!q || !out || cap < 4)
+        return SHELL_ERR_BAD_KEY;
+
+    if (!strncmp(q, "history", 7)) {
+        int limit = 100;
+        const char* search = NULL;
+        const char* limitAt = strstr(q, "limit=");
+        const char* qAt = strstr(q, "q=");
+
+        if (limitAt)
+            limit = atoi(limitAt + 6);
+        if (qAt)
+            search = qAt + 2;
+
+        return shellStoreHistoryQuery(search, limit, out, cap);
+    }
+
+    if (!strcmp(q, "bookmarks")) {
+        int used = 0;
+        int i;
+        char url[MAX_PATH_CHARS];
+        char title[256];
+
+        used += _snprintf(out + used, (size_t)(cap - used), "[");
+        for (i = 0; i < AGW_MAX_BOOKMARKS && used < cap - 400; ++i) {
+            if (!shellStoreBookmarkAt(i, url, sizeof(url), title, sizeof(title)))
+                break;
+            if (i)
+                out[used++] = ',';
+            used += _snprintf(out + used, (size_t)(cap - used), "{\"url\":");
+            used = jsonPutString(out, cap, used, url);
+            used += _snprintf(out + used, (size_t)(cap - used), ",\"title\":");
+            used = jsonPutString(out, cap, used, title);
+            used += _snprintf(out + used, (size_t)(cap - used), "}");
+        }
+        used += _snprintf(out + used, (size_t)(cap - used), "]");
+        return used;
+    }
+
+    if (!strcmp(q, "session")) {
+        int used = 0;
+        int i;
+        char url[MAX_PATH_CHARS];
+
+        used += _snprintf(out + used, (size_t)(cap - used), "[");
+        for (i = 0; i < MAX_TABS * MAX_SHELL_WINDOWS && used < cap - 300; ++i) {
+            if (!shellStoreSessionAt(i, url, sizeof(url)))
+                break;
+            if (i)
+                out[used++] = ',';
+            used = jsonPutString(out, cap, used, url);
+        }
+        used += _snprintf(out + used, (size_t)(cap - used), "]");
+        return used;
+    }
+
+    if (!strcmp(q, "tabs")) {
+        int used = 0;
+        int i;
+
+        used += _snprintf(out + used, (size_t)(cap - used), "[");
+        for (i = 0; i < MAX_TABS && used < cap - 400; ++i) {
+            if (!g_tabs[i].used)
+                continue;
+            if (used > 1)
+                out[used++] = ',';
+            used += _snprintf(out + used, (size_t)(cap - used), "{\"url\":");
+            used = jsonPutString(out, cap, used, g_tabs[i].url);
+            used += _snprintf(out + used, (size_t)(cap - used), ",\"title\":");
+            used = jsonPutString(out, cap, used, g_tabs[i].title);
+            used += _snprintf(out + used, (size_t)(cap - used), ",\"active\":%d}",
+                              i == g_activeTab ? 1 : 0);
+        }
+        used += _snprintf(out + used, (size_t)(cap - used), "]");
+        return used;
+    }
+
+    return 0;
+}
+
+int shellStateAction(const char* name, const char* json)
+{
+    (void)json;
+
+    if (!name)
+        return SHELL_ERR_BAD_KEY;
+
+    if (!strcmp(name, "history.clear")) {
+        clearHistoryAll();
+        updateStatus();
+        return 0;
+    }
+
+    if (!strcmp(name, "bookmarks.clear")) {
+        g_bookmarkCount = 0;
+        saveBookmarks();
+        return 0;
+    }
+
+    if (!strcmp(name, "session.save")) {
+        saveSession();
+        return 0;
+    }
+
+    return SHELL_ERR_BAD_KEY;
+}
+
+int shellStatePanel(const char* panel, int visible)
+{
+    if (panel && !strcmp(panel, "find")) {
+        if ((g_findVisible ? 1 : 0) != (visible ? 1 : 0))
+            toggleFind();
+        return 0;
+    }
+
+    return SHELL_ERR_UNSUPPORTED;
+}
+
+int shellStatePopup(const char* text, int kind)
+{
+    Tab* tab = &g_tabs[g_activeTab];
+
+    (void)kind;
+
+    if (!tab->used)
+        return SHELL_ERR_BAD_KEY;
+
+    _snprintf(tab->status, sizeof(tab->status) - 1, "%s", text ? text : "");
+    updateStatus();
+    return 0;
+}
+
+int shellStateTabs(const char* action, int index, const char* url)
+{
+    if (!action)
+        return SHELL_ERR_BAD_KEY;
+
+    if (!strcmp(action, "new")) {
+        navigateActive(url && url[0] ? url : NEW_TAB_URL, 1, "host api");
+        return 0;
+    }
+
+    if (!strcmp(action, "close")) {
+        closeTab(index >= 0 ? index : g_activeTab);
+        return 0;
+    }
+
+    if (!strcmp(action, "activate")) {
+        if (index < 0 || index >= MAX_TABS || !g_tabs[index].used)
+            return SHELL_ERR_BAD_KEY;
+        setActiveTab(index);
+        return 0;
+    }
+
+    if (!strcmp(action, "navigate")) {
+        if (!url || !url[0])
+            return SHELL_ERR_BAD_KEY;
+        navigateActive(url, 0, "host api");
+        return 0;
+    }
+
+    return SHELL_ERR_BAD_KEY;
+}
+
+int shellStateClipboard(int get, char* text, int cap)
+{
+    if (get) {
+        if (!text || cap < 2)
+            return SHELL_ERR_BAD_KEY;
+
+        text[0] = 0;
+        return clipboardReadText(text, (size_t)cap) ? 0 : SHELL_ERR_BAD_KEY;
+    }
+
+    return clipboardWriteText(text ? text : "") ? 0 : SHELL_ERR_BAD_KEY;
+}
+
+void shellStateStatus(const char* text)
+{
+    Tab* tab = &g_tabs[g_activeTab];
+
+    if (!tab->used)
+        return;
+
+    _snprintf(tab->status, sizeof(tab->status) - 1, "%s", text ? text : "");
+    updateStatus();
+}
+
 int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, int show)
 {
     MSG msg;
@@ -15562,6 +15911,11 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
                 dumpNullSurface(dump);
         }
     }
+
+    /* Test hook: exercise the view-facing host table (shell_api.c) once the
+     * shell is up (profile + store open). AGB_TEST_SHELL_API=1 asserts it. */
+    if (getenv("AGB_TEST_SHELL_API"))
+        shellApiSelfTest();
 
     agbLog(AGB_LOG_SHELL, "entering message loop");
 

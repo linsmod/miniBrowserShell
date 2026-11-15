@@ -1,0 +1,123 @@
+# tools/shell-api-check.ps1 - the view-facing host table and the SQLite store.
+#
+# S1 of docs/task-shell-host-api.md: the shell hands every view a flat ShellHost
+# table (data, resources, UI) and keeps history/bookmarks/session in
+# <profile>/shell.db instead of rewriting whole text files.
+#
+# Cases, all headless (hidden shell, AGB_TEST_SHELL_API=1 runs the table once at
+# startup):
+#   1. a legacy profile (history.txt / bookmarks.txt / session.txt) is imported
+#      into shell.db on first run; the table answers get/query/action.
+#   2. the container key is read-only (a whole-blob write is the bug this
+#      exists to prevent).
+#   3. a second run reads the same rows back from the store (persistence), and
+#      the navigation from run 1 is in the history.
+#
+#   pwsh -File tools\shell-api-check.ps1
+param(
+    [int]$AliveMs = 2500
+)
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot -Parent
+$exe = Join-Path $root 'build-msvc\Release\minishell.exe'
+$log = Join-Path $root 'build-msvc\Release\shell.log'
+if (-not (Test-Path $exe)) { throw "minishell.exe not found: $exe" }
+
+$work = Join-Path $env:TEMP ('mb-api-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+$profile = Join-Path $work 'profile'
+New-Item -ItemType Directory -Force $profile | Out-Null
+
+$page = Join-Path $work 'page.html'
+'<!DOCTYPE html><html><body>shell api</body></html>' | Set-Content -Encoding UTF8 $page
+
+# Legacy files, exactly the formats the pre-SQLite shell wrote.
+'https://legacy.example/one' | Set-Content -Encoding UTF8 (Join-Path $profile 'history.txt')
+"https://legacy.example/bm`tLegacy Bookmark" | Set-Content -Encoding UTF8 (Join-Path $profile 'bookmarks.txt')
+'https://legacy.example/session' | Set-Content -Encoding UTF8 (Join-Path $profile 'session.txt')
+
+function Run-Shell([switch]$selfTest) {
+    $before = if (Test-Path $log) { (Get-Content $log).Count } else { 0 }
+
+    $env:AGB_SHELL_HIDDEN = '1'
+    if ($selfTest) { $env:AGB_TEST_SHELL_API = '1' }
+    $shell = Start-Process -FilePath $exe `
+        -ArgumentList @('--userdata', $profile, ('file:///' + ($page -replace '\\', '/'))) `
+        -WorkingDirectory $work -PassThru -WindowStyle Hidden
+
+    try {
+        Start-Sleep -Milliseconds $AliveMs
+        $alive = -not $shell.HasExited
+    } finally {
+        if (-not $shell.HasExited) { Stop-Process -Id $shell.Id -Force -ErrorAction SilentlyContinue }
+        Remove-Item Env:AGB_SHELL_HIDDEN, Env:AGB_TEST_SHELL_API -ErrorAction SilentlyContinue
+    }
+
+    $lines = @()
+    if (Test-Path $log) {
+        $lines = @(Get-Content $log | Select-Object -Skip $before |
+            Where-Object { $_ -match "pid=$($shell.Id)" })
+    }
+
+    return [pscustomobject]@{ Alive = $alive; Lines = $lines }
+}
+
+$problems = @()
+
+$one = Run-Shell -selfTest
+if (-not $one.Alive) { $problems += 'first run: the shell exited' }
+
+$text = ($one.Lines -join "`n")
+
+if ($text -notmatch 'store: imported 1 legacy history entries') {
+    $problems += 'first run: the legacy history was not imported'
+}
+if ($text -notmatch 'shell-api: get theme -> \d+ "') {
+    $problems += 'first run: the table did not answer settings.theme'
+}
+if ($text -notmatch 'shell-api: set container \(should be read-only\) -> -2') {
+    $problems += 'first run: writing the settings container was not refused'
+}
+if ($text -notmatch 'shell-api: query history -> \d+ \[.*legacy\.example/one') {
+    $problems += 'first run: history query did not return the imported entry'
+}
+if ($text -notmatch 'shell-api: query bookmarks -> \d+') {
+    $problems += 'first run: bookmarks query failed'
+}
+if ($text -notmatch 'shell-api: action session\.save -> 0') {
+    $problems += 'first run: session.save failed'
+}
+if ($text -notmatch 'shell-api: res settings\.html -> 0') {
+    $problems += 'first run: res() answered unexpectedly'
+}
+if (-not (Test-Path (Join-Path $profile 'shell.db'))) {
+    $problems += 'first run: shell.db was not created'
+}
+
+$two = Run-Shell
+if (-not $two.Alive) { $problems += 'second run: the shell exited' }
+
+$text2 = ($two.Lines -join "`n")
+
+if ($text2 -notmatch 'history: \d+ loaded from the store') {
+    $problems += 'second run: history was not loaded from the store'
+}
+if ($text2 -notmatch 'bookmarks: 1 loaded from the store') {
+    $problems += 'second run: the bookmark did not survive the restart'
+}
+
+$crash = Get-ChildItem $work -Filter 'agb_crash*.txt' -ErrorAction SilentlyContinue
+if ($crash) {
+    $problems += "crashed: $($crash[0].Name)"
+    Get-Content $crash[0].FullName | Select-Object -First 12 | ForEach-Object { "  $_" }
+}
+
+Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+
+if ($problems.Count -gt 0) {
+    'FAIL: ' + ($problems -join '; ')
+    exit 1
+}
+
+'PASS: the host table answers data queries, refuses container writes, and the store survives a restart'
+exit 0

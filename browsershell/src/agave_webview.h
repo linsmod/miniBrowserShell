@@ -21,6 +21,10 @@
 #ifndef AGAVE_WEBVIEW_H
 #define AGAVE_WEBVIEW_H
 
+/* The view -> shell contract (data, resources, UI). Kept in its own header so a
+ * backend can include exactly that half without the shell's callback surface. */
+#include "shell_host.h"
+
 /* Download state shared with the shell.  Values are our own (the shell only
  * switches on the names); this replaces agave's macross.h. */
 typedef enum {
@@ -392,6 +396,10 @@ AGW_API void agave_webview_set_profile_dir(const char* utf8_dir);
  * the message loop has ended, on the thread that called create. */
 AGW_API void agave_webview_shutdown(void);
 
+/* Hands the shell's host services (data, resources, UI) to a view. Optional: a
+ * view may ignore it entirely. Pass NULL to detach before destroy. */
+AGW_API void agave_webview_set_host(AgaveWebView* view, const ShellHost* host);
+
 /* --- backend ABI: a view backend can be a DLL -----------------------------
  *
  * The host forwards every agave_webview_* call to one AgaveViewOps table. The
@@ -450,6 +458,9 @@ typedef struct AgaveViewOps {
     void (*set_log)(const char* path_or_null);
     void (*set_profile_dir)(const char* utf8_dir);
     void (*shutdown)(void);
+    /* The view -> shell direction. NULL detaches. A view that never uses it is
+     * still valid: NullEngineOps does not have to call anything. */
+    void (*set_host)(AgaveWebView* view, const ShellHost* host);
 } AgaveViewOps;
 
 /* The exported symbol a backend DLL must provide. */
@@ -458,8 +469,9 @@ typedef struct AgaveViewOps {
 typedef const AgaveViewOps* (*AgaveViewOpsFn)(void);
 
 /* ABI version of AgaveViewOps / AgaveBackendInfo. A backend reports the version
- * it implements; a host must refuse a table from a newer major version. */
-#define AGW_ABI_VERSION 1u
+ * it implements; a host must refuse a table from a newer major version.
+ * 2 added set_host (the view -> shell table). */
+#define AGW_ABI_VERSION 2u
 
 /* Capabilities a backend can advertise. The host uses them to decide which UI
  * paths make sense (no fetch = no favicons, no eval = no page scripts). */

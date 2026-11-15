@@ -232,3 +232,9 @@ AGW_API void agave_webview_shutdown(void)
 {
     (ops()->shutdown)();
 }
+
+
+AGW_API void agave_webview_set_host(AgaveWebView* view, const ShellHost* host)
+{
+    (ops()->set_host)(view, host);
+}

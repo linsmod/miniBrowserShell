@@ -64,6 +64,7 @@ const AgaveViewOps agaveEngineViewOps = {
     mbv_set_log,
     mbv_set_profile_dir,
     mbv_shutdown,
+    mbv_set_host,
 };
 
 /* What backendScanDirectory() found, kept for the engine menu and the loader. */

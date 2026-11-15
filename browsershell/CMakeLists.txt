@@ -14,6 +14,9 @@ set(SHELL_SOURCES
     src/crash_page.c
     src/crash_report.c
     src/shot_png.c
+    src/shell_store.c
+    src/shell_api.c
+    3rdparty/sqlite/sqlite3.c
     src/shell_ops.c
     src/ui_chrome.c
     src/ui_inspect.c
@@ -56,6 +59,7 @@ set(SHELL_VERSION_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/shell_version.h"
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_include_directories(minishell PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    3rdparty/sqlite
     src)
 
 add_custom_command(TARGET minishell PRE_BUILD

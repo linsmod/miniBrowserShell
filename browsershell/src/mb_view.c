@@ -108,6 +108,7 @@ struct MbView {
     mbWebView            wv;
     HWND                 hwnd;       /* our host window; the engine has none */
     HWND                 backdrop;   /* opaque fill until the first frame */
+    const ShellHost*     host;       /* shell services, may be NULL */
     HWND                 parent;
     AgaveWebViewCallback cb;
     void*                user;
@@ -3831,6 +3832,21 @@ void mbv_shutdown(void)
 {
     mbUninit();
     agbLogFlush();
+}
+
+/* The shell hands its services to the view. The engine does not need them yet
+ * (internal pages and menus are still shell-driven), so this only remembers the
+ * pointer: a future engine can use it without an ABI change. */
+void mbv_set_host(AgaveWebView* view, const ShellHost* host)
+{
+    MbView* v = (MbView*)view;
+
+    if (!v)
+        return;
+
+    v->host = host;
+    agbLog(AGB_LOG_SHELL, "view host: %s (pid=%lu)", host ? "attached" : "detached",
+           (unsigned long)GetCurrentProcessId());
 }
 
 

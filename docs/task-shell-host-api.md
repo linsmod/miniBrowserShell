@@ -1,0 +1,119 @@
+# 任务：Shell 主机服务 API（task-shell-host-api）
+
+> 自包含执行文档。设计见 `docs/design-shell-host-api.md`（冻结于 2026-11-15）。
+> 会话中断后从这里恢复：读第 2 节现状、第 4 节步骤、第 5 节进度。
+
+## 1. 目标
+
+壳把"数据 + 壳界面动作"做成一张扁平的 C 表 `ShellHost` 交给视图；视图（含
+`nullengine`）按需调用。内部页的渲染、要不要 JS、画不画，全部由视图决定；壳只提供
+数据与可选默认资源。
+
+四条硬约束（已确认）：
+
+1. 扁平 ABI，不分组；
+2. 视图全权决定内部页的呈现（可以不画）；
+3. 无模态循环：壳自绘 overlay/surface，结果走完成回调；
+4. 数据按 origin 限制（内部页可读，普通网页不可读）。
+
+## 2. 现状（要改的东西）
+
+| 现在 | 位置 | 问题 |
+|---|---|---|
+| settings 存 `prefs.txt` | `main.c` `prefsLoad/prefsSave` | 少量键值，够用，保留 |
+| history 存 `history.dat`（整文件重写） | `main.c` `loadHistory/saveHistory` | 崩一次丢全表 |
+| bookmarks 存 `bookmarks.dat` | `main.c` `loadBookmarks/saveBookmarks` | 同上 |
+| session 存 `session.txt` | `main.c` | 同上 |
+| downloads 是引擎 job 表 | `mb_view.c` `g_downloads` | 数据错位在适配层，留到 S2 一起搬 |
+| 内部页 HTML | `mb_view.c` `kSettingsHtml` / `loadDownloadsPage` / `loadNewTabPage` | 绑定 miniblink，留到 S2 |
+| 页面↔壳协议 | `main.c` `__agb_*` 字符串 | 无版本/错误码，S3 之后替换 |
+
+## 3. 目标结构
+
+```
+browsershell/
+  src/shell_api.h        扁平 ShellHost 表 + 常量 + 错误码（新）
+  src/shell_api.c        实现：settings/history/bookmarks/session，res() 占位
+  src/shell_store.h/.c   SQLite 存储（profile/shell.db）+ 老文件迁移（新）
+  3rdparty/sqlite/       sqlite3.c / sqlite3.h（公有领域，来自 agave touchweb）
+```
+
+- `shell_store` 只管"集合"：history、bookmarks、session。settings 继续 `prefs.txt`。
+- `shell_api` 是唯一对外面；壳自己的代码也能直接调它（单一实现）。
+- `agave_webview_set_host(view, host)`：ABI 第 46 项，engine 与 null 都只是保存指针
+  （`nullengine` 的 DLL 也要实现）。
+
+## 4. 步骤
+
+### S1（本任务第一步）
+
+1. 引入 SQLite amalgamation 到 `browsershell/3rdparty/sqlite/`，加进 `SHELL_SOURCES`；
+   只编 `sqlite3.c`（`SQLITE_THREADSAFE=1`、`SQLITE_OMIT_LOAD_EXTENSION`）。
+2. `src/shell_store.h/.c`：
+   - `shellStoreOpen(profile_dir)`：打开 `shell.db`，建表
+     `history(id INTEGER PRIMARY KEY, url TEXT UNIQUE, title TEXT, at INTEGER)`、
+     `bookmarks(url TEXT PRIMARY KEY, title TEXT, at INTEGER)`、
+     `session(id INTEGER PRIMARY KEY, url TEXT, title TEXT, pos INTEGER)`；
+   - 首次打开且表为空时，从旧的 `history.dat` / `bookmarks.dat` / `session.txt`
+     导入一次（成功导入后写 `store_imported=1` 到 prefs，避免重复）；
+   - API：`shellStoreHistoryQuery(json/limit/q)`、`shellStoreHistoryAdd/Has/Clear`、
+     `shellStoreBookmarkList/Add/Remove`、`shellStoreSessionSave/Load`。
+3. `src/shell_api.h`：`ShellHost` 扁平表（get/set/del/query/action/res/menu/dialog/
+   panel/popup/tabs/clipboard/status/log）+ `SHELL_SETTING_PAGE_*` 常量 +
+   `SHELL_ERR_*`（含 `SHELL_ERR_UNSUPPORTED`）。
+4. `src/shell_api.c`：
+   - `get/set/del`：`settings.*` 叶子（theme/search/zoom/startup/anim_speed/downloads.dir），
+     容器键只读；
+   - `query`：`history?limit=50&q=`、`bookmarks`、`session`；
+   - `action`：`history.clear`、`bookmarks.clear`、`session.save`；
+   - `res`：S1 返回 0（页面在 S2 搬过来）；
+   - 其余（menu/dialog/panel/popup/tabs/clipboard/status/log）：`status`/`log`/
+     `clipboard`/`tabs` 直接接现有函数，`menu`/`dialog` 返回 `SHELL_ERR_UNSUPPORTED`
+     （S3 做非模态 surface）。
+5. ABI：`AgaveViewOps` 增加 `set_host`（第 46 项），`agave_webview_set_host` 分发；
+   `mb_view.c` 保存指针，`null_view.c` 保存指针（DLL 重新构建）。
+6. 壳：`createTab` 建视图后 `agave_webview_set_host(view, shellHostTable())`。
+7. 测试：
+   - `AGB_TEST_SHELL_API=1` 启动钩子：依次调用 get/set/query/action 并写日志，
+     脚本 `tools/shell-api-check.ps1` 断言结果与 SQLite 落库；
+   - 回归：`settings-check`、`startup-check`、`newtab-check`、`tabsearch-related`、
+     `--ui-shot`；
+   - 迁移：预置旧 `history.dat`/`bookmarks.dat` 的 profile，断言导入后查询到数据。
+
+### S2
+
+把 `mb_view.c` 的三块页面 HTML 搬到 `shell_api.c` 的资源表（`res("minishell://…")`），
+内置引擎改为 `res()` + `load_html`；downloads 的 job 表从 `mb_view.c` 迁到壳。
+
+### S3
+
+非模态 surface 菜单/对话框（复用 `ui_surface` + `ui_menu`），`menu/dialog` 走完成回调；
+`tabs`/`panel`/`popup`/`clipboard` 全接上。
+
+### S4
+
+删 `__agb_*` 兼容层与 `minishell://` scheme handler。
+
+## 5. 进度
+
+| 项 | 状态 |
+|---|---|
+| 任务文档 | 完成（2026-11-15） |
+| S1 SQLite + 存储 + 迁移 | 完成（2026-11-15）：`3rdparty/sqlite/sqlite3.c`（3.7.6.1，公有领域，来自 agave touchweb）+ `src/shell_store.c`；history/bookmarks/session 落 `profile/shell.db`（WAL），首次启动导入旧的 `history.txt` / `bookmarks.txt` / `session.txt`；settings 仍在 `prefs.txt` |
+| S1 ShellHost 表 + set_host | 完成（2026-11-15）：`src/shell_host.h`（扁平表）+ `src/shell_api.c`（`get/set/del/query/action` 接 settings/store，`status/log/tabs/clipboard/panel(find)` 接现有函数；`menu/dialog` 返回 `SHELL_ERR_UNSUPPORTED` 等 S3；`res()` 暂时返回 0）。ABI 升到 2，`AgaveViewOps` 增加第 46 项 `set_host`；两个后端都保存指针（日志 `view host: attached`） |
+| S1 测试 | 完成（2026-11-15）：`tools/shell-api-check.ps1`（8.9 s，迁移 + 只读容器 + 持久化）；`--ui-shot` 215/215，`null-engine-check`/`address-uiedit-check`/`shortcut-check`/`settings-check`/`startup-check`/`newtab-check`/`window-frame-check` 全绿 |
+| S2 / S3 / S4 | 未开始 |
+
+### S1 的偏差（记录在案）
+
+- `res()` 还没有内容：默认页面 HTML 仍在 `mb_view.c`，S2 搬进资源表；
+- downloads 的 job 表仍在 `mb_view.c`，S2 一起搬；
+- SQLite 是 3.7.6.1（没有 `ON CONFLICT ... DO UPDATE`，历史写入用 `INSERT OR REPLACE`）；
+- `?rev=` 按约定没做。
+
+## 6. 验收（S1）
+
+- `nullengine` 与内置引擎都能通过 `ShellHost` 读到 settings/history/bookmarks/session；
+- 老 profile 的历史/书签/会话在首次启动后仍然可见（迁移一次，不重复导入）；
+- `tools/shell-api-check.ps1` 通过；现有 headless 脚本全绿；
+- `git status` 干净，exe 重编后 `shell_version.h` 与提交一致。

@@ -50,5 +50,6 @@ AGW_API void mbv_cancel_download(AgaveWebView* view, int id);
 AGW_API void mbv_set_log(const char* path_or_null);
 AGW_API void mbv_set_profile_dir(const char* utf8_dir);
 AGW_API void mbv_shutdown(void);
+AGW_API void mbv_set_host(AgaveWebView* view, const ShellHost* host);
 
 #endif /* AGAVE_VIEW_IMPL_H */
