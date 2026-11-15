@@ -918,6 +918,20 @@ WM_CHAR/WM_KEYDOWN 转发给 `uiTextEditKey`）已经实现并跑到"按键注�
 - IME 端到端（`mbFireWindowsMessage` 转发 `WM_IME_*`）、硬件加速 `mbOnAcceleratedPaint`。
 - 持续帧率/视频（文档 §8 的口径：先压测再谈生产）。
 
+## 视图函数表（vtable，2026-11-15）
+
+`agave_webview_*` 不再直接是引擎实现，而是**表分发**：
+
+- `src/view_ops.h`：`AgaveViewOps`，45 个函数指针，与公开 API 一一对应；
+  `agaveEngineViewOps`（framebuffer 引擎）/ `agaveOfflineViewOps`（无引擎占位）。
+- `src/view_dispatch.c`：每个 `agave_webview_x()` 只写一行 `return ops()->x(...)`。
+- `src/view_impl.h` / `mb_view.c`：实现改名为 `mbv_*`；`viewCreate(..., offline)` 由
+  `mbv_create`（按 backend 决定）和 `mbv_create_offline`（强制无引擎）共用。
+- 选择：`agaveViewOps()` 读 `view_backend.h`。
+
+接第二个引擎时：新增一个 `xxx_impl.c` + 一张表 + 在 `agaveViewOps()` 里按 backend 返回，
+外壳与 `agent_webview.h` 调用点不动（下一步可把表换成注册制）。
+
 ## 恢复指引
 - surface 模型（菜单/标签搜索/对话框）的设计和待确认的行为变化见
   `docs/design-surface-manager.md`；实现前先读它。

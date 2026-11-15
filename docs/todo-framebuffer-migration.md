@@ -162,6 +162,6 @@ framebuffer 已有真实首帧（`fbPainted` + 尺寸），可以按“当前尺
 | T3 has_frame | 完成（2026-11-15）：framebuffer 下 `has_frame` = 当前尺寸的首帧是否到达；resize 会清掉该标记，`request_frame` 用一次 `mbResize` 催促；offline 视图恒为 1（没有帧可等）。回归：`--ui-shot` 194/194、`tabsearch-live-check`、`newtab-open-check`、`offline-mode-check` |
 | T4 删 windowed | 完成（2026-11-15）：`AGB_SHELL_VIEW`、`mbCreateWebWindowEx`、`mbGetHostHWND`、`originalProc` 全部删除；宿主窗口类就是 `mbvViewProc`。回归：`--ui-shot` 194/194、`offline-mode-check`、`newtab-check`、`settings-check`、`tabsearch-live-check` |
 | T5 删原生 EDIT | 完成（2026-11-15）：两个 EDIT 及其 `WM_CTLCOLOREDIT`/`pillEditProc`/`applyEditFonts`/`syncFieldBackgrounds`/`uiChromeSetNative`/theme 的 GDI 句柄字段全部删除；`g_uiEditMode` 常量也去掉了。回归：`--ui-shot` 194/194、`address-uiedit-check`、`offline-mode-check`、`newtab-check`、`settings-check`、`tabsearch-live-check`、`window-frame-check` |
-| T6 vtable | 未开始 |
+| T6 vtable | 完成（2026-11-15）：新增 `src/view_ops.h`（`AgaveViewOps`，45 项，与 `agave_webview_*` 一一对应）、`src/view_impl.h`（`mbv_*` 实现声明）、`src/view_ops.c`（`agaveEngineViewOps` / `agaveOfflineViewOps` 两张表 + `agaveViewOps()`）、`src/view_dispatch.c`（公开 API 只做表分发）。`mb_view.c` 的实现改名为 `mbv_*`，create 拆成 `mbv_create` 与 `mbv_create_offline`。外壳调用点零改动。回归全绿 |
 | T7 B3/B5/B7/B8 | 未开始 |
 | T8 文档/基础设施 | 未开始 |
