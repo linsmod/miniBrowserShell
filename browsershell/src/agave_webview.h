@@ -457,6 +457,39 @@ typedef struct AgaveViewOps {
 
 typedef const AgaveViewOps* (*AgaveViewOpsFn)(void);
 
+/* ABI version of AgaveViewOps / AgaveBackendInfo. A backend reports the version
+ * it implements; a host must refuse a table from a newer major version. */
+#define AGW_ABI_VERSION 1u
+
+/* Capabilities a backend can advertise. The host uses them to decide which UI
+ * paths make sense (no fetch = no favicons, no eval = no page scripts). */
+#define AGW_CAP_EVAL     0x0001u
+#define AGW_CAP_FETCH    0x0002u
+#define AGW_CAP_DAMAGE   0x0004u   /* reports on_frame damage rects */
+#define AGW_CAP_CURSOR   0x0008u   /* reports cursor changes */
+#define AGW_CAP_IME      0x0010u   /* accepts IME composition for the page */
+#define AGW_CAP_SEARCH   0x0020u
+#define AGW_CAP_ZOOM     0x0040u
+
+/* What a backend says about itself. Enumerating the exe directory is only
+ * useful if the DLL can be named: a host lists these in its engine menu and
+ * logs the version. `size` guards layout changes; older/smaller structs are
+ * read field by field with the size the producer reports. */
+typedef struct AgaveBackendInfo {
+    unsigned    size;         /* sizeof(AgaveBackendInfo) at the producer */
+    unsigned    abi_version;  /* AGW_ABI_VERSION this DLL implements */
+    const char* id;           /* stable short id, e.g. "null", "agave" */
+    const char* name;         /* display name (UTF-8) */
+    const char* version;      /* engine/build version (UTF-8) */
+    unsigned    capabilities; /* AGW_CAP_* */
+} AgaveBackendInfo;
+
+/* Optional second export: a backend that has it can be listed with a real name
+ * and version without the host hard-coding file names. */
+#define AGW_BACKEND_INFO_SYMBOL "agave_backend_info"
+
+typedef const AgaveBackendInfo* (*AgaveBackendInfoFn)(void);
+
 #if defined(_WIN32) && defined(AGW_BUILD_BACKEND)
 #  define AGW_BACKEND_API __declspec(dllexport)
 #else
@@ -464,6 +497,7 @@ typedef const AgaveViewOps* (*AgaveViewOpsFn)(void);
 #endif
 
 AGW_BACKEND_API const AgaveViewOps* agave_view_ops(void);
+AGW_BACKEND_API const AgaveBackendInfo* agave_backend_info(void);
 
 #ifdef __cplusplus
 }

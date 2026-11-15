@@ -1,18 +1,20 @@
 /*
- * view_ops.c - the built-in engine table, and the DLL backend loader.
+ * view_ops.c - the built-in engine table, and the backend DLL loader.
  *
  * The engine table lives here because its implementations (mb_view.c) are
- * declared in view_impl.h. Any other backend is a DLL next to the exe that
- * exports agave_view_ops(); nullengine.dll is the reference one. That keeps the
- * shell on the interface only, exactly like the engine itself.
+ * declared in view_impl.h. Every other backend is a DLL next to the exe that
+ * exports agave_view_ops(); backend_scan.c enumerates those, and the selected
+ * name (prefs / menu / env) picks one of them.
  */
 
 #include <windows.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "view_ops.h"
 #include "view_backend.h"
 #include "view_impl.h"
+#include "backend_scan.h"
 #include "agb_log.h"
 
 /* The engine table: the framebuffer implementation in mb_view.c. */
@@ -64,79 +66,135 @@ const AgaveViewOps agaveEngineViewOps = {
     mbv_shutdown,
 };
 
-/* Directory of the running exe, without the trailing separator. A backend DLL
- * is loaded from there, not from the working directory: the test scripts start
- * the shell with the temp dir as cwd. */
-static void exeDirectory(wchar_t* out, int chars)
+/* What backendScanDirectory() found, kept for the engine menu and the loader. */
+static BackendEntry s_scanned[BACKEND_MAX];
+static int          s_scanCount = -1;   /* -1 = not scanned yet */
+
+static int scanOnce(void)
 {
-    DWORD n;
+    if (s_scanCount < 0) {
+        int i;
 
-    out[0] = 0;
-    n = GetModuleFileNameW(NULL, out, (DWORD)chars);
+        s_scanCount = backendScanDirectory(s_scanned, BACKEND_MAX);
 
-    if (n == 0 || n >= (DWORD)chars)
-        out[0] = 0;
+        for (i = 0; i < s_scanCount; ++i)
+            agbLog(AGB_LOG_SHELL,
+                   "backend: %s id=%s version=%s abi=%u caps=0x%X (pid=%lu)",
+                   s_scanned[i].file, s_scanned[i].id,
+                   s_scanned[i].version[0] ? s_scanned[i].version : "?",
+                   s_scanned[i].abi_version, s_scanned[i].capabilities,
+                   (unsigned long)GetCurrentProcessId());
 
-    while (n > 0) {
-        if (out[n - 1] == L'\\' || out[n - 1] == L'/') {
-            out[n - 1] = 0;
-            break;
-        }
-        --n;
+        if (s_scanCount == 0)
+            agbLog(AGB_LOG_SHELL, "backend: no backend dll next to the exe (pid=%lu)",
+                   (unsigned long)GetCurrentProcessId());
     }
+
+    return s_scanCount;
 }
 
-/* Wide paths are logged as UTF-8: agbLog is a narrow logger, and passing %ls
- * truncates at the first non-ASCII character (C locale conversion). */
-static void wideToUtf8Path(const wchar_t* wide, char* out, int outSize)
+int backendScanEntries(BackendEntry* out, int max)
 {
-    int n;
+    int count = scanOnce();
+    int i;
 
-    if (outSize < 1)
-        return;
+    if (!out || max < 1)
+        return 0;
 
+    for (i = 0; i < count && i < max; ++i)
+        out[i] = s_scanned[i];
+
+    return count < max ? count : max;
+}
+
+int backendScanCount(void)
+{
+    return scanOnce();
+}
+
+const BackendEntry* backendScanAt(int index)
+{
+    if (index < 0 || index >= scanOnce())
+        return NULL;
+
+    return &s_scanned[index];
+}
+
+static void wideFromUtf8(const char* utf8, wchar_t* out, int chars)
+{
     out[0] = 0;
 
-    if (!wide)
+    if (!utf8 || !utf8[0] || chars < 1)
         return;
 
-    n = WideCharToMultiByte(CP_UTF8, 0, wide, -1, out, outSize, NULL, NULL);
-
-    if (n <= 0)
+    if (!MultiByteToWideChar(CP_UTF8, 0, utf8, -1, out, chars))
         out[0] = 0;
 }
 
-/* Loads `file` (or AGB_SHELL_BACKEND_DLL when set) and returns its table.
- * Logs why it failed: a missing backend DLL must be visible, not a blank page. */
-static const AgaveViewOps* loadBackendDll(const wchar_t* file)
+/* Loads the DLL for `id` (a scanned id / file base name, or a full path when
+ * AGB_SHELL_BACKEND_DLL is in play) and returns its table. Logs why it failed: a
+ * missing backend must be visible, not a blank window. */
+static const AgaveViewOps* loadBackendDll(void)
 {
+    const char* want = viewBackendDll();
     wchar_t path[MAX_PATH * 2];
-    wchar_t dir[MAX_PATH];
     char shown[MAX_PATH * 3];
-    const char* override = getenv("AGB_SHELL_BACKEND_DLL");
     HMODULE module;
     AgaveViewOpsFn fn;
     const AgaveViewOps* ops;
+    int i;
 
-    if (override && override[0]) {
-        if (!MultiByteToWideChar(CP_UTF8, 0, override, -1, path,
-                                 (int)(sizeof(path) / sizeof(path[0])))) {
-            agbLog(AGB_LOG_SHELL, "backend dll: cannot use '%s'", override);
-            return NULL;
-        }
-    } else {
-        exeDirectory(dir, (int)(sizeof(dir) / sizeof(dir[0])));
-
-        if (!dir[0]) {
-            agbLog(AGB_LOG_SHELL, "backend dll: no exe directory");
-            return NULL;
-        }
-
-        _snwprintf(path, sizeof(path) / sizeof(path[0]), L"%s\\%s", dir, file);
-        path[sizeof(path) / sizeof(path[0]) - 1] = 0;
+    if (!want || !want[0]) {
+        agbLog(AGB_LOG_SHELL, "backend dll: no name selected");
+        return NULL;
     }
 
-    wideToUtf8Path(path, shown, (int)sizeof(shown));
+    /* A full path (the experiment switch) is used as-is. */
+    if (strchr(want, '\\') || strchr(want, '/') || strchr(want, ':')) {
+        wideFromUtf8(want, path, (int)(sizeof(path) / sizeof(path[0])));
+    } else {
+        i = backendFind(s_scanned, scanOnce(), want);
+
+        if (i >= 0) {
+            wideFromUtf8(s_scanned[i].file, path,
+                         (int)(sizeof(path) / sizeof(path[0])));
+        } else {
+            wchar_t dir[MAX_PATH];
+            DWORD n;
+            char dirUtf8[MAX_PATH];
+
+            dir[0] = 0;
+            n = GetModuleFileNameW(NULL, dir, MAX_PATH);
+
+            if (n == 0 || n >= MAX_PATH) {
+                agbLog(AGB_LOG_SHELL, "backend dll: no exe directory");
+                return NULL;
+            }
+
+            while (n > 0) {
+                if (dir[n - 1] == L'\\' || dir[n - 1] == L'/') {
+                    dir[n - 1] = 0;
+                    break;
+                }
+                --n;
+            }
+
+            WideCharToMultiByte(CP_UTF8, 0, dir, -1, dirUtf8, MAX_PATH, NULL, NULL);
+            _snprintf(shown, sizeof(shown), "%s\\%s.dll", dirUtf8, want);
+            shown[sizeof(shown) - 1] = 0;
+            wideFromUtf8(shown, path, (int)(sizeof(path) / sizeof(path[0])));
+        }
+    }
+
+    /* Log the resolved path as UTF-8: %ls truncates at the first non-ASCII
+     * character in a narrow logger. */
+    {
+        char utf8[MAX_PATH * 3];
+
+        WideCharToMultiByte(CP_UTF8, 0, path, -1, utf8, sizeof(utf8), NULL, NULL);
+        _snprintf(shown, sizeof(shown), "%s", utf8);
+        shown[sizeof(shown) - 1] = 0;
+    }
 
     module = LoadLibraryW(path);
 
@@ -163,11 +221,37 @@ static const AgaveViewOps* loadBackendDll(const wchar_t* file)
         return NULL;
     }
 
+    /* The DLL can name itself; read that now that it is loaded. */
+    {
+        BackendEntry info;
+        char infoText[BACKEND_NAME_CHARS];
+
+        memset(&info, 0, sizeof(info));
+        backendReadInfo(module, &info);
+
+        _snprintf(infoText, sizeof(infoText), "%s",
+                  info.name[0] ? info.name : "(unnamed)");
+        infoText[sizeof(infoText) - 1] = 0;
+
+        agbLog(AGB_LOG_SHELL,
+               "backend dll: %s id=%s name=%s version=%s abi=%u caps=0x%X (pid=%lu)",
+               shown, info.id[0] ? info.id : "?", infoText,
+               info.version[0] ? info.version : "?",
+               info.abi_version, info.capabilities,
+               (unsigned long)GetCurrentProcessId());
+
+        if (info.abi_version && info.abi_version > AGW_ABI_VERSION)
+            agbLog(AGB_LOG_SHELL,
+                   "backend dll: %s implements abi %u, this host speaks %u (pid=%lu)",
+                   shown, info.abi_version, AGW_ABI_VERSION,
+                   (unsigned long)GetCurrentProcessId());
+    }
+
     agbLog(AGB_LOG_SHELL, "backend dll: %s (pid=%lu)", shown,
            (unsigned long)GetCurrentProcessId());
 
     /* Deliberately not unloaded: the table's function pointers stay valid for
-     * the whole process, and every view outlives this call anyway. */
+     * the whole process. */
     return ops;
 }
 
@@ -181,13 +265,13 @@ const AgaveViewOps* agaveViewOps(void)
 
     if (!resolved) {
         resolved = 1;
-        dllOps = loadBackendDll(L"nullengine.dll");
+        dllOps = loadBackendDll();
 
         if (!dllOps) {
             /* Do not brick the app over a missing development backend: say so
              * loudly and fall back to the engine. */
             agbLog(AGB_LOG_SHELL,
-                   "backend dll: no null engine, falling back to the built-in engine (pid=%lu)",
+                   "backend dll: falling back to the built-in engine (pid=%lu)",
                    (unsigned long)GetCurrentProcessId());
             dllOps = &agaveEngineViewOps;
         }

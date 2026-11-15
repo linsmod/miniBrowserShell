@@ -852,3 +852,17 @@ AGW_BACKEND_API const AgaveViewOps* agave_view_ops(void)
 {
     return &kNullViewOps;
 }
+
+static const AgaveBackendInfo kNullInfo = {
+    sizeof(AgaveBackendInfo),
+    AGW_ABI_VERSION,
+    "null",
+    "Null engine (no pages)",
+    "1.0",
+    AGW_CAP_ZOOM | AGW_CAP_SEARCH | AGW_CAP_DAMAGE | AGW_CAP_CURSOR
+};
+
+AGW_BACKEND_API const AgaveBackendInfo* agave_backend_info(void)
+{
+    return &kNullInfo;
+}

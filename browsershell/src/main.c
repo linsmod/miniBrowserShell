@@ -43,6 +43,7 @@
 #include "ui_shortcut.h"
 #include "ui_input.h"
 #include "view_backend.h"
+#include "backend_scan.h"
 
 #define MAX_TABS        UI_MAX_TABS
 #define MAX_PATH_CHARS  1024
@@ -677,7 +678,7 @@ typedef struct {
     int startup;   /* 0 new tab page, 1 continue where you left off,
                     * 2 open the pages below (Chrome's "On startup") */
     int anim_speed; /* animation speed percent: 10..1000, 100 = normal */
-    int engine;      /* ViewBackend: 0 engine, 1 null engine (no pages) */
+    char engine[VIEW_BACKEND_ID_CHARS]; /* backend name: "engine" or a backend DLL id */
     char pages[8][512];
     int pageCount;
 } ShellPreferences;
@@ -779,7 +780,7 @@ static void prefsSave(void)
     fprintf(file, "search=%s\nzoom=%d\nstartup=%d\nanim_speed=%d\nrestore=%d\nengine=%s\n",
             kEngineNames[g_prefs.search], g_prefs.zoom, g_prefs.startup,
             g_prefs.anim_speed, g_prefs.startup == 1 ? 1 : 0,
-            viewBackendName((ViewBackend)g_prefs.engine));
+            g_prefs.engine[0] ? g_prefs.engine : "engine");
 
     for (i = 0; i < g_prefs.pageCount; ++i)
         fprintf(file, "page=%s\n", g_prefs.pages[i]);
@@ -848,7 +849,10 @@ static void prefsLoad(void)
             if (v >= 10 && v <= 1000)
                 g_prefs.anim_speed = v;
         } else if (!strcmp(line, "engine")) {
-            { int backend = viewBackendFromName(value); if (backend >= 0) g_prefs.engine = backend; }
+            /* A backend name: "engine" for the built-in one, otherwise the id or
+             * file base name of a backend DLL next to the exe. */
+            if (value[0])
+                _snprintf(g_prefs.engine, sizeof(g_prefs.engine), "%s", value);
         } else if (!strcmp(line, "restore")) {
             /* Previous release: a plain restore flag. Applied below only when
              * the file has no "startup" line. */
@@ -877,7 +881,7 @@ static void prefsLoad(void)
 
     agbLog(AGB_LOG_SHELL, "prefs: search=%s zoom=%d startup=%d pages=%d engine=%s",
            kEngineNames[g_prefs.search], g_prefs.zoom, g_prefs.startup,
-           g_prefs.pageCount, viewBackendName((ViewBackend)g_prefs.engine));
+           g_prefs.pageCount, g_prefs.engine[0] ? g_prefs.engine : "engine");
 }
 
 /* Profile-backed shell state. Both the GUI and the probe need it: the probe
@@ -891,11 +895,12 @@ static void shellStateInit(void)
     uiAnimSetSpeed((float)g_prefs.anim_speed / 100.0f);
 
     /* The persisted backend choice has to reach the view layer before the first
-     * tab is created. Only an explicit "null" overrides the environment; with
-     * the default (engine) AGB_SHELL_NULL still applies, which is what the
-     * developer scripts rely on. */
-    if (g_prefs.engine == VIEW_BACKEND_NULL)
-        viewBackendSelect(VIEW_BACKEND_NULL);
+     * tab is created. The default ("engine") leaves the environment in charge,
+     * which is what the developer scripts rely on. */
+    if (g_prefs.engine[0] && strcmp(g_prefs.engine, "engine") != 0)
+        viewBackendSelectByName(g_prefs.engine);
+
+    viewBackendLogOnce();
     loadBookmarks();
     loadHistory();
 }
@@ -5656,7 +5661,7 @@ static void settingsSendAll(AgaveWebView* view)
     _snprintf(number, sizeof(number), "%d", g_prefs.anim_speed);
     settingsSend(view, "anim_speed", number);
 
-    settingsSend(view, "shellengine", viewBackendName((ViewBackend)g_prefs.engine));
+    settingsSend(view, "shellengine", g_prefs.engine[0] ? g_prefs.engine : "engine");
 
     _snprintf(number, sizeof(number), "%d", g_prefs.pageCount);
     settingsSend(view, "pages", number);
@@ -5754,16 +5759,14 @@ static void settingsApply(const char* key, const char* value)
             prefsSave();
         }
     } else if (!strcmp(key, "shellengine")) {
-        /* The view backend for the next start: the engine, or the null engine (no
-         * pages). Rebuilding the running tabs is a restart, so only the
-         * preference changes here. */
-        int backend = viewBackendFromName(value);
-
-        if (backend >= 0 && g_prefs.engine != backend) {
-            g_prefs.engine = backend;
+        /* The view backend for the next start: "engine", or the id of a backend
+         * DLL next to the exe. Rebuilding the running tabs is a restart, so only
+         * the preference changes here. */
+        if (value[0] && strcmp(g_prefs.engine, value) != 0) {
+            _snprintf(g_prefs.engine, sizeof(g_prefs.engine), "%s", value);
             prefsSave();
             agbLog(AGB_LOG_SHELL, "settings: engine -> %s (restart to apply)",
-                   viewBackendName((ViewBackend)backend));
+                   g_prefs.engine);
         }
     } else if (!strcmp(key, "search")) {
         int i;
@@ -5919,15 +5922,41 @@ static void showMainMenu(void)
     uiMenuAdd(&theme, "Dark", NULL, 22, 0,
               g_themePref == SHELL_THEME_DARK ? UI_MENU_ICON_CHECK : UI_MENU_ICON_NONE, NULL);
 
-    /* Page engine for the next start: the real one, or the fake one that makes
-     * every tab a plain window (UI development, nothing loads). The settings
-     * page writes the same preference; the menu is the only way back when
-     * the null engine is running (there are no pages to show settings). */
+    /* Page engine for the next start: the built-in one, plus every backend DLL
+     * found next to the exe (backend_scan.c reads their export tables without
+     * loading them). The settings page writes the same preference; the menu is
+     * the way back when the running backend cannot show a page. */
     uiMenuInit(&engine);
     uiMenuAdd(&engine, "Built-in engine", NULL, 23, 0,
-              g_prefs.engine == VIEW_BACKEND_ENGINE ? UI_MENU_ICON_CHECK : UI_MENU_ICON_NONE, NULL);
-    uiMenuAdd(&engine, "Null engine (no pages)", NULL, 24, 0,
-              g_prefs.engine == VIEW_BACKEND_NULL ? UI_MENU_ICON_CHECK : UI_MENU_ICON_NONE, NULL);
+              viewBackendFromName(g_prefs.engine) == VIEW_BACKEND_ENGINE
+                  ? UI_MENU_ICON_CHECK
+                  : UI_MENU_ICON_NONE,
+              NULL);
+
+    {
+        int count = backendScanCount();
+        int i;
+
+        for (i = 0; i < count; ++i) {
+            const BackendEntry* entry = backendScanAt(i);
+            char label[160];
+            int selected;
+
+            if (!entry)
+                break;
+
+            if (entry->version[0])
+                _snprintf(label, sizeof(label), "%s %s", entry->name, entry->version);
+            else
+                _snprintf(label, sizeof(label), "%s", entry->name);
+            label[sizeof(label) - 1] = 0;
+
+            selected = _stricmp(g_prefs.engine, entry->id) == 0;
+
+            uiMenuAdd(&engine, label, NULL, 24 + i, 0,
+                      selected ? UI_MENU_ICON_CHECK : UI_MENU_ICON_NONE, NULL);
+        }
+    }
 
     uiMenuInit(&root);
     uiMenuAdd(&root, "Add bookmark", "Ctrl+D", 1, 0, UI_MENU_ICON_NONE, NULL);    uiMenuAdd(&root, "Bookmarks", NULL, 0, 0, UI_MENU_ICON_NONE, &bookmarks);
@@ -5949,8 +5978,11 @@ static void showMainMenu(void)
      * submenu itself is one click away and the check mark is only visible after
      * opening it. */
     uiMenuAdd(&root, "Theme", themePrefLabel(g_themePref), 0, 0, UI_MENU_ICON_NONE, &theme);
-    uiMenuAdd(&root, "Engine", g_prefs.engine == VIEW_BACKEND_NULL ? "Null engine" : "Engine", 0, 0,
-              UI_MENU_ICON_NONE, &engine);
+    uiMenuAdd(&root, "Engine",
+              viewBackendFromName(g_prefs.engine) == VIEW_BACKEND_ENGINE
+                  ? "Engine"
+                  : g_prefs.engine,
+              0, 0, UI_MENU_ICON_NONE, &engine);
     /* Settings is a real page now (minishell://settings). */
     uiMenuAdd(&root, "Settings", NULL, 11, 0, UI_MENU_ICON_NONE, NULL);
 
@@ -6025,14 +6057,25 @@ static void showMainMenu(void)
     case 21: applyThemePref(SHELL_THEME_LIGHT); break;
     case 22: applyThemePref(SHELL_THEME_DARK); break;
     case 23:
-    case 24:
         /* Takes effect on the next start: the running tabs keep their views. */
-        g_prefs.engine = (choice == 24) ? VIEW_BACKEND_NULL : VIEW_BACKEND_ENGINE;
+        _snprintf(g_prefs.engine, sizeof(g_prefs.engine), "engine");
         prefsSave();
-        agbLog(AGB_LOG_SHELL, "menu: engine -> %s (restart to apply)",
-               viewBackendName((ViewBackend)g_prefs.engine));
+        agbLog(AGB_LOG_SHELL, "menu: engine -> engine (restart to apply)");
         break;
-    default: break;
+
+    default:
+        /* 24.. selects a scanned backend DLL by index. */
+        if (choice >= 24 && choice < 24 + BACKEND_MAX) {
+            const BackendEntry* entry = backendScanAt(choice - 24);
+
+            if (entry) {
+                _snprintf(g_prefs.engine, sizeof(g_prefs.engine), "%s", entry->id);
+                prefsSave();
+                agbLog(AGB_LOG_SHELL, "menu: engine -> %s (restart to apply)",
+                       g_prefs.engine);
+            }
+        }
+        break;
     }
 }
 
@@ -15129,6 +15172,10 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
          * through this env var (null_view.c does exactly that). */
         SetEnvironmentVariableA("AGB_LOG_FILE", logPath);
     }
+
+    /* Enumerate the backends next to the exe once, so the log says what the
+     * engine menu will offer and what the loader can pick from. */
+    backendScanCount();
 
     applySystemColorScheme();
 

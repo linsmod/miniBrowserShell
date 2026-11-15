@@ -164,6 +164,13 @@ POST_BUILD 复制到 exe 旁边。外壳按 `agave_view_ops()` 加载它（`view
 记录见 `workflows/wf-attach-engine-backend.md` 与 `docs/design-backend-abi.md`。
 本仓库不保存那份适配器源码，也不做跨仓库构建脚本。
 
+**自动枚举与选择：** 外壳启动时扫描自己所在目录（`backend_scan.c`：用
+`LoadLibraryEx(DONT_RESOLVE_DLL_REFERENCES)` 读导出表，不跑 DllMain、不加载依赖），
+凡是导出 `agave_view_ops()` 的 DLL 都算后端；`agave_backend_info()` 可选，用于在加载时
+打印 id/name/version/abi/capabilities。选择来源：`prefs.txt` 的 `engine=<id 或文件名>`
+（菜单是 "Engine" 子菜单，列出扫描结果）> `AGB_SHELL_BACKEND=<id>` >
+`AGB_SHELL_BACKEND_DLL=<绝对路径>` > `AGB_SHELL_NULL`/`AGB_SHELL_OFFLINE`（null 引擎）。
+
 ## 编译坑
 
 - **别把局部变量命名为 `small`**：老 Windows SDK 的 `rpcndr.h` 里有 `#define small char`，

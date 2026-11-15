@@ -34,23 +34,36 @@ Copy-Item build-zig-native\antjsb.dll `
 
 ## 3. 运行
 
+外壳**自动扫描**自己所在目录（`backend_scan.c`）：凡是导出 `agave_view_ops()` 的
+DLL 都算后端，日志会列出来：
+
+```
+backend: ...\agaveengine.dll id=agaveengine ...
+backend: ...\nullengine.dll id=nullengine ...
+view backend: nullengine (backend dll)
+backend dll: ...\nullengine.dll id=null name=Null engine (no pages) version=1.0 abi=1 caps=0x6C
+```
+
+选择方式（优先级从高到低）：
+
+| 来源 | 写法 |
+|---|---|
+| 保存的偏好 | `prefs.txt` 里 `engine=<id 或 DLL 文件名>`；应用菜单 "Engine" 子菜单也写这个 |
+| 环境变量 | `AGB_SHELL_BACKEND=<id>`，或 `AGB_SHELL_BACKEND_DLL=<绝对路径>` |
+| null 引擎 | `AGB_SHELL_NULL=1`（旧名 `AGB_SHELL_OFFLINE`） |
+
 ```powershell
 cd H:\迅雷下载\miniblink132_261110\browsershell
-$env:AGB_SHELL_NULL = '1'                      # 选中"外部后端"这条路
-$env:AGB_SHELL_BACKEND_DLL = (Resolve-Path build-msvc\Release\agaveengine.dll)
+$env:AGB_SHELL_BACKEND = 'agaveengine'      # 或 nullengine
 .\build-msvc\Release\minishell.exe
-Remove-Item Env:AGB_SHELL_NULL, Env:AGB_SHELL_BACKEND_DLL
+Remove-Item Env:AGB_SHELL_BACKEND
 ```
 
-日志里应看到：
-
-```
-view backend: null (null engine, nothing loads)
-backend dll: <路径>\agaveengine.dll
-```
-
-`AGB_SHELL_BACKEND_DLL` 可以指向任何导出 `agave_view_ops()` 的 DLL；
+`AGB_SHELL_BACKEND_DLL` 仍可指向任意位置的 DLL（实验开关）；
 缺 DLL 时外壳会写 `backend dll: cannot load ...` 并退回内置引擎。
+
+后端可选导出 `agave_backend_info()`（`AgaveBackendInfo`：id/name/version/abi/caps），
+外壳在加载时读取并打日志；没有它也不影响使用，名字退回文件名。
 
 ## 4. 验收要点
 

@@ -64,7 +64,35 @@ target `agaveengine`，源码 `examples/shell_backend/agave_engine.c`：它实�
 
 ## 3. 建议（按优先级）
 
-### 3.1 先把 ABI 独立出来并加版本
+### 3.0 已落地：基本信息接口
+
+2026-11-15 之后，后端 DLL 可以导出
+
+```c
+#define AGW_ABI_VERSION 1u
+typedef struct AgaveBackendInfo {
+    unsigned    size;         /* 生产者侧的 sizeof */
+    unsigned    abi_version;
+    const char* id;           /* "null" / "agaveengine" / ... */
+    const char* name;         /* 菜单显示名 */
+    const char* version;
+    unsigned    capabilities; /* AGW_CAP_* */
+} AgaveBackendInfo;
+const AgaveBackendInfo* agave_backend_info(void);
+```
+
+外壳启动时扫描 exe 目录（`backend_scan.c`，`LoadLibraryEx(DONT_RESOLVE_DLL_REFERENCES)`
+只读导出表，不跑 DllMain），枚举出所有导出 `agave_view_ops()` 的 DLL；选中后加载时
+读取 info 并打日志，菜单/偏好按 `id` 或文件名选择。`nullengine.dll` 与
+`agaveengine.dll` 都已实现该导出。
+
+### 3.1 剩下的 ABI 版本协商
+
+现在 `abi_version` 只是**记录**，不参与决策。真正需要的是：
+
+```c
+const AgaveViewOps* agave_view_ops(unsigned host_abi, unsigned* struct_size);
+```
 
 新增 `agave_backend_abi.h`（只含 ABI 类型，无任何主机/引擎头依赖）：
 

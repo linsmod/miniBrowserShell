@@ -28,6 +28,7 @@ set(SHELL_SOURCES
 src/ui_windowctrl.c
 src/ui_textedit.c
 src/view_backend.c
+src/backend_scan.c
 src/view_ops.c
 src/view_dispatch.c
 src/ui_shortcut.c
