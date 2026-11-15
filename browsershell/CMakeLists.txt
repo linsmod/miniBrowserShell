@@ -17,6 +17,7 @@ set(SHELL_SOURCES
     src/shell_store.c
     src/shell_api.c
     src/shell_pages.c
+    src/shell_downloads.c
     3rdparty/sqlite/sqlite3.c
     src/shell_ops.c
     src/ui_chrome.c

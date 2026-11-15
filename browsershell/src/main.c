@@ -44,6 +44,7 @@
 #include "ui_input.h"
 #include "shell_api.h"
 #include "shell_store.h"
+#include "shell_downloads.h"
 #include "view_backend.h"
 #include "backend_scan.h"
 
@@ -15391,6 +15392,9 @@ int shellStateQuery(const char* q, char* out, int cap)
         return used;
     }
 
+    if (!strcmp(q, "downloads"))
+        return shellDownloadsJson(out, cap);
+
     if (!strcmp(q, "tabs")) {
         int used = 0;
         int i;
@@ -15436,6 +15440,58 @@ int shellStateAction(const char* name, const char* json)
 
     if (!strcmp(name, "session.save")) {
         saveSession();
+        return 0;
+    }
+
+    if (!strcmp(name, "downloads.cancel") || !strcmp(name, "downloads.reveal")) {
+        int id = 0;
+        const char* path = NULL;
+        int i;
+
+        if (json) {
+            const char* at = strstr(json, "\"id\"");
+
+            if (at)
+                id = atoi(strchr(at, ':') ? strchr(at, ':') + 1 : "0");
+        }
+
+        for (i = 0; i < shellDownloadsCount(); ++i) {
+            int jobId = 0;
+            const char* jobPath = NULL;
+
+            if (!shellDownloadsGet(i, &jobId, NULL, NULL, &jobPath, NULL, NULL))
+                break;
+
+            if (jobId == id) {
+                path = jobPath;
+                break;
+            }
+        }
+
+        if (i >= shellDownloadsCount() || (!id && !path))
+            return SHELL_ERR_BAD_KEY;
+
+        if (!strcmp(name, "downloads.reveal")) {
+            char arg[MAX_PATH_CHARS + 16];
+
+            if (!path || !path[0])
+                return SHELL_ERR_BAD_KEY;
+
+            _snprintf(arg, sizeof(arg), "/select,\"%s\"", path);
+            arg[sizeof(arg) - 1] = 0;
+            return (size_t)ShellExecuteA(NULL, "open", "explorer.exe", arg, NULL,
+                                         SW_SHOWNORMAL) > 32
+                       ? 0
+                       : SHELL_ERR_BAD_KEY;
+        }
+
+        /* Cancel goes through the view that owns the job; the engine id is the
+         * one it gave us. shellDownloadsGet does not expose the view, so ask the
+         * adapter directly through the public API of the active tab's view when
+         * the job belongs to it. */
+        if (path && g_tabs[g_activeTab].used && g_tabs[g_activeTab].view)
+            agave_webview_cancel_download(g_tabs[g_activeTab].view, id);
+
         return 0;
     }
 

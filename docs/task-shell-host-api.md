@@ -103,12 +103,13 @@ browsershell/
 | S1 ShellHost 表 + set_host | 完成（2026-11-15）：`src/shell_host.h`（扁平表）+ `src/shell_api.c`（`get/set/del/query/action` 接 settings/store，`status/log/tabs/clipboard/panel(find)` 接现有函数；`menu/dialog` 返回 `SHELL_ERR_UNSUPPORTED` 等 S3）。ABI 升到 2，`AgaveViewOps` 增加第 46 项 `set_host`；两个后端都保存指针 |
 | S1 测试 | 完成（2026-11-15）：`tools/shell-api-check.ps1`；`--ui-shot` 215/215，各功能脚本全绿 |
 | **S2a 页面内容归壳** | 完成（2026-11-15）：`src/shell_pages.c` 持有 `minishell://settings.html` 与 `newtab.html`（含 RCDATA 202 水印），`res()` 提供；`mb_view.c` 删除 `kSettingsHtml`/`kNewTabHead`/`kNewTabTail`/`readOwnResource`，改为 `loadInternalPage()` → `host->res()` + `load_html`；probe 路径也 `set_host` |
-| S2b downloads 数据归壳 | 未开始：downloads job 表仍在 `mb_view.c`，`minishell://downloads.html` 仍由适配层生成 |
+| **S2b downloads 数据归壳** | 完成（2026-11-15）：`src/shell_downloads.c` 持有列表（按引擎 id 索引，视图句柄只用于取消），`query("downloads")`、`action("downloads.cancel"/"downloads.reveal")`、`res("minishell://downloads.html")` 全部由壳提供；`mb_view.c` 的下载回调改为 `shellDownloadsAdd/Progress/Finish`，`loadDownloadsPage()` 变成 `loadInternalPage()`，原生的页面生成与 `htmlEscapeAppend` 已删除 |
 | S3 / S4 | 未开始 |
 
-### S1/S2a 的偏差（记录在案）
+### S1/S2 的偏差（记录在案）
 
-- downloads 的 job 表与 `downloads.html` 仍在 `mb_view.c`（S2b）；
+- downloads 列表只在内存里（和改造前一样），重启后清空；持久化留给以后；
+- `downloads.cancel` 通过当前标签的视图调用 `agave_webview_cancel_download`：只有该视图拥有的 job 能被取消（多窗口下的精确归属留给 S3 的 `tabs` 回调）；
 - SQLite 是 3.7.6.1（没有 `ON CONFLICT ... DO UPDATE`，历史写入用 `INSERT OR REPLACE`）；
 - `?rev=` 按约定没做；
 - `menu/dialog` 仍是 `SHELL_ERR_UNSUPPORTED`（S3）。

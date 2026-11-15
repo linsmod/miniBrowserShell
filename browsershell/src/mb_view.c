@@ -14,6 +14,7 @@
 #include "shot_png.h"
 #include "view_backend.h"
 #include "view_impl.h"
+#include "shell_downloads.h"
 
 #include <windows.h>
 #include <windowsx.h>
@@ -1861,6 +1862,15 @@ static void deliverDownload(MbView* v, int state, MbDownload* d)
     if (!d)
         return;
 
+    /* The shell owns the list a browser shows (query/downloads page); the
+     * adapter only reports what the engine did. */
+    if (state == MC_DL_STARTED)
+        shellDownloadsAdd(d->id, d->url, d->path, v);
+    else if (state == MC_DL_PROGRESS)
+        shellDownloadsProgress(d->id, d->received, d->total);
+    else
+        shellDownloadsFinish(d->id, state, d->received, d->total, d->error);
+
     memset(&info, 0, sizeof(info));
     info.state = state;
     info.utf8_url = d->url;
@@ -2589,93 +2599,6 @@ void* mbv_hwnd(AgaveWebView* view)
     return view ? ((MbView*)view)->hwnd : NULL;
 }
 
-static void htmlEscapeAppend(char* out, size_t cap, size_t* used, const char* text)
-{
-    size_t n = *used;
-
-    for (; text && *text && n + 8 < cap; ++text) {
-        switch (*text) {
-        case '<':  out[n++] = '&'; out[n++] = 'l'; out[n++] = 't'; out[n++] = ';'; break;
-        case '>':  out[n++] = '&'; out[n++] = 'g'; out[n++] = 't'; out[n++] = ';'; break;
-        case '&':  out[n++] = '&'; out[n++] = 'a'; out[n++] = 'm'; out[n++] = 'p'; out[n++] = ';'; break;
-        case '"':  out[n++] = '&'; out[n++] = 'q'; out[n++] = 'u'; out[n++] = 'o'; out[n++] = 't'; out[n++] = ';'; break;
-        default:   out[n++] = *text; break;
-        }
-    }
-    out[n] = 0;
-    *used = n;
-}
-
-/* minishell://downloads: the old engine had a built-in page.  This backend renders
- * the same idea from its own job table so Ctrl+J still goes somewhere real. */
-static void loadDownloadsPage(MbView* v)
-{
-    size_t cap = 65536, used = 0;
-    char* html = (char*)malloc(cap);
-
-    if (!html)
-        return;
-
-    used += (size_t)_snprintf(html + used, cap - used,
-        "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
-        "<meta name=\"color-scheme\" content=\"light dark\">"
-        "<title>Downloads</title><style>"
-        "body{font:14px/1.5 'Segoe UI',system-ui,sans-serif;margin:0;padding:32px 40px;"
-        "background:#fff;color:#202124}"
-        "@media (prefers-color-scheme:dark){body{background:#202124;color:#e8eaed}"
-        "td{color:#e8eaed!important}thead th{color:#9aa0a6!important}"
-        "table,th,td{border-color:#3c4043!important}}"
-        "h1{font-size:20px;margin:0 0 4px}p{color:#5f6368;margin:0 0 24px}"
-        "table{border-collapse:collapse;width:100%%}"
-        "th,td{text-align:left;padding:8px 10px;border-bottom:1px solid #e8eaed;"
-        "vertical-align:top;word-break:break-all}"
-        "th{font-weight:600;color:#5f6368;font-size:12px;text-transform:uppercase}"
-        "code{font:12px Consolas,monospace}"
-        "</style></head><body><h1>Downloads</h1>"
-        "<p>Files are saved to the shell's download directory.</p>"
-        "<table><thead><tr><th>File</th><th>State</th><th>Size</th><th>Source</th>"
-        "</tr></thead><tbody>");
-
-    ensureDownloadLock();
-    EnterCriticalSection(&g_dlLock);
-    {
-        MbDownload* d = g_downloads;
-        if (!d) {
-            used += (size_t)_snprintf(html + used, cap - used,
-                "<tr><td colspan=\"4\">No downloads yet.</td></tr>");
-        }
-        for (; d && used + 512 < cap; d = d->next) {
-            char size[64];
-            const char* state = !d->done ? "Downloading"
-                              : (d->error ? "Failed" : "Done");
-
-            if (d->total > 0)
-                _snprintf(size, sizeof(size), "%.1f / %.1f MB",
-                          d->received / 1048576.0, d->total / 1048576.0);
-            else
-                _snprintf(size, sizeof(size), "%.1f MB", d->received / 1048576.0);
-            size[sizeof(size) - 1] = 0;
-
-            used += (size_t)_snprintf(html + used, cap - used,
-                "<tr><td><code>");
-            htmlEscapeAppend(html, cap, &used, d->path);
-            used += (size_t)_snprintf(html + used, cap - used,
-                "</code></td><td>%s</td><td>%s</td><td><code>", state, size);
-            htmlEscapeAppend(html, cap, &used, d->url);
-            used += (size_t)_snprintf(html + used, cap - used, "</code></td></tr>");
-        }
-    }
-    LeaveCriticalSection(&g_dlLock);
-
-    used += (size_t)_snprintf(html + used, cap - used,
-        "</tbody></table></body></html>");
-    html[used < cap ? used : cap - 1] = 0;
-
-    mbLoadHtmlWithBaseUrl(v->wv, html, "minishell://downloads");
-    postEvent(v, MBV_EV_PROGRESS, NULL, NULL, 100, 1);
-    free(html);
-}
-
 /* minishell://settings: a static page whose controls talk to the shell over
  * agavePostMessage ("__agb_settings_*__"); the shell answers with
  * "__agb_settings__key=value" through window.onAgaveMessage, one value per
@@ -2684,8 +2607,7 @@ static void loadDownloadsPage(MbView* v)
 /* The default internal pages live in the shell now (shell_pages.c, served by
  * host->res()). The adapter only asks for the blob and renders it: how an
  * internal page looks, and whether a backend shows one at all, is the view's
- * decision - see docs/design-shell-host-api.md. */
-static void loadInternalPage(MbView* v, const char* url, const char* blobUrl)
+ * decision - see docs/design-shell-host-api.md. */static void loadInternalPage(MbView* v, const char* url, const char* blobUrl)
 {
     char* html = NULL;
     int len = 0;
@@ -2731,6 +2653,11 @@ static void loadSettingsPage(MbView* v)
 static void loadNewTabPage(MbView* v)
 {
     loadInternalPage(v, "minishell://newtab", "minishell://newtab.html");
+}
+
+static void loadDownloadsPage(MbView* v)
+{
+    loadInternalPage(v, "minishell://downloads", "minishell://downloads.html");
 }
 
 static void markLoading(MbView* v, int percent)

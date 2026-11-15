@@ -90,6 +90,12 @@ if ($text -notmatch 'shell-api: action session\.save -> 0') {
 if ($text -notmatch 'shell-api: res settings\.html -> [1-9]\d+') {
     $problems += 'first run: res() did not return the settings page blob'
 }
+if ($text -notmatch 'shell-api: res downloads\.html -> [1-9]\d+') {
+    $problems += 'first run: res() did not return the downloads page blob'
+}
+if ($text -notmatch 'shell-api: query downloads -> 2 \[\]') {
+    $problems += 'first run: the download list is not served empty'
+}
 if (-not (Test-Path (Join-Path $profile 'shell.db'))) {
     $problems += 'first run: shell.db was not created'
 }

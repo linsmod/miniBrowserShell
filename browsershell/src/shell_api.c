@@ -202,4 +202,12 @@ void shellApiSelfTest(void)
     n = host->res(host->user, SHELL_SETTING_PAGE_HTML_URL, NULL, 0);
     agbLog(AGB_LOG_SHELL, "shell-api: res settings.html -> %d (pid=%lu)", n,
            (unsigned long)GetCurrentProcessId());
+
+    n = host->res(host->user, "minishell://downloads.html", NULL, 0);
+    agbLog(AGB_LOG_SHELL, "shell-api: res downloads.html -> %d (pid=%lu)", n,
+           (unsigned long)GetCurrentProcessId());
+
+    n = host->query(host->user, "downloads", buf, (int)sizeof(buf));
+    agbLog(AGB_LOG_SHELL, "shell-api: query downloads -> %d %.80s (pid=%lu)", n,
+           n > 0 ? buf : "", (unsigned long)GetCurrentProcessId());
 }

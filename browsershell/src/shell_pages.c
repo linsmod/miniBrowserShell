@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include "shell_pages.h"
+#include "shell_downloads.h"
 
 /* the settings page html (moved out of mb_view.c) */
 static const char kSettingsHtml[] =
@@ -431,8 +432,10 @@ int shellPageFetch(const char* url, void* out, int cap)
         blob = kSettingsHtml;
     } else if (!_stricmp(url, "minishell://newtab.html")) {
         return shellPageBuildNewTab(out, cap);
+    } else if (!_stricmp(url, "minishell://downloads.html")) {
+        return shellDownloadsHtml(out, cap);
     } else {
-        return 0;   /* downloads: still produced by the adapter (S2b) */
+        return 0;
     }
 
     len = (int)strlen(blob);
