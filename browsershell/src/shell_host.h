@@ -76,6 +76,9 @@ typedef struct ShellHost {
     /* --- UI (async; the shell draws its own overlay and calls back) ------- */
     int (*menu)(void* user, const ShellMenuItem* items, int count, int x, int y,
                 ShellIntDone done, void* ctx);
+    /* kind 0 alert / 1 confirm / 2 prompt. done(ctx, text): text is NULL when
+     * the dialog was cancelled, "" when accepted without input, otherwise the
+     * typed value. */ 
     int (*dialog)(void* user, int kind, const char* text, const char* initial,
                   ShellTextDone done, void* ctx);
     int (*panel)(void* user, int panel, int visible);

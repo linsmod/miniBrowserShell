@@ -16,6 +16,7 @@
 #include "shell_host.h"
 #include "shell_pages.h"
 #include "ui_menu_host.h"
+#include "ui_dialog.h"
 
 static int host_get(void* user, const char* key, char* out, int cap)
 {
@@ -137,17 +138,43 @@ static int host_menu(void* user, const ShellMenuItem* items, int count, int x,
     return 0;
 }
 
+static ShellTextDone s_dialogDone;
+static void*         s_dialogCtx;
+
+static void hostDialogFinished(void* ctx, const char* text)
+{
+    ShellTextDone done = s_dialogDone;
+    void* user = s_dialogCtx;
+
+    (void)ctx;
+
+    s_dialogDone = NULL;
+    s_dialogCtx = NULL;
+
+    /* NULL means the user cancelled; the ABI keeps that distinct from "". */ 
+    if (done)
+        done(user, text);
+}
+
 static int host_dialog(void* user, int kind, const char* text, const char* initial,
                        ShellTextDone done, void* ctx)
 {
     (void)user;
-    (void)kind;
-    (void)text;
-    (void)initial;
-    (void)done;
-    (void)ctx;
 
-    return SHELL_ERR_UNSUPPORTED;
+    if (!done)
+        return SHELL_ERR_BAD_KEY;
+
+    s_dialogDone = done;
+    s_dialogCtx = ctx;
+
+    if (shellStateDialogShow(kind < 0 ? 0 : (kind > 2 ? 2 : kind), text, initial,
+                             hostDialogFinished, NULL) != 0) {
+        s_dialogDone = NULL;
+        s_dialogCtx = NULL;
+        return SHELL_ERR_UNSUPPORTED;
+    }
+
+    return 0;
 }
 
 static int host_panel(void* user, int panel, int visible)

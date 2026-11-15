@@ -38,6 +38,7 @@
 #include "ui_inspect.h"
 #include "ui_menu.h"
 #include "ui_menu_host.h"
+#include "ui_dialog.h"
 #include "ui_tabsearch.h"
 #include "ui_textedit.h"
 #include "ui_shortcut.h"
@@ -4561,6 +4562,8 @@ static void createTab(const char* url)
 /* AGB_TEST_SHELL_MENU: show a host menu in a hidden run and cancel it, to prove
  * the async menu path returns immediately (no modal loop on the caller). */
 #define TEST_MENU_TIMER       10
+/* AGB_TEST_SHELL_DIALOG: same for the dialog surface. */
+#define TEST_DIALOG_TIMER     11
 /* One frame clock for the chrome's hover fades; armed on mouse activity and
  * killed by uiChromeTick() when nothing is left to animate. */
 #define CHROME_ANIM_TIMER      5
@@ -7155,6 +7158,11 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
         uiMenuHostDeliver((int)wParam);
         return 0;
 
+    /* A shell dialog closed: run its completion here, not in the popup proc. */
+    case UI_DIALOG_MSG_DONE:
+        uiDialogDeliver();
+        return 0;
+
     case SHELL_RESTORE_PAGE_FOCUS:
         if (!g_cur || !g_cur->addressActive)
             focusPage();
@@ -7490,6 +7498,14 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
                    g_testShortcutVk, g_testMods, g_testModsForced,
                    (unsigned long)GetCurrentProcessId());
             PostMessageA(hwnd, WM_KEYDOWN, (WPARAM)g_testShortcutVk, 0);
+            return 0;
+        }
+
+        if (wParam == TEST_DIALOG_TIMER) {
+            KillTimer(hwnd, TEST_DIALOG_TIMER);
+            agbLog(AGB_LOG_SHELL, "test: cancelling the host dialog (pid=%lu)",
+                   (unsigned long)GetCurrentProcessId());
+            uiDialogCancel();
             return 0;
         }
 
@@ -15610,7 +15626,24 @@ int shellStateMenuShow(void* uiMenu, int x, int y,
                : SHELL_ERR_UNSUPPORTED;
 }
 
-/* Menu completion used by the AGB_TEST_SHELL_MENU hook. */
+int shellStateDialogShow(int kind, const char* text, const char* initial,
+                         void (*done)(void* ctx, const char* text), void* ctx)
+{
+    if (!g_cur || !g_hwnd)
+        return SHELL_ERR_BAD_KEY;
+
+    return uiDialogShow(&CHROME->theme, g_hwnd, kind, text, initial, done, ctx)
+               ? 0
+               : SHELL_ERR_UNSUPPORTED;
+}
+
+/* Menu and dialog completions used by the AGB_TEST_SHELL_* hooks. */
+static void testDialogDone(void* ctx, const char* text)
+{
+    (void)ctx;
+    agbLog(AGB_LOG_SHELL, "test: dialog done text=%s (pid=%lu)",
+           text ? text : "(cancelled)", (unsigned long)GetCurrentProcessId());
+}
 static void testMenuDone(void* ctx, int id)
 {
     (void)ctx;
@@ -16035,6 +16068,20 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
         agbLog(AGB_LOG_SHELL, "test: after show (pid=%lu)",
                (unsigned long)GetCurrentProcessId());
         SetTimer(g_hwnd, TEST_MENU_TIMER, 400, NULL);
+    }
+
+    /* Test hook: the dialog surface is asynchronous too (prompt with initial
+     * text, cancelled after a beat). */
+    if (getenv("AGB_TEST_SHELL_DIALOG")) {
+        const ShellHost* host = shellHostTable();
+
+        agbLog(AGB_LOG_SHELL, "test: dialog show -> %d (pid=%lu)",
+               host->dialog(host->user, 2, "Type a value", "initial",
+                            testDialogDone, NULL),
+               (unsigned long)GetCurrentProcessId());
+        agbLog(AGB_LOG_SHELL, "test: after dialog show (pid=%lu)",
+               (unsigned long)GetCurrentProcessId());
+        SetTimer(g_hwnd, TEST_DIALOG_TIMER, 350, NULL);
     }
 
     agbLog(AGB_LOG_SHELL, "entering message loop");

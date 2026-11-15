@@ -24,6 +24,7 @@ set(SHELL_SOURCES
     src/ui_inspect.c
     src/ui_menu.c
     src/ui_menu_host.c
+    src/ui_dialog.c
     src/ui_tabsearch.c
     src/ui_theme.c
     src/ui_toolbar.c

@@ -36,12 +36,13 @@ $page = Join-Path $work 'page.html'
 "https://legacy.example/bm`tLegacy Bookmark" | Set-Content -Encoding UTF8 (Join-Path $profile 'bookmarks.txt')
 'https://legacy.example/session' | Set-Content -Encoding UTF8 (Join-Path $profile 'session.txt')
 
-function Run-Shell([switch]$selfTest, [switch]$menu) {
+function Run-Shell([switch]$selfTest, [switch]$menu, [switch]$dialog) {
     $before = if (Test-Path $log) { (Get-Content $log).Count } else { 0 }
 
     $env:AGB_SHELL_HIDDEN = '1'
     if ($selfTest) { $env:AGB_TEST_SHELL_API = '1' }
     if ($menu) { $env:AGB_TEST_SHELL_MENU = '1' }
+    if ($dialog) { $env:AGB_TEST_SHELL_DIALOG = '1' }
     $shell = Start-Process -FilePath $exe `
         -ArgumentList @('--userdata', $profile, ('file:///' + ($page -replace '\\', '/'))) `
         -WorkingDirectory $work -PassThru -WindowStyle Hidden
@@ -51,7 +52,8 @@ function Run-Shell([switch]$selfTest, [switch]$menu) {
         $alive = -not $shell.HasExited
     } finally {
         if (-not $shell.HasExited) { Stop-Process -Id $shell.Id -Force -ErrorAction SilentlyContinue }
-        Remove-Item Env:AGB_SHELL_HIDDEN, Env:AGB_TEST_SHELL_API, Env:AGB_TEST_SHELL_MENU -ErrorAction SilentlyContinue
+        Remove-Item Env:AGB_SHELL_HIDDEN, Env:AGB_TEST_SHELL_API, Env:AGB_TEST_SHELL_MENU,
+            Env:AGB_TEST_SHELL_DIALOG -ErrorAction SilentlyContinue
     }
 
     $lines = @()
@@ -122,6 +124,19 @@ if ($text3 -notmatch 'test: after show') { $problems += 'menu: showing the menu 
 if ($text3 -notmatch 'test: menu done id=0') { $problems += 'menu: the completion never ran' }
 if ($text3 -notmatch '(?s)test: after show.*test: menu done') {
     $problems += 'menu: the completion ran before the show call returned (still modal?)'
+}
+
+# The dialog surface follows the same rule (and reports cancellation as NULL).
+$four = Run-Shell -dialog
+if (-not $four.Alive) { $problems += 'dialog run: the shell exited' }
+$text4 = ($four.Lines -join "`n")
+if ($text4 -notmatch 'test: dialog show -> 0') { $problems += 'dialog: the dialog was not shown' }
+if ($text4 -notmatch 'test: after dialog show') { $problems += 'dialog: showing the dialog blocked the caller' }
+if ($text4 -notmatch 'test: dialog done text=\(cancelled\)') {
+    $problems += 'dialog: cancelling did not deliver NULL to the completion'
+}
+if ($text4 -notmatch '(?s)test: after dialog show.*test: dialog done') {
+    $problems += 'dialog: the completion ran before the show call returned'
 }
 
 $crash = Get-ChildItem $work -Filter 'agb_crash*.txt' -ErrorAction SilentlyContinue

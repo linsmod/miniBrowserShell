@@ -39,6 +39,10 @@ void shellStateStatus(const char* text);
 int  shellStateMenuShow(void* uiMenu, int x, int y,
                         void (*done)(void* ctx, int id), void* ctx);
 
+/* Shows the shell dialog surface (alert/confirm/prompt) non-modally. */
+int  shellStateDialogShow(int kind, const char* text, const char* initial,
+                          void (*done)(void* ctx, const char* text), void* ctx);
+
 /* Test seam (AGB_TEST_SHELL_API): exercises the table and logs results. */
 void shellApiSelfTest(void);
 

@@ -105,7 +105,8 @@ browsershell/
 | **S2a 页面内容归壳** | 完成（2026-11-15）：`src/shell_pages.c` 持有 `minishell://settings.html` 与 `newtab.html`（含 RCDATA 202 水印），`res()` 提供；`mb_view.c` 删除 `kSettingsHtml`/`kNewTabHead`/`kNewTabTail`/`readOwnResource`，改为 `loadInternalPage()` → `host->res()` + `load_html`；probe 路径也 `set_host` |
 | **S2b downloads 数据归壳** | 完成（2026-11-15）：`src/shell_downloads.c` 持有列表（按引擎 id 索引，视图句柄只用于取消），`query("downloads")`、`action("downloads.cancel"/"downloads.reveal")`、`res("minishell://downloads.html")` 全部由壳提供；`mb_view.c` 的下载回调改为 `shellDownloadsAdd/Progress/Finish`，`loadDownloadsPage()` 变成 `loadInternalPage()`，原生的页面生成与 `htmlEscapeAppend` 已删除 |
 | **S3a 非模态菜单** | 完成（2026-11-15）：`uiMenuHostShow()` 显示即返回（1 成功），选择/关闭后向 owner 发 `UI_MENU_MSG_DONE`，由 `uiMenuHostDeliver()` 在壳的栈上跑完成回调；`host->menu` 用它实现（把 `ShellMenuItem[]` 转成 `UiMenu`）；`AGB_TEST_SHELL_MENU=1` 断言"show 返回 → after show → cancel → done"的顺序，证明没有嵌套循环 |
-| **S3b 头号剩余** | 未开始：`dialog` 仍返回 `SHELL_ERR_UNSUPPORTED`（需要壳自绘的确认/输入 surface）；应用菜单/右键菜单仍走 `uiMenuHostRun`（模态）；`panel/popup/tabs/clipboard` 已接线但 `panel` 只有 find |
+| **S3b 非模态对话框** | 完成（2026-11-15）：`src/ui_dialog.c`——layered popup（alert/confirm/prompt，输入复用 `UiTextEdit`），`uiDialogShow()` 显示即返回，关闭后向 owner 发 `UI_DIALOG_MSG_DONE` → `uiDialogDeliver()`；`host->dialog` 接上，`done(ctx, text)` 里 **NULL = 取消**、`""` = 接受但无输入、其他 = 输入值。`AGB_TEST_SHELL_DIALOG=1` 覆盖 show/after/cancel/done 顺序与取消语义 |
+| **S3c 剩余** | 未开始：应用菜单 / 右键菜单仍走模态的 `uiMenuHostRun`（可复用 `uiMenuHostShow` + 完成回调改造）；`panel` 只有 find；`popup` 只有状态气泡 |
 | S4 | 未开始 |
 
 ### S1/S2 的偏差（记录在案）
