@@ -15,6 +15,7 @@
 #include "shell_api.h"
 #include "shell_host.h"
 #include "shell_pages.h"
+#include "ui_menu_host.h"
 
 static int host_get(void* user, const char* key, char* out, int cap)
 {
@@ -59,20 +60,81 @@ static int host_res(void* user, const char* url, void* out, int cap)
     return shellPageFetch(url, out, cap);
 }
 
-/* S3 replaces this with a shell-drawn surface plus a completion callback. The
- * signature is already async so call sites do not change later. */
+/* One menu at a time; the shell's non-modal popup borrows these labels and the
+ * UiMenu itself, so they must outlive the call. */
+static UiMenu s_hostMenu;
+static char   s_hostMenuLabels[64][128];
+static ShellIntDone s_menuDone;
+static void*        s_menuCtx;
+
+/* Runs on the shell's message handling once the popup closes. The reopen
+ * sentinel is an internal shell gesture, not a menu choice. */
+static void hostMenuFinished(void* ctx, int id)
+{
+    ShellIntDone done = s_menuDone;
+    void* user = s_menuCtx;
+
+    (void)ctx;
+
+    s_menuDone = NULL;
+    s_menuCtx = NULL;
+
+    if (done)
+        done(user, id == UI_MENU_REOPEN ? 0 : id);
+}
+
 static int host_menu(void* user, const ShellMenuItem* items, int count, int x,
                      int y, ShellIntDone done, void* ctx)
 {
     (void)user;
-    (void)items;
-    (void)count;
-    (void)x;
-    (void)y;
-    (void)done;
-    (void)ctx;
 
-    return SHELL_ERR_UNSUPPORTED;
+    if (!items || count <= 0 ||
+        count > (int)(sizeof(s_hostMenuLabels) / sizeof(s_hostMenuLabels[0])))
+        return SHELL_ERR_BAD_KEY;
+
+    uiMenuInit(&s_hostMenu);
+
+    {
+        int i;
+
+        for (i = 0; i < count; ++i) {
+            int id = items[i].id;
+            unsigned flags = 0;
+
+            if (!items[i].label || !items[i].label[0] || id == 0) {
+                uiMenuAddSeparator(&s_hostMenu);
+                continue;
+            }
+
+            _snprintf(s_hostMenuLabels[i], sizeof(s_hostMenuLabels[i]), "%s",
+                      items[i].label);
+            s_hostMenuLabels[i][sizeof(s_hostMenuLabels[i]) - 1] = 0;
+
+            if (items[i].flags & SHELL_MENU_ITEM_DISABLED)
+                flags |= UI_MENU_ITEM_DISABLED;
+
+            uiMenuAdd(&s_hostMenu, s_hostMenuLabels[i], items[i].shortcut, id, flags,
+                      (items[i].flags & SHELL_MENU_ITEM_CHECKED) ? UI_MENU_ICON_CHECK
+                                                                 : UI_MENU_ICON_NONE,
+                      NULL);
+        }
+    }
+
+    uiMenuTrim(&s_hostMenu);
+
+    if (s_hostMenu.count <= 0)
+        return SHELL_ERR_BAD_KEY;
+
+    s_menuDone = done;
+    s_menuCtx = ctx;
+
+    if (shellStateMenuShow(&s_hostMenu, x, y, hostMenuFinished, NULL) != 0) {
+        s_menuDone = NULL;
+        s_menuCtx = NULL;
+        return SHELL_ERR_UNSUPPORTED;
+    }
+
+    return 0;
 }
 
 static int host_dialog(void* user, int kind, const char* text, const char* initial,

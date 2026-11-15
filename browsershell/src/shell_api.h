@@ -34,6 +34,11 @@ int  shellStateTabs(const char* action, int index, const char* url);
 int  shellStateClipboard(int get, char* text, int cap);
 void shellStateStatus(const char* text);
 
+/* Shows a menu non-modally (the UiMenu built by shell_api.c) and returns 0 when
+ * it is on screen. The completion arrives through uiMenuHostDeliver(). */
+int  shellStateMenuShow(void* uiMenu, int x, int y,
+                        void (*done)(void* ctx, int id), void* ctx);
+
 /* Test seam (AGB_TEST_SHELL_API): exercises the table and logs results. */
 void shellApiSelfTest(void);
 

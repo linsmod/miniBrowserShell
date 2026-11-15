@@ -4558,6 +4558,9 @@ static void createTab(const char* url)
 /* AGB_TEST_NULL_DUMP_MS: dump the page surface after a delay (a real page needs
  * time to load; the immediate dump only ever sees the backend's first frame). */
 #define TEST_NULL_DUMP_TIMER   9
+/* AGB_TEST_SHELL_MENU: show a host menu in a hidden run and cancel it, to prove
+ * the async menu path returns immediately (no modal loop on the caller). */
+#define TEST_MENU_TIMER       10
 /* One frame clock for the chrome's hover fades; armed on mouse activity and
  * killed by uiChromeTick() when nothing is left to animate. */
 #define CHROME_ANIM_TIMER      5
@@ -7146,6 +7149,12 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
     }
 
     switch (message) {
+    /* A non-modal host menu finished: run its completion on this stack, not
+     * inside the popup's own window procedure. */
+    case UI_MENU_MSG_DONE:
+        uiMenuHostDeliver((int)wParam);
+        return 0;
+
     case SHELL_RESTORE_PAGE_FOCUS:
         if (!g_cur || !g_cur->addressActive)
             focusPage();
@@ -7481,6 +7490,14 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
                    g_testShortcutVk, g_testMods, g_testModsForced,
                    (unsigned long)GetCurrentProcessId());
             PostMessageA(hwnd, WM_KEYDOWN, (WPARAM)g_testShortcutVk, 0);
+            return 0;
+        }
+
+        if (wParam == TEST_MENU_TIMER) {
+            KillTimer(hwnd, TEST_MENU_TIMER);
+            agbLog(AGB_LOG_SHELL, "test: cancelling the host menu (pid=%lu)",
+                   (unsigned long)GetCurrentProcessId());
+            uiMenuHostCancel();
             return 0;
         }
 
@@ -15579,6 +15596,28 @@ void shellStateStatus(const char* text)
     updateStatus();
 }
 
+int shellStateMenuShow(void* uiMenu, int x, int y,
+                       void (*done)(void* ctx, int id), void* ctx)
+{
+    if (!uiMenu || !g_cur || !g_hwnd)
+        return SHELL_ERR_BAD_KEY;
+
+    /* Non-modal: returns as soon as the popup is on screen. The choice arrives
+     * in shellProcInner as UI_MENU_MSG_DONE and is delivered there. */
+    return uiMenuHostShow(&CHROME->theme, (const UiMenu*)uiMenu, x, y,
+                          UI_MENU_ALIGN_LEFT, g_hwnd, done, ctx)
+               ? 0
+               : SHELL_ERR_UNSUPPORTED;
+}
+
+/* Menu completion used by the AGB_TEST_SHELL_MENU hook. */
+static void testMenuDone(void* ctx, int id)
+{
+    (void)ctx;
+    agbLog(AGB_LOG_SHELL, "test: menu done id=%d (pid=%lu)", id,
+           (unsigned long)GetCurrentProcessId());
+}
+
 int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, int show)
 {
     MSG msg;
@@ -15976,6 +16015,27 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
      * shell is up (profile + store open). AGB_TEST_SHELL_API=1 asserts it. */
     if (getenv("AGB_TEST_SHELL_API"))
         shellApiSelfTest();
+
+    /* Test hook: the host menu is asynchronous. Showing it must return before
+     * the menu is dismissed - the "after show" line comes before "menu done". */
+    if (getenv("AGB_TEST_SHELL_MENU")) {
+        static const ShellMenuItem items[] = {
+            { "First", NULL, 1, 0, -1 },
+            { NULL, NULL, 0, 0, -1 },
+            { "Second", "Ctrl+S", 2, 0, -1 },
+            { "Disabled", NULL, 3, SHELL_MENU_ITEM_DISABLED, -1 },
+        };
+        const ShellHost* host = shellHostTable();
+
+        agbLog(AGB_LOG_SHELL, "test: menu show -> %d (pid=%lu)",
+               host->menu(host->user, items,
+                          (int)(sizeof(items) / sizeof(items[0])), 200, 200,
+                          testMenuDone, NULL),
+               (unsigned long)GetCurrentProcessId());
+        agbLog(AGB_LOG_SHELL, "test: after show (pid=%lu)",
+               (unsigned long)GetCurrentProcessId());
+        SetTimer(g_hwnd, TEST_MENU_TIMER, 400, NULL);
+    }
 
     agbLog(AGB_LOG_SHELL, "entering message loop");
 

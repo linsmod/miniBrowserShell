@@ -36,11 +36,12 @@ $page = Join-Path $work 'page.html'
 "https://legacy.example/bm`tLegacy Bookmark" | Set-Content -Encoding UTF8 (Join-Path $profile 'bookmarks.txt')
 'https://legacy.example/session' | Set-Content -Encoding UTF8 (Join-Path $profile 'session.txt')
 
-function Run-Shell([switch]$selfTest) {
+function Run-Shell([switch]$selfTest, [switch]$menu) {
     $before = if (Test-Path $log) { (Get-Content $log).Count } else { 0 }
 
     $env:AGB_SHELL_HIDDEN = '1'
     if ($selfTest) { $env:AGB_TEST_SHELL_API = '1' }
+    if ($menu) { $env:AGB_TEST_SHELL_MENU = '1' }
     $shell = Start-Process -FilePath $exe `
         -ArgumentList @('--userdata', $profile, ('file:///' + ($page -replace '\\', '/'))) `
         -WorkingDirectory $work -PassThru -WindowStyle Hidden
@@ -50,7 +51,7 @@ function Run-Shell([switch]$selfTest) {
         $alive = -not $shell.HasExited
     } finally {
         if (-not $shell.HasExited) { Stop-Process -Id $shell.Id -Force -ErrorAction SilentlyContinue }
-        Remove-Item Env:AGB_SHELL_HIDDEN, Env:AGB_TEST_SHELL_API -ErrorAction SilentlyContinue
+        Remove-Item Env:AGB_SHELL_HIDDEN, Env:AGB_TEST_SHELL_API, Env:AGB_TEST_SHELL_MENU -ErrorAction SilentlyContinue
     }
 
     $lines = @()
@@ -110,6 +111,17 @@ if ($text2 -notmatch 'history: \d+ loaded from the store') {
 }
 if ($text2 -notmatch 'bookmarks: 1 loaded from the store') {
     $problems += 'second run: the bookmark did not survive the restart'
+}
+
+# The host menu is asynchronous: showing it must return before it is dismissed.
+$three = Run-Shell -menu
+if (-not $three.Alive) { $problems += 'menu run: the shell exited' }
+$text3 = ($three.Lines -join "`n")
+if ($text3 -notmatch 'test: menu show -> 0') { $problems += 'menu: the host menu was not shown' }
+if ($text3 -notmatch 'test: after show') { $problems += 'menu: showing the menu blocked the caller' }
+if ($text3 -notmatch 'test: menu done id=0') { $problems += 'menu: the completion never ran' }
+if ($text3 -notmatch '(?s)test: after show.*test: menu done') {
+    $problems += 'menu: the completion ran before the show call returned (still modal?)'
 }
 
 $crash = Get-ChildItem $work -Filter 'agb_crash*.txt' -ErrorAction SilentlyContinue

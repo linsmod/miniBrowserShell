@@ -32,4 +32,26 @@
 int uiMenuHostRun(const UiTheme* theme, const UiMenu* root, int x, int y,
                   UiMenuAlign align, HWND owner, POINT* reopen_at);
 
+/*
+ * Non-modal variant: shows the same popup and returns immediately (1 shown,
+ * 0 failed). The menu then lives on its own window and the shell keeps pumping;
+ * `done(ctx, id)` is called once from the owner window's message handling with
+ * the chosen id, 0 when dismissed, or UI_MENU_REOPEN for a dismissing right
+ * click. No nested message loop runs on the caller's stack.
+ *
+ * Only one non-modal menu may be up at a time; uiMenuHostCancel() closes it
+ * without a choice (Escape / test teardown).
+ */
+int uiMenuHostShow(const UiTheme* theme, const UiMenu* root, int x, int y,
+                   UiMenuAlign align, HWND owner,
+                   void (*done)(void* ctx, int id), void* ctx);
+void uiMenuHostCancel(void);
+
+/* Called by the owner when UI_MENU_MSG_DONE arrives: runs the completion. */
+void uiMenuHostDeliver(int id);
+
+/* The owner window receives this when a non-modal menu finished; wParam is the
+ * chosen id (0, a command id, or UI_MENU_REOPEN). */
+#define UI_MENU_MSG_DONE (WM_APP + 0x71)
+
 #endif /* AGAVE_UI_MENU_HOST_H */

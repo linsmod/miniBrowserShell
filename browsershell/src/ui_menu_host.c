@@ -49,6 +49,13 @@ typedef struct {
 static UiMenuHost* g_menuHost;
 static int g_menuClassReady;
 
+/* Non-modal menu state (see uiMenuHostShow at the bottom of this file). */
+static void (*g_asyncDone)(void* ctx, int id);
+static void* g_asyncCtx;
+static HWND  g_asyncOwner;
+
+static void hostFinishAsync(void);
+
 static void hostDestroySurface(UiMenuHost* host)
 {
     if (host->bitmap) {
@@ -222,6 +229,66 @@ static void hostDismiss(UiMenuHost* host, int chosen)
 
     host->chosen = chosen;
     host->done = 1;
+
+    /* Async mode: close from a message instead of a nested loop, so the click
+     * handler never destroys the window it is running on. */
+    if (g_asyncDone && host->hwnd)
+        PostMessageW(host->hwnd, UI_MENU_MSG_DONE, 0, 0);
+}
+
+/* ------------------------------------------------------------------------- */
+/* non-modal menu (no nested message loop)                                   */
+/* ------------------------------------------------------------------------- */
+
+/* Closes the popup, restores capture/focus and frees the host. Returns the
+ * chosen id (or UI_MENU_REOPEN). */
+static int hostTeardown(UiMenuHost* host)
+{
+    int chosen;
+
+    if (!host)
+        return 0;
+
+    chosen = host->chosen;
+
+    if (host->has_capture && host->hwnd && GetCapture() == host->hwnd)
+        ReleaseCapture();
+
+    host->shown = 0;
+
+    if (host->hwnd)
+        DestroyWindow(host->hwnd);
+
+    host->hwnd = NULL;
+
+    if (g_menuHost == host)
+        g_menuHost = NULL;
+
+    if (host->previous_focus && IsWindow(host->previous_focus))
+        SetFocus(host->previous_focus);
+
+    hostDestroySurface(host);
+    free(host);
+
+    return chosen;
+}
+
+/* Called from the menu window's own proc once it is done: moving the popup
+ * destruction out of the click handler keeps DestroyWindow out of a mouse
+ * message, and the owner window reports the choice on its own stack. */
+static void hostFinishAsync(void)
+{
+    int chosen;
+    HWND owner = g_asyncOwner;
+
+    chosen = hostTeardown(g_menuHost);
+
+    g_asyncOwner = NULL;
+
+    /* The completion stays pending until the owner handles UI_MENU_MSG_DONE:
+     * clearing it here would drop the callback. */
+    if (owner)
+        PostMessageW(owner, UI_MENU_MSG_DONE, (WPARAM)chosen, 0);
 }
 
 static LRESULT CALLBACK menuHostProc(HWND hwnd, UINT message, WPARAM wParam,
@@ -326,6 +393,12 @@ static LRESULT CALLBACK menuHostProc(HWND hwnd, UINT message, WPARAM wParam,
 
     case WM_ERASEBKGND:
         return 1;
+
+    /* The popup finished (async mode): tear it down and tell the owner, which
+     * runs the completion on its own stack. */
+    case UI_MENU_MSG_DONE:
+        hostFinishAsync();
+        return 0;
 
     default:
         break;
@@ -468,4 +541,120 @@ int uiMenuHostRun(const UiTheme* theme, const UiMenu* root, int x, int y,
     hostDestroySurface(&host);
 
     return host.chosen;
+}
+
+/* --- non-modal ----------------------------------------------------------------- */
+
+int uiMenuHostShow(const UiTheme* theme, const UiMenu* root, int x, int y,
+                   UiMenuAlign align, HWND owner,
+                   void (*done)(void* ctx, int id), void* ctx)
+{
+    UiMenuHost* host;
+    UiRect work;
+    HMONITOR monitor;
+    MONITORINFO info;
+    POINT point;
+    HINSTANCE instance;
+    UiRect bounds;
+    int margin;
+    int width;
+    int height;
+
+    if (!theme || !root || !done)
+        return 0;
+
+    if (g_menuHost)
+        return 0;   /* one non-modal menu at a time */
+
+    host = (UiMenuHost*)calloc(1, sizeof(*host));
+    if (!host)
+        return 0;
+
+    host->theme = theme;
+
+    point.x = x;
+    point.y = y;
+
+    monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+    memset(&info, 0, sizeof(info));
+    info.cbSize = sizeof(info);
+
+    if (monitor && GetMonitorInfoW(monitor, &info)) {
+        work = uiRectMake(info.rcWork.left, info.rcWork.top,
+                          info.rcWork.right - info.rcWork.left,
+                          info.rcWork.bottom - info.rcWork.top);
+    } else {
+        work = uiRectMake(0, 0, GetSystemMetrics(SM_CXSCREEN),
+                          GetSystemMetrics(SM_CYSCREEN));
+    }
+
+    uiMenuSessionBegin(&host->session, root, theme, x, y, align, &work);
+
+    if (host->session.count <= 0) {
+        free(host);
+        return 0;
+    }
+
+    instance = GetModuleHandleW(NULL);
+
+    if (!menuClassReady(instance)) {
+        free(host);
+        return 0;
+    }
+
+    bounds = uiMenuSessionBounds(&host->session);
+    margin = uiThemeScale(theme, 2);
+    width = bounds.w + margin * 2;
+    height = bounds.h + margin * 2;
+
+    host->hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                                 UI_MENU_CLASS, L"", WS_POPUP,
+                                 bounds.x - margin, bounds.y - margin,
+                                 width, height, owner, NULL, instance, NULL);
+
+    if (!host->hwnd) {
+        free(host);
+        return 0;
+    }
+
+    g_menuHost = host;
+    SetWindowLongPtrW(host->hwnd, GWLP_USERDATA, (LONG_PTR)host);
+
+    hostRender(host);
+
+    host->previous_focus = GetFocus();
+    ShowWindow(host->hwnd, SW_SHOWNOACTIVATE);
+    host->shown = 1;
+
+    if (SetCapture(host->hwnd))
+        host->has_capture = 1;
+
+    SetFocus(host->hwnd);
+
+    g_asyncDone = done;
+    g_asyncCtx = ctx;
+    g_asyncOwner = owner;
+
+    return 1;
+}
+
+void uiMenuHostCancel(void)
+{
+    if (!g_menuHost)
+        return;
+
+    hostDismiss(g_menuHost, 0);
+}
+
+/* Called by the owner window when UI_MENU_MSG_DONE arrives. */
+void uiMenuHostDeliver(int id)
+{
+    void (*done)(void* ctx, int id) = g_asyncDone;
+    void* ctx = g_asyncCtx;
+
+    g_asyncDone = NULL;
+    g_asyncCtx = NULL;
+
+    if (done)
+        done(ctx, id);
 }
