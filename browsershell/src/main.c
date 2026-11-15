@@ -309,10 +309,11 @@ enum { FOCUS_PAGE = 0, FOCUS_ADDRESS, FOCUS_FIND, FOCUS_CHROME };
 
 static int g_focusOwner = FOCUS_PAGE;
 
-/* AGB_SHELL_UI_EDIT=1: the address pill is painted and edited by the UI layer
- * (UiTextEdit) instead of hosting the native EDIT. Opt-in while the input path
- * is finished; the native field stays the fallback. */
-static int g_uiEditMode;
+/* The address and find fields are UiTextEdit: the shells paints and edits them
+ * itself, no native EDIT is focused (T5 of docs/todo-framebuffer-migration.md).
+ * The flag stays so the dead native-EDIT scaffolding is easy to find while it is
+ * being deleted. */
+static int g_uiEditMode = 1;
 
 /* AGB_TEST_UI_EDIT: URL typed by the headless hook (see WinMain). */
 static char g_testUiEditText[MAX_PATH_CHARS];
@@ -14801,13 +14802,7 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
     atexit(shellExitTrace);
     g_instance = instance;
 
-    {
-        /* Offscreen address field: opt-in while the input path is finished. */
-        const char* uiEdit = getenv("AGB_SHELL_UI_EDIT");
-
-        g_uiEditMode = (uiEdit && uiEdit[0] &&
-                        !(uiEdit[0] == '0' && uiEdit[1] == 0)) ? 1 : 0;
-    }
+    /* The address/find fields are UiTextEdit (see g_uiEditMode). */
     {
         char logPath[MAX_PATH];
 

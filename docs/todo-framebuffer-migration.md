@@ -162,7 +162,7 @@ framebuffer 已有真实首帧（`fbPainted` + 尺寸），可以按“当前尺
 | T2 输入/IME 人工验证 | 未开始 |
 | T3 has_frame | 完成（2026-11-15）：framebuffer 下 `has_frame` = 当前尺寸的首帧是否到达；resize 会清掉该标记，`request_frame` 用一次 `mbResize` 催促；offline 视图恒为 1（没有帧可等）。回归：`--ui-shot` 194/194、`tabsearch-live-check`、`newtab-open-check`、`offline-mode-check` |
 | T4 删 windowed | 完成（2026-11-15）：`AGB_SHELL_VIEW`、`mbCreateWebWindowEx`、`mbGetHostHWND`、`originalProc` 全部删除；宿主窗口类就是 `mbvViewProc`。回归：`--ui-shot` 194/194、`offline-mode-check`、`newtab-check`、`settings-check`、`tabsearch-live-check` |
-| T5 删原生 EDIT | 未开始 |
+| T5 删原生 EDIT | 进行中（2026-11-15）：`g_uiEditMode` 改为默认开启，`AGB_SHELL_UI_EDIT` 环境变量删除；地址/查找字段现在在两种引擎下都由 `UiTextEdit` 绘制与编辑。原生 EDIT 仍被创建但只作为隐藏的文本 holder，删除其创建/`WM_CTLCOLOREDIT`/`pillEditProc`/`applyEditFonts` 等约 50 处代码是下一步（T5b）。已知风险：T1 的引擎侧按键不稳定现在会影响默认路径 |
 | T6 vtable | 未开始 |
 | T7 B3/B5/B7/B8 | 未开始 |
 | T8 文档/基础设施 | 未开始 |
