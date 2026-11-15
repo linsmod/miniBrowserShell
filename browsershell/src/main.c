@@ -5276,7 +5276,8 @@ static void doFind(int forward)
 
     /* The engine gives no "hits" back; the page's find script reports the
      * counter over "__agb_findcount__" once it has counted the matches. */
-    agbLog(AGB_LOG_SHELL, "find text='%s' forward=%d", text, forward);
+    agbLog(AGB_LOG_SHELL, "find text='%s' forward=%d (pid=%lu)", text, forward,
+           (unsigned long)GetCurrentProcessId());
     agave_webview_search(tab->view, text, forward, 0);
 }
 
@@ -6656,6 +6657,23 @@ static void onChromeTabSearch(void* user)
     toggleTabSearchPopup();
 }
 
+/* Repaint the address pill now, not "when the queue goes idle".
+ *
+ * WM_PAINT is only synthesized when there is no other message waiting, and the
+ * engine keeps this thread inside its own nested pumps (its _TimerWindowClass_
+ * stream) - the pill then sat unpainted while the typed text piled up in the
+ * field, and everything appeared at once as soon as the pointer moved. The field
+ * is pure shell state, so painting it from right here is safe and makes the
+ * caret follow the typing. */
+static void addressFieldRepaint(ShellWindow* win)
+{
+    if (!win || !win->hwnd)
+        return;
+
+    InvalidateRect(win->hwnd, &win->chrome.toolbar.address, FALSE);
+    UpdateWindow(win->hwnd);
+}
+
 /* Hands the keyboard to the address pill: the shell keeps it, paints the text
  * from UiTextEdit and forwards keys itself. */
 static void focusAddressField(ShellWindow* win)
@@ -6680,7 +6698,7 @@ static void focusAddressField(ShellWindow* win)
 
     /* The shell window owns the keys now; the page was told to drop focus. */
     SetFocus(win->hwnd);
-    InvalidateRect(win->hwnd, &win->chrome.toolbar.address, FALSE);
+    addressFieldRepaint(win);
 }
 
 /* Escape / submit: drop the edit, show the URL the tab is really on, hand the
@@ -6693,7 +6711,7 @@ static void closeAddressField(ShellWindow* win)
     win->addressActive = 0;
     win->chrome.address_field = NULL;
     uiTextEditSetComposition(&win->addressEdit, NULL);
-    InvalidateRect(win->hwnd, &win->chrome.toolbar.address, FALSE);
+    addressFieldRepaint(win);
     PostMessageA(win->hwnd, SHELL_RESTORE_PAGE_FOCUS, 0, 0);
 }
 
@@ -6799,7 +6817,7 @@ static void addressCopy(ShellWindow* win, int cut)
 
     if (cut) {
         uiTextEditDelete(&win->addressEdit);
-        InvalidateRect(win->hwnd, &win->chrome.toolbar.address, FALSE);
+        addressFieldRepaint(win);
     }
 }
 
@@ -6816,12 +6834,12 @@ static void addressFieldComposition(ShellWindow* win, const char* utf8, int comm
         uiTextEditSetComposition(&win->addressEdit, NULL);
 
         if (utf8 && utf8[0] && uiTextEditInsert(&win->addressEdit, utf8))
-            InvalidateRect(win->hwnd, &win->chrome.toolbar.address, FALSE);
+            addressFieldRepaint(win);
         else
-            InvalidateRect(win->hwnd, &win->chrome.toolbar.address, FALSE);
+            addressFieldRepaint(win);
     } else {
         uiTextEditSetComposition(&win->addressEdit, utf8);
-        InvalidateRect(win->hwnd, &win->chrome.toolbar.address, FALSE);
+        addressFieldRepaint(win);
     }
 }
 
@@ -6938,7 +6956,7 @@ static void addressFieldKey(ShellWindow* win, UINT message, WPARAM key)
 
         if (uiTextEditKey(&win->addressEdit, 0, (unsigned)key, 0, 0) ==
             UI_TEXTEDIT_ACTION_CHANGED)
-            InvalidateRect(win->hwnd, &win->chrome.toolbar.address, FALSE);
+            addressFieldRepaint(win);
 
         return;
     }
@@ -6956,7 +6974,7 @@ static void addressFieldKey(ShellWindow* win, UINT message, WPARAM key)
     switch (action) {
     case UI_TEXTEDIT_ACTION_CHANGED:
     case UI_TEXTEDIT_ACTION_CARET:
-        InvalidateRect(win->hwnd, &win->chrome.toolbar.address, FALSE);
+        addressFieldRepaint(win);
         break;
 
     case UI_TEXTEDIT_ACTION_SUBMIT: {
@@ -6992,7 +7010,7 @@ static void addressFieldKey(ShellWindow* win, UINT message, WPARAM key)
 
         if (clipboardReadText(text, sizeof(text)) &&
             uiTextEditInsert(&win->addressEdit, text))
-            InvalidateRect(win->hwnd, &win->chrome.toolbar.address, FALSE);
+            addressFieldRepaint(win);
         break;
     }
 
@@ -7021,6 +7039,40 @@ static LRESULT CALLBACK shellProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM
 
 static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
+    /* The offscreen address/find fields own the keyboard while active, and this
+     * has to live in the window proc - not in the message loop. The engine runs
+     * its own nested pumps (its _TimerWindowClass_ / focus work), and messages
+     * dispatched from those never pass through our GetMessage() loop, so keys
+     * handled there were silently dropped
+     * (issues/ui-edit-focus-deadlock.md: the UI thread answered, the typed keys
+     * were gone). The fields are pure state, so handling a key here is safe from
+     * any pump. */
+    if (g_cur && (message == WM_CHAR || message == WM_KEYDOWN)) {
+        if (g_cur->addressActive) {
+            addressFieldKey(g_cur, message, wParam);
+            return 0;
+        }
+
+        if (g_cur->findActive && g_findVisible) {
+            findFieldKey(g_cur, message, wParam);
+            return 0;
+        }
+    }
+
+    if (g_cur &&
+        (message == WM_IME_STARTCOMPOSITION || message == WM_IME_COMPOSITION ||
+         message == WM_IME_ENDCOMPOSITION)) {
+        if (g_cur->addressActive) {
+            addressFieldIme(g_cur, message, lParam);
+            return 0;
+        }
+
+        if (g_cur->findActive && g_findVisible) {
+            findFieldIme(g_cur, message, lParam);
+            return 0;
+        }
+    }
+
     switch (message) {
     case SHELL_RESTORE_PAGE_FOCUS:
         if (!g_cur || !g_cur->addressActive)
@@ -15264,39 +15316,10 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
         if (win)
             g_cur = win;
 
-        /* The offscreen address field owns every key while it is active: no
-         * native EDIT is focused, so the messages land on the shell window.
-         * Route them into the field instead of the page. */
-        if (g_cur && g_cur->addressActive &&
-            (msg.message == WM_CHAR || msg.message == WM_KEYDOWN)) {
-            addressFieldKey(g_cur, msg.message, msg.wParam);
-            continue;
-        }
-
-        /* The offscreen find field owns the keys while it is active. */
-        if (g_cur && g_cur->findActive && g_findVisible &&
-            (msg.message == WM_CHAR || msg.message == WM_KEYDOWN)) {
-            findFieldKey(g_cur, msg.message, msg.wParam);
-            continue;
-        }
-
-        if (g_cur && g_cur->findActive && g_findVisible &&
-            (msg.message == WM_IME_STARTCOMPOSITION ||
-             msg.message == WM_IME_COMPOSITION ||
-             msg.message == WM_IME_ENDCOMPOSITION)) {
-            findFieldIme(g_cur, msg.message, msg.lParam);
-            continue;
-        }
-
-        /* IME while the field is active: compose in the field, insert the
-         * committed result. */
-        if (g_cur && g_cur->addressActive &&
-            (msg.message == WM_IME_STARTCOMPOSITION ||
-             msg.message == WM_IME_COMPOSITION ||
-             msg.message == WM_IME_ENDCOMPOSITION)) {
-            addressFieldIme(g_cur, msg.message, msg.lParam);
-            continue;
-        }
+        /* The offscreen address/find fields take their keys in shellProcInner,
+         * not here: the engine's nested message pumps dispatch to the window
+         * without passing through this loop (issues/ui-edit-focus-deadlock.md).
+         * Field *mouse* handling stays below, next to the other pill geometry. */
 
         /* The offscreen address field owns the mouse inside the pill too: a
          * click places the caret, dragging selects. A click outside drops the
