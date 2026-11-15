@@ -10,7 +10,8 @@
 #   1. AGB_SHELL_NULL=1        -> null backend, no page window, surface renders.
 #   2. saved engine=null       -> same, the setting survives a restart.
 #   3. saved engine=offline    -> still the null backend (old pref name).
-#   4. saved engine=engine     -> the real engine, one page window, no null log.
+#   4. saved engine=engine     -> the real engine, still no page window (its
+#                                 frame is a layer in the shell, B7 P2).
 #
 # Headless: hidden shell, a local page URL, no desktop input. The page surface is
 # dumped through the same paint path the window uses (AGB_TEST_NULL_DUMP).
@@ -53,7 +54,8 @@ public static class Win {
         return found;
     }
 
-    /* The engine backend puts a framebuffer host window under the shell. */
+    /* No backend has a page window any more: the shell paints every frame.
+     * Counting them is how the old architecture would show up again. */
     public static int CountPageWindows(IntPtr parent) {
         int count = 0;
         EnumChildWindows(parent, delegate (IntPtr hwnd, IntPtr param) {
@@ -166,7 +168,8 @@ if (-not $four) { exit 1 }
 if ($four.NullBackend -ne 0) { $problems += 'saved engine=engine: the null backend was selected' }
 if ($four.NullCalls -ne 0) { $problems += 'saved engine=engine: the null engine was called' }
 if ($four.Tabs -lt 1) { $problems += 'saved engine=engine: no tab was created' }
-if ($four.PageWindows -lt 1) { $problems += 'saved engine=engine: the page has no host window' }
+# The engine paints into the shell's backing store too (B7 P2): no page window.
+if ($four.PageWindows -ne 0) { $problems += "saved engine=engine: $($four.PageWindows) page window(s) existed" }
 
 # Dependency check: the backend's own check_deps() runs right after loading; a
 # failure must be named and the host must fall back instead of showing a blank
@@ -177,7 +180,7 @@ Remove-Item Env:AGB_TEST_BACKEND_DEPS_FAIL -ErrorAction SilentlyContinue
 if (-not $five) { exit 1 }
 if ($five.DepsFail -lt 1) { $problems += 'deps failure: the backend reason was never logged' }
 if ($five.Fallback -lt 1) { $problems += 'deps failure: the host did not fall back to the built-in engine' }
-if ($five.PageWindows -lt 1) { $problems += 'deps failure: the fallback engine has no page window' }
+if ($five.PageWindows -ne 0) { $problems += "deps failure: $($five.PageWindows) page window(s) existed" }
 
 "env null:            null-log=$($one.NullBackend) calls=$($one.NullCalls) page-windows=$($one.PageWindows) surface=$($one.PngBytes)B"
 "saved engine=null:   null-log=$($two.NullBackend) page-windows=$($two.PageWindows)"

@@ -52,6 +52,7 @@ $suite = @(
     'favicon-check',
     'window-leak-check',
     'page-input-check',
+    'page-layer-check',
     'backend-abi-check',
     'agave-internal-page-check'
 )

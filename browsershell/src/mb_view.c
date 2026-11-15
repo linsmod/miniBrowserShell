@@ -107,8 +107,9 @@ typedef struct MbDownload MbDownload;
 
 struct MbView {
     mbWebView            wv;
-    HWND                 hwnd;       /* our host window; the engine has none */
-    HWND                 backdrop;   /* opaque fill until the first frame */
+    /* Message-only window: receives what the engine posts to this thread. It is
+     * never on screen - the shell paints the framebuffer (B7 P2). */
+    HWND                 hwnd;
     const ShellHost*     host;       /* shell services, may be NULL */
     HWND                 parent;
     AgaveWebViewCallback cb;
@@ -196,25 +197,8 @@ struct MbDownload {
     int         error;
 };
 
-static void registerBackdropClass(void)
-{
-    static int registered;
-    WNDCLASSEXW wc;
-
-    if (registered)
-        return;
-    registered = 1;
-
-    memset(&wc, 0, sizeof(wc));
-    wc.cbSize = sizeof(wc);
-    wc.lpfnWndProc = DefWindowProcW;
-    wc.hInstance = GetModuleHandleW(NULL);
-    /* Debug colour: a tab whose page has not painted its first frame shows this
-     * vivid magenta, so the backdrop is easy to spot. */
-    wc.hbrBackground = CreateSolidBrush(RGB(255, 0, 255));
-    wc.lpszClassName = L"MiniShellViewBackdrop";
-    RegisterClassExW(&wc);
-}
+/* No page window and no backdrop: the shell's backing store owns every pixel
+ * (B7 P2), so there is no hole to fill. */
 
 static char        g_profileDir[MBV_PROFILE_MAX];
 static mbSettings* g_mbSettings;
@@ -486,14 +470,17 @@ static void MB_CALL_TYPE mbvOnPaintUpdated(mbWebView wv, void* param,
         }
     }
 
-    if (v->hwnd) {
+    /* The frame is a layer in the host window, so that is what has to repaint.
+     * v->rect is in parent client coordinates; a message-only window would
+     * swallow the invalidation. */
+    if (v->parent) {
         RECT rect;
 
-        rect.left = x;
-        rect.top = y;
-        rect.right = x + cx;
-        rect.bottom = y + cy;
-        InvalidateRect(v->hwnd, &rect, FALSE);
+        rect.left = v->rect.left + x;
+        rect.top = v->rect.top + y;
+        rect.right = rect.left + cx;
+        rect.bottom = rect.top + cy;
+        InvalidateRect(v->parent, &rect, FALSE);
     }
 }
 
@@ -2159,6 +2146,12 @@ static LRESULT CALLBACK mbvViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 mbKillFocus(v->wv);
                 v->engineFocused = 0;
             }
+
+            /* There is no page window to send WM_SETFOCUS/WM_KILLFOCUS (B7 P2),
+             * so the host learns about the keyboard owner from here - the same
+             * notification, from the path that actually applies it. */
+            if (v->cb.on_focus)
+                v->cb.on_focus((AgaveWebView*)v, wp ? 1 : 0, v->user);
         }
         return 0;
 
@@ -2387,14 +2380,8 @@ static AgaveWebView* viewCreate(void* parent, int x, int y, int width, int heigh
 
     trace("create begin parent=%p rect=%d,%d %dx%d", (void*)v->parent, x, y, width, height);
 
-    /* miniblink's control window shows the desktop through until its first
-     * frame.  An opaque sibling underneath keeps a slow/never-loading page
-     * from looking like a hole in the window. */
-    registerBackdropClass();
-    v->backdrop = CreateWindowExW(0, L"MiniShellViewBackdrop", L"",
-                                  WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
-                                  x, y, width, height, v->parent, NULL,
-                                  GetModuleHandleW(NULL), NULL);
+    /* The page is a layer in the shell's backing store, so nothing here shows a
+     * hole until the first frame: the DIB starts out opaque white. */
 
     /* The control paints nothing until its first frame, and the shell's own
      * surface is clipped around it (WS_CLIPCHILDREN) - so an untouched page
@@ -2411,10 +2398,14 @@ static AgaveWebView* viewCreate(void* parent, int x, int y, int width, int heigh
 
     if (v->wv) {
         registerHostViewClass();
-        v->hwnd = CreateWindowExW(0, L"MiniShellViewHost", L"",
-                                  WS_CHILD | WS_CLIPSIBLINGS | WS_VISIBLE,
-                                  x, y, width, height, v->parent, NULL,
-                                  GetModuleHandleW(NULL), NULL);
+        /* The engine posts its callbacks to a window of this thread, so the view
+         * still needs one - but it must not be part of the visible tree any
+         * more: the shell owns the window and paints the frame (B7 P2). A
+         * message-only window is exactly that: instantiable, message-capable,
+         * and never on screen. */
+        v->hwnd = CreateWindowExW(0, L"MiniShellViewHost", L"", 0,
+                                  0, 0, 0, 0,
+                                  HWND_MESSAGE, NULL, GetModuleHandleW(NULL), NULL);
     }
 
     if (!v->wv || !v->hwnd) {
@@ -2423,8 +2414,6 @@ static AgaveWebView* viewCreate(void* parent, int x, int y, int width, int heigh
                (unsigned long)GetLastError());
         if (v->wv)
             mbDestroyWebView(v->wv);
-        if (v->backdrop)
-            DestroyWindow(v->backdrop);
         free(v);
         return NULL;
     }
@@ -2451,9 +2440,6 @@ static AgaveWebView* viewCreate(void* parent, int x, int y, int width, int heigh
     /* Explicit: the hole in the shell's surface must be filled by the engine,
      * not composited away. */
     mbSetTransparent(v->wv, FALSE);
-    if (v->backdrop)
-        SetWindowPos(v->hwnd, HWND_TOP, 0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     v->rect.left = x;
     v->rect.top = y;
     v->rect.right = x + width;
@@ -2547,12 +2533,13 @@ static void viewFinishDestroy(MbView* v)
         mbStopLoading(v->wv);
         mbDestroyWebView(v->wv);
         v->wv = NULL;
-        v->hwnd = NULL;
     }
 
-    if (v->backdrop) {
-        DestroyWindow(v->backdrop);
-        v->backdrop = NULL;
+    /* The message-only window has no parent to take it down with: destroy it
+     * explicitly, after the engine (which posts to it) has stopped. */
+    if (v->hwnd) {
+        DestroyWindow(v->hwnd);
+        v->hwnd = NULL;
     }
 
     viewRelease(v);
@@ -2579,8 +2566,6 @@ void mbv_destroy(AgaveWebView* view)
         v->destroyPending = 1;
         mbStopLoading(v->wv);
         mbShowWindow(v->wv, FALSE);
-        if (v->backdrop)
-            ShowWindow(v->backdrop, SW_HIDE);
         return;
     }
 
@@ -2626,22 +2611,20 @@ void mbv_set_rect(AgaveWebView* view, int x, int y, int width, int height)
     v->rect.right = x + width;
     v->rect.bottom = y + height;
 
-    if (v->backdrop)
-        SetWindowPos(v->backdrop, NULL, x, y, width, height,
-                     SWP_NOZORDER | SWP_NOACTIVATE);
-
     viewFramebufferResize(v, width, height);
 
-    /* mbResize handles miniblink's internal size; MoveWindow places the host
-     * window. In framebuffer mode mbResize is what resizes the frame buffer. */
-    SetWindowPos(v->hwnd, NULL, x, y, width, height,
-                 SWP_NOZORDER | SWP_NOACTIVATE);
+    /* The DIB is the surface (the host paints it); the message-only window has
+     * no place or size of its own, so only the engine gets resized. */
     mbResize(v->wv, width, height);
 }
 
 void* mbv_hwnd(AgaveWebView* view)
 {
-    return view ? ((MbView*)view)->hwnd : NULL;
+    /* No page window: the shell owns the only window and paints the frame as a
+     * layer. Hosts that used this to focus or to hit-test the page now own the
+     * window themselves (set_focus/kill_focus + agave_webview_input_*). */
+    (void)view;
+    return NULL;
 }
 
 /* minishell://settings: a static page whose controls talk to the shell over the
@@ -3086,8 +3069,6 @@ void mbv_set_visible(AgaveWebView* view, int visible)
         return;
     v->visible = visible ? 1 : 0;
     mbShowWindow(v->wv, v->visible);
-    if (v->backdrop)
-        ShowWindow(v->backdrop, v->visible ? SW_SHOWNA : SW_HIDE);
 }
 
 void mbv_request_frame(AgaveWebView* view)
@@ -3143,25 +3124,31 @@ int mbv_paint_to(AgaveWebView* view, void* hdc, int width, int height)
     if (!v || !hdc || !v->wv || v->destroying)
         return 0;
 
-    /* Window-mode views keep their backing store in a DC, which is valid even
-     * when the window is hidden - exactly what the headless probe needs.
-     * PrintWindow on a hidden miniblink control just returns black. */
+    /* The view's own DIB is the surface: the engine's paint callback filled it
+     * and it survives a hidden view, which is what the shell paints and what
+     * the headless probe captures. Copy the overlapping part 1:1; the caller
+     * clips to the area it wants. */
+    if (v->fbDc && v->fbW > 0 && v->fbH > 0) {
+        int w = width < v->fbW ? width : v->fbW;
+        int h = height < v->fbH ? height : v->fbH;
+
+        if (w > 0 && h > 0)
+            BitBlt((HDC)hdc, 0, 0, w, h, v->fbDc, 0, 0, SRCCOPY);
+
+        return 1;
+    }
+
+    /* No frame buffer yet (created but never sized): fall back to the engine's
+     * mirror, which is the only other surface that can hold pixels. */
     src = mbGetLockedViewDC(v->wv);
     if (!src)
         return 0;
 
     memset(&rc, 0, sizeof(rc));
 
-    /* Copy the client rect 1:1: the mirror buffer is the size of the control, so
-     * the capture shows exactly what the window shows. */
-    {
-        RECT client;
-
-        if (v->hwnd && GetClientRect(v->hwnd, &client) &&
-            client.right > 0 && client.bottom > 0) {
-            rc.w = (int)(client.right - client.left);
-            rc.h = (int)(client.bottom - client.top);
-        }
+    if (width > 0 && height > 0) {
+        rc.w = width;
+        rc.h = height;
     }
 
     if (rc.w <= 0 || rc.h <= 0)
@@ -3204,9 +3191,8 @@ void mbv_set_focus(AgaveWebView* view)
     if (!v || v->destroying)
         return;
 
-    if (v->hwnd && GetFocus() != v->hwnd)
-        SetFocus(v->hwnd);
-
+    /* The view has no window that could take the keyboard: the shell keeps it
+     * and forwards the keys (agave_webview_input_key). */
     viewPostFocus(v, 1);
 }
 
@@ -3218,9 +3204,6 @@ void mbv_kill_focus(AgaveWebView* view)
     MbView* v = (MbView*)view;
     if (!v || v->destroying)
         return;
-
-    if (v->hwnd && GetFocus() == v->hwnd)
-        SetFocus(NULL);
 
     viewPostFocus(v, 0);
 }

@@ -3,10 +3,9 @@
 #
 # The shell window is a DWM-extended-frame window: its client area covers the
 # whole window, so the resize border is an area inside the client that the
-# shell's WM_NCHITTEST turns into HTLEFT/HTBOTTOM/... The page is a child
-# control and covers that strip too; the control reports it as HTTRANSPARENT so
-# the hit test falls through to the shell, which starts the resize. Rendering
-# gives up no pixels.
+# shell's WM_NCHITTEST turns into HTLEFT/HTBOTTOM/... The page is a layer in
+# that client area (B7 P2): there is no child window that could take the strip,
+# so the hit test always ends at the shell. Rendering gives up no pixels.
 #
 # The window starts hidden (AGB_SHELL_HIDDEN), so nothing appears on screen.
 #
@@ -105,31 +104,24 @@ try {
     $width = $wr.Right - $wr.Left
     $height = $wr.Bottom - $wr.Top
 
+    # The page is a layer, not a child window (B7 P2): the whole client area,
+    # resize strip included, belongs to the shell window and its WM_NCHITTEST
+    # decides. A child window here would mean the old architecture came back.
     $view = [Win]::LargestChild($hwnd)
-    $vr = New-Object Win+RECT
-    if ($view -eq [IntPtr]::Zero -or -not [Win]::GetWindowRect($view, [ref]$vr)) {
-        $problems += 'no page child window'
+    if ($view -ne [IntPtr]::Zero) {
+        $name = New-Object System.Text.StringBuilder 64
+        $null = [Win]::GetClassNameW($view, $name, $name.Capacity)
+        $problems += "a child window is still there ($($name.ToString()))"
     } else {
-        # Only a thin shell-owned strip (1-2 DIP, scaled) around the page: the
-        # rest of the window is the page, but the strip is what keeps the window
-        # border draggable. A wider inset would eat rendering area; 0 would
-        # leave the resize border to the page control, which swallows it.
-        $leftInset = $vr.Left - $wr.Left
-        $rightInset = $wr.Right - $vr.Right
-        $bottomInset = $wr.Bottom - $vr.Bottom
-
-        if ($leftInset -lt 1 -or $leftInset -gt 6) { $problems += "page left inset $leftInset (want 1..6)" }
-        if ($rightInset -lt 1 -or $rightInset -gt 6) { $problems += "page right inset $rightInset (want 1..6)" }
-        if ($bottomInset -lt 1 -or $bottomInset -gt 6) { $problems += "page bottom inset $bottomInset (want 1..6)" }
-        if ($vr.Top -le $wr.Top) { $problems += "page starts at the window's top edge ($($vr.Top))" }
-        "page inset: left=$leftInset right=$rightInset bottom=$bottomInset top=$($vr.Top - $wr.Top)"
+        'page window: none (the page is a layer)'
     }
 
     $midX = $wr.Left + [int]($width / 2)
     $midY = $wr.Top + [int]($height / 2)
 
-    # The window's own hit test turns the shell-owned strip into resize borders
-    # (point 1 px inside the window edge, inside the 1-2 px strip).
+    # The window's own hit test turns the edge strip into resize borders (1 px
+    # inside the window edge) and keeps HTCLIENT in the middle, where the page
+    # is painted.
     $leftHit = [Win]::HitTest($hwnd, $wr.Left + 1, $midY)
     $bottomHit = [Win]::HitTest($hwnd, $midX, $wr.Bottom - 1)
     $clientHit = [Win]::HitTest($hwnd, $midX, $midY)
@@ -137,18 +129,6 @@ try {
     if ($bottomHit -ne 15) { $problems += "window bottom edge hit test returned $bottomHit instead of HTBOTTOM" }
     if ($clientHit -ne 1) { $problems += "window content hit test returned $clientHit instead of HTCLIENT" }
     "window hit test: left=$leftHit bottom=$bottomHit content=$clientHit"
-
-    # The control also reports its own edge strip as HTTRANSPARENT (a help when
-    # the host and the control share a thread) and keeps HTCLIENT in the middle.
-    if ($view -ne [IntPtr]::Zero) {
-        $viewLeft = [Win]::HitTest($view, $vr.Left + 1, $midY)
-        $viewBottom = [Win]::HitTest($view, $midX, $vr.Bottom - 1)
-        $viewClient = [Win]::HitTest($view, $midX, $midY)
-        if ($viewLeft -ne -1) { $problems += "page left edge returned $viewLeft instead of HTTRANSPARENT" }
-        if ($viewBottom -ne -1) { $problems += "page bottom edge returned $viewBottom instead of HTTRANSPARENT" }
-        if ($viewClient -ne 1) { $problems += "page content returned $viewClient instead of HTCLIENT" }
-        "page hit test: left=$viewLeft bottom=$viewBottom content=$viewClient"
-    }
 } finally {
     if (-not $shell.HasExited) { Stop-Process -Id $shell.Id -Force -ErrorAction SilentlyContinue }
     Remove-Item Env:AGB_SHELL_HIDDEN -ErrorAction SilentlyContinue

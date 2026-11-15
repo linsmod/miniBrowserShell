@@ -3716,10 +3716,11 @@ static void inspectMenuAt(Tab* tab, int x, int y)
     uiMenuAdd(&s_inspectMenu, "Exit inspect", "Esc", 43, 0, UI_MENU_ICON_NONE, NULL);
     uiMenuTrim(&s_inspectMenu);
 
-    point.x = x;
-    point.y = y;
-    if (tab->hwnd)
-        ClientToScreen(tab->hwnd, &point);
+    /* x,y are page coordinates; the page sits at the chrome's content rect in
+     * the shell's client area (there is no page window to convert through). */
+    point.x = x + CHROME->content.x;
+    point.y = y + CHROME->content.y;
+    ClientToScreen(g_hwnd, &point);
 
     s_inspectMenuCtx.tab = tab;
     s_inspectMenuCtx.previous = g_cur;
@@ -3838,13 +3839,16 @@ static void inspectStart(void)
      * looked like it had done nothing. Reading the cursor position is passive:
      * nothing is moved, clicked or foregrounded. */
     {
-        POINT point;
-        RECT client;
+        POINT point = { -1, -1 };
+        UiRect content = CHROME->content;
 
-        if (GetCursorPos(&point) && ScreenToClient(tab->hwnd, &point) &&
-            GetClientRect(tab->hwnd, &client) &&
-            point.x >= 0 && point.y >= 0 &&
-            point.x < client.right && point.y < client.bottom) {
+        if (GetCursorPos(&point) && ScreenToClient(g_hwnd, &point)) {
+            point.x -= content.x;
+            point.y -= content.y;
+        }
+
+        if (point.x >= 0 && point.y >= 0 &&
+            point.x < content.w && point.y < content.h) {
             SetCursor(LoadCursorW(NULL, IDC_CROSS));
             g_inspectProbeTick = 0;
             inspectOnMove(NULL, point.x, point.y);
@@ -4010,7 +4014,6 @@ static void onContextMenu(AgaveWebView* view, int x, int y,
     UiMenu menu;
     POINT point;
     Tab* tab = (Tab*)user;
-    HWND viewHwnd = view ? (HWND)agave_webview_hwnd(view) : NULL;
     int hasSelection;
     int canBack;
     int canForward;
@@ -4099,16 +4102,15 @@ static void onContextMenu(AgaveWebView* view, int x, int y,
      * is a string literal, which makes a struct copy safe. */
     s_pageMenu = menu;
 
-    /* x,y are client coordinates of the control, not of the shell window: with
-     * g_hwnd the menu was offset by the toolbar height, and on a multi-monitor
-     * setup the popup could open on the wrong monitor entirely. */
-    point.x = x;
-    point.y = y;
-    ClientToScreen(viewHwnd ? viewHwnd : g_hwnd, &point);
+    /* x,y are page coordinates: the page sits at the chrome's content rect in
+     * the shell's client area (there is no page window to convert through). */
+    point.x = x + CHROME->content.x;
+    point.y = y + CHROME->content.y;
+    ClientToScreen(g_hwnd, &point);
 
     s_pageMenuCtx.tab = tab;
     s_pageMenuCtx.view = view;
-    s_pageMenuCtx.viewHwnd = viewHwnd;
+    s_pageMenuCtx.viewHwnd = NULL;
     s_pageMenuCtx.previous = g_cur;
     s_pageMenuCtx.canBack = canBack;
     s_pageMenuCtx.canForward = canForward;
@@ -4807,6 +4809,9 @@ static int g_testInspectMenu;
  * write it, so what the window shows can be inspected without showing it. */
 #define TEST_CHROME_SHOT_TIMER 15
 static char g_testChromeShot[MAX_PATH_CHARS];
+/* 1 when AGB_TEST_SHELL_DUMP asked for chrome + page layer instead of the
+ * chrome alone. */
+static int  g_testShellSurface;
 /* AGB_TEST_HOST_ACTION=<name>|<json>: drive the page->shell action route (the
  * generic "host:action:" message) from the message loop, so the route can be
  * tested without a page click. */
@@ -6623,6 +6628,69 @@ static void dumpChromeShot(const char* path)
            path, ok, (unsigned long)GetCurrentProcessId());
 }
 
+/* The compositor's own output: the same two layers paintShell() draws (chrome,
+ * then the page DIB) into one surface. A hidden window gets no WM_PAINT, so
+ * this is how a headless run can see what the window would show. */
+static void paintPageLayer(UiChrome* chrome, HDC dc, const UiRect* clip);
+static void dumpShellSurface(const char* path)
+{
+    BITMAPINFO info;
+    HDC screen;
+    HDC dc;
+    HBITMAP bitmap;
+    HGDIOBJ old;
+    void* bits = NULL;
+    int w;
+    int h;
+    int ok = 0;
+
+    if (!path || !path[0] || !g_cur || !g_hwnd)
+        return;
+
+    syncChrome();
+
+    w = CHROME->width;
+    h = CHROME->height;
+
+    if (w <= 0 || h <= 0)
+        return;
+
+    memset(&info, 0, sizeof(info));
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = w;
+    info.bmiHeader.biHeight = -h;          /* top-down: PNG row order */
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+
+    screen = GetDC(NULL);
+    dc = CreateCompatibleDC(screen);
+    bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, NULL, 0);
+    old = NULL;
+
+    if (dc && bitmap && bits) {
+        UiRect full;
+
+        full = uiRectMake(0, 0, w, h);
+        old = SelectObject(dc, bitmap);
+        paintChromeToDc(CHROME, dc, NULL);
+        paintPageLayer(CHROME, dc, &full);
+        GdiFlush();
+        ok = shotWritePng(path, (const unsigned char*)bits, w, h, w * 4) == 1;
+    }
+
+    if (old)
+        SelectObject(dc, old);
+    if (bitmap)
+        DeleteObject(bitmap);
+    if (dc)
+        DeleteDC(dc);
+    ReleaseDC(NULL, screen);
+
+    agbLog(AGB_LOG_SHELL, "test: shell surface %dx%d -> %s (ok=%d pid=%lu)", w, h,
+           path, ok, (unsigned long)GetCurrentProcessId());
+}
+
 static void paintShell(HWND hwnd)
 {
     PAINTSTRUCT ps;
@@ -6738,9 +6806,8 @@ static void syncFieldBackgrounds(void)
         InvalidateRect(g_cur->findBar, NULL, FALSE);
 }
 
-/* The null engine paints its surface into the shell's backing store: the shell
- * owns every pixel of the page area because the view has no window. The engine
- * backend has a child window there and must not be painted twice. */
+/* Every backend paints its surface into the shell's backing store now: the
+ * view has no window of its own (B7 P2), so the page is simply one layer. */
 static void paintPageLayer(UiChrome* chrome, HDC dc, const UiRect* clip)
 {
     Tab* tab = &g_tabs[g_activeTab];
@@ -6748,7 +6815,7 @@ static void paintPageLayer(UiChrome* chrome, HDC dc, const UiRect* clip)
     RECT r;
     int saved;
 
-    if (!chrome || !dc || !clip || !tab->used || !tab->view || tab->hwnd)
+    if (!chrome || !dc || !clip || !tab->used || !tab->view)
         return;
 
     content = chrome->content;
@@ -6778,15 +6845,15 @@ static void paintPageLayer(UiChrome* chrome, HDC dc, const UiRect* clip)
     }
 }
 
-/* The page's own state changed (navigation, zoom, find): the null backend's
- * surface has to be repainted now, for the same reason as the address pill -
- * WM_PAINT waits for an idle queue while the engine pumps messages. */
+/* The page's own state changed (navigation, zoom, find): its surface is a layer
+ * in here, so it has to be repainted now, for the same reason as the address
+ * pill - WM_PAINT waits for an idle queue while the engine pumps messages. */
 static void repaintPage(void)
 {
     Tab* tab = &g_tabs[g_activeTab];
     UiRect content;
 
-    if (!g_hwnd || !g_cur || !tab->used || !tab->view || tab->hwnd)
+    if (!g_hwnd || !g_cur || !tab->used || !tab->view)
         return;
 
     content = CHROME->content;
@@ -6906,15 +6973,24 @@ static int pageForwardMouse(UINT message, WPARAM wp, LPARAM lp, HWND hwnd)
     }
 
     if (message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK ||
-        message == WM_MBUTTONDOWN)
+        message == WM_MBUTTONDOWN) {
         g_pagePointer = 1;
+        /* The page is not a window, so the shell has to hold the pointer for
+         * it: a selection drag keeps delivering moves after it leaves the
+         * window, exactly like a page window's own capture did. */
+        SetCapture(hwnd);
+    }
 
     agave_webview_input_mouse(tab->view, message, px, py, (unsigned)wp,
                               shellModifiers(), wheel);
 
     if (message == WM_LBUTTONUP || message == WM_MBUTTONUP ||
-        message == WM_RBUTTONUP)
+        message == WM_RBUTTONUP) {
         g_pagePointer = 0;
+
+        if (GetCapture() == hwnd)
+            ReleaseCapture();
+    }
 
     if (getenv("AGB_TEST_PAGE_INPUT")) {
         agbLog(AGB_LOG_SHELL, "page input: mouse msg=0x%x %d,%d wheel=%d (pid=%lu)",
@@ -8118,6 +8194,14 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
         }
         break;
 
+    case WM_CAPTURECHANGED:
+        /* The shell holds the pointer while a press that started on the page is
+         * down (there is no page window to capture it). If something else takes
+         * the capture, stop treating moves as a drag. */
+        if ((HWND)lParam != hwnd)
+            g_pagePointer = 0;
+        return 0;
+
     case WM_MOVE:
         /* Owned popups are positioned in screen coordinates, so moving the
          * shell has to re-place the inspect mark and the status bubble. */
@@ -8164,7 +8248,12 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
 
         if (wParam == TEST_CHROME_SHOT_TIMER) {
             KillTimer(hwnd, TEST_CHROME_SHOT_TIMER);
-            dumpChromeShot(g_testChromeShot);
+
+            if (g_testShellSurface)
+                dumpShellSurface(g_testChromeShot);
+            else
+                dumpChromeShot(g_testChromeShot);
+
             return 0;
         }
 
@@ -9480,7 +9569,6 @@ static int probeRectCssToClient(int value, int deviceScalePercent)
 
 static int probeCapture(const char* path)
 {
-    HWND target = (HWND)agave_webview_hwnd(g_probeView);
     RECT rc;
     HDC mdc;
     HBITMAP dib;
@@ -9489,7 +9577,9 @@ static int probeCapture(const char* path)
     int w, h, stride, fmt, ok = 0;
     int rx = 0, ry = 0, rw, rh;
 
-    if (!target || !GetClientRect(target, &rc))
+    /* The view has no window of its own any more (B7 P2): the probe's parent
+     * window is the surface size it was created and resized at. */
+    if (!g_probeView || !g_probeWnd || !GetClientRect(g_probeWnd, &rc))
         return 0;
 
     w = (int)(rc.right - rc.left);
@@ -10101,6 +10191,66 @@ static LRESULT CALLBACK probeWndProc(HWND hwnd, UINT message, WPARAM wParam, LPA
         return 0;
     }
 
+    /* The view has no window of its own any more (B7 P2): this window is the
+     * surface, so the synthetic input --click/--drag/--keys/--ime post here has
+     * to be forwarded to the view. Coordinates are already page-local (the view
+     * sits at the window's origin). */
+    if (g_probeView) {
+        switch (message) {
+        case WM_MOUSEMOVE:
+        case WM_LBUTTONDOWN:
+        case WM_LBUTTONUP:
+        case WM_LBUTTONDBLCLK:
+        case WM_RBUTTONDOWN:
+        case WM_RBUTTONUP:
+        case WM_RBUTTONDBLCLK:
+        case WM_MBUTTONDOWN:
+        case WM_MBUTTONUP:
+        case WM_MBUTTONDBLCLK:
+            agave_webview_input_mouse(g_probeView, message,
+                                      (int)(short)LOWORD(lParam),
+                                      (int)(short)HIWORD(lParam),
+                                      (unsigned)wParam, probeModifierMask(), 0);
+            break;
+
+        case WM_MOUSEWHEEL: {
+            POINT point;
+
+            point.x = (int)(short)LOWORD(lParam);
+            point.y = (int)(short)HIWORD(lParam);
+            ScreenToClient(hwnd, &point);
+
+            agave_webview_input_mouse(g_probeView, message, point.x, point.y,
+                                      (unsigned)LOWORD(wParam), probeModifierMask(),
+                                      GET_WHEEL_DELTA_WPARAM(wParam));
+            break;
+        }
+
+        case WM_KEYDOWN:
+        case WM_KEYUP:
+        case WM_SYSKEYDOWN:
+        case WM_SYSKEYUP:
+        case WM_CHAR:
+        case WM_SYSCHAR:
+            agave_webview_input_key(g_probeView, message, (unsigned)wParam,
+                                    probeModifierMask());
+            break;
+
+        case WM_IME_STARTCOMPOSITION:
+        case WM_IME_COMPOSITION:
+        case WM_IME_ENDCOMPOSITION:
+        case WM_IME_SETCONTEXT:
+        case WM_IME_NOTIFY:
+        case WM_IME_CHAR:
+            agave_webview_input_ime(g_probeView, hwnd, message, (unsigned)wParam,
+                                    (long)lParam);
+            break;
+
+        default:
+            break;
+        }
+    }
+
     /* The message loop must end when the window goes away: GetMessage(NULL)
      * only returns 0 on WM_QUIT, never because the last window was destroyed. */
     if (message == WM_DESTROY)
@@ -10266,7 +10416,9 @@ static void probeParseIme(void)
 /* Sends the next key; returns 0 when the list is exhausted. */
 static int probeSendNextKey(void)
 {
-    HWND target = (HWND)agave_webview_hwnd(g_probeView);
+    /* No page window: the probe's parent window is the surface, and the view
+     * sits at its origin (B7 P2). */
+    HWND target = g_probeWnd;
     ProbeKey key;
 
     if (!target || g_probeKeyIndex >= g_probeKeyCount)
@@ -10518,7 +10670,9 @@ static int probeRun(const char* url)
                  * engine command path as a user's click (that is what opens a
                  * <select> menu: mousedown on the control). */
                 if (g_probeClickIndex < g_probeClickCount) {
-                    HWND target = (HWND)agave_webview_hwnd(g_probeView);
+                    /* No page window: the probe's parent window is the surface, and the view
+     * sits at its origin (B7 P2). */
+    HWND target = g_probeWnd;
                     int cx = g_probeClickList[g_probeClickIndex][0];
                     int cy = g_probeClickList[g_probeClickIndex][1];
 
@@ -10541,7 +10695,9 @@ static int probeRun(const char* url)
                  * selection on a mouse move, and a mouse-up handler without a
                  * preceding move leaves a caret (no range). */
                 if (g_probeDragIndex < g_probeDragCount) {
-                    HWND target = (HWND)agave_webview_hwnd(g_probeView);
+                    /* No page window: the probe's parent window is the surface, and the view
+     * sits at its origin (B7 P2). */
+    HWND target = g_probeWnd;
                     int x1 = g_probeDragList[g_probeDragIndex][0];
                     int y1 = g_probeDragList[g_probeDragIndex][1];
                     int x2 = g_probeDragList[g_probeDragIndex][2];
@@ -10574,7 +10730,9 @@ static int probeRun(const char* url)
                  * procedure synchronously, which lets the simulated Shift be set
                  * for exactly this click and cleared again afterwards. */
                 if (g_probeShiftIndex < g_probeShiftCount) {
-                    HWND target = (HWND)agave_webview_hwnd(g_probeView);
+                    /* No page window: the probe's parent window is the surface, and the view
+     * sits at its origin (B7 P2). */
+    HWND target = g_probeWnd;
                     int sx = g_probeShiftList[g_probeShiftIndex][0];
                     int sy = g_probeShiftList[g_probeShiftIndex][1];
 
@@ -10608,7 +10766,9 @@ static int probeRun(const char* url)
                 }
 
                 if (g_probeRightIndex < g_probeRightCount) {
-                    HWND target = (HWND)agave_webview_hwnd(g_probeView);
+                    /* No page window: the probe's parent window is the surface, and the view
+     * sits at its origin (B7 P2). */
+    HWND target = g_probeWnd;
                     int rx = g_probeRightList[g_probeRightIndex][0];
                     int ry = g_probeRightList[g_probeRightIndex][1];
 
@@ -16849,8 +17009,15 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
      * processed. Without this a hidden run cannot see what the window paints. */
     {
         const char* shot = getenv("AGB_TEST_CHROME_SHOT");
+        const char* surface = getenv("AGB_TEST_SHELL_DUMP");
 
-        if (shot && shot[0]) {
+        if (surface && surface[0]) {
+            /* The compositor's own output: chrome plus the page layer. */
+            g_testShellSurface = 1;
+            _snprintf(g_testChromeShot, sizeof(g_testChromeShot), "%s", surface);
+            g_testChromeShot[sizeof(g_testChromeShot) - 1] = 0;
+            SetTimer(g_hwnd, TEST_CHROME_SHOT_TIMER, 900, NULL);
+        } else if (shot && shot[0]) {
             _snprintf(g_testChromeShot, sizeof(g_testChromeShot), "%s", shot);
             g_testChromeShot[sizeof(g_testChromeShot) - 1] = 0;
             SetTimer(g_hwnd, TEST_CHROME_SHOT_TIMER, 900, NULL);
