@@ -346,6 +346,23 @@ void shellApiSelfTest(void)
     agbLog(AGB_LOG_SHELL, "shell-api: res downloads.html -> %d (pid=%lu)", n,
            (unsigned long)GetCurrentProcessId());
 
+    /* The page carries the inline action helper the buttons call; a page
+     * without it would render buttons that do nothing. */
+    {
+        static char page[16384];
+        int length = host->res(host->user, "minishell://downloads.html", page,
+                               (int)sizeof(page) - 1);
+
+        if (length > 0) {
+            if (length > (int)sizeof(page) - 1)
+                length = (int)sizeof(page) - 1;
+            page[length] = 0;
+            agbLog(AGB_LOG_SHELL, "shell-api: downloads page actions=%d (pid=%lu)",
+                   strstr(page, "agbDownloadAction") != NULL,
+                   (unsigned long)GetCurrentProcessId());
+        }
+    }
+
     n = host->query(host->user, "downloads", buf, (int)sizeof(buf));
     agbLog(AGB_LOG_SHELL, "shell-api: query downloads -> %d %.140s (pid=%lu)", n,
            n > 0 ? buf : "", (unsigned long)GetCurrentProcessId());

@@ -172,6 +172,9 @@ void shellDownloadsFinish(int id, int state, double received, double total,
                              (long long)job->total, error);
     job->writeMs = GetTickCount();
     job->writeBytes = received;
+
+    agbLog(AGB_LOG_SHELL, "downloads: finish id=%d state=%d (pid=%lu)", job->dbId,
+           state, (unsigned long)GetCurrentProcessId());
 }
 
 int shellDownloadsCount(void)
@@ -334,16 +337,19 @@ int shellDownloadsHtml(void* out, int cap)
         "vertical-align:top;word-break:break-all}"
         "th{font-weight:600;color:#5f6368;font-size:12px;text-transform:uppercase}"
         "code{font:12px Consolas,monospace}"
+        "button{font:inherit;padding:2px 10px;border-radius:6px;cursor:pointer;"
+        "border:1px solid #c4c7c5;background:transparent;color:inherit}"
+        "button:hover{background:rgba(128,128,128,.15)}"
         "</style></head><body><h1>Downloads</h1>"
         "<p>Files are saved to the shell's download directory.</p>"
         "<table><thead><tr><th>File</th><th>State</th><th>Size</th><th>Source</th>"
-        "</tr></thead><tbody>");
+        "<th></th></tr></thead><tbody>");
 
     if (s_count == 0)
         used += (size_t)_snprintf(html + used, need - used,
-            "<tr><td colspan=\"4\">No downloads yet.</td></tr>");
+            "<tr><td colspan=\"5\">No downloads yet.</td></tr>");
 
-    for (i = 0; i < s_count && used + 600 < need; ++i) {
+    for (i = 0; i < s_count && used + 900 < need; ++i) {
         const ShellDownload* job = &s_jobs[i];
         const char* state = job->state == 0 ? "Downloading"
                           : job->state == 2 ? "Done"
@@ -366,10 +372,30 @@ int shellDownloadsHtml(void* out, int cap)
                                   "</code></td><td>%s</td><td>%s</td><td><code>",
                                   state, size);
         used = (size_t)htmlEscape(job->url, html, (int)need, (int)used);
-        used += (size_t)_snprintf(html + used, need - used, "</code></td></tr>");
+        used += (size_t)_snprintf(html + used, need - used, "</code></td><td>");
+
+        /* The buttons talk to the shell through the generic host route
+         * (host:action:<name>|<json>); only a live job can be cancelled, and
+         * only a row with a path has something to show in Explorer. */
+        if (job->state == 0)
+            used += (size_t)_snprintf(html + used, need - used,
+                                      "<button onclick=\"agbDownloadAction('cancel',%d)\">"
+                                      "Cancel</button>", job->dbId);
+        else if (job->path[0])
+            used += (size_t)_snprintf(html + used, need - used,
+                                      "<button onclick=\"agbDownloadAction('reveal',%d)\">"
+                                      "Show</button>", job->dbId);
+
+        used += (size_t)_snprintf(html + used, need - used, "</td></tr>");
     }
 
-    used += (size_t)_snprintf(html + used, need - used, "</tbody></table></body></html>");
+    used += (size_t)_snprintf(html + used, need - used,
+        "</tbody></table>"
+        "<script>"
+        "function agbDownloadAction(name,id){"
+        "try{agavePostMessage('host:action:downloads.'+name+'|{\"id\":'+id+'}');"
+        "setTimeout(function(){location.reload()},500);}catch(e){}}"
+        "</script></body></html>");
     html[used < need ? used : need - 1] = 0;
 
     if (out && cap > 0) {

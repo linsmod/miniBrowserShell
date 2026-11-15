@@ -141,6 +141,8 @@ pwsh -File tools\newtab-check.ps1
 
 - 重启前遗留的记录没有 view：`downloads.cancel` 对它们返回 `SHELL_ERR_UNSUPPORTED`（记录可看，job 已不在）；
 - `queue`/续传没有做：中断的记录只是状态，不会自动重下；
+- 下载页现在有 Cancel / Show 按钮（走 `host:action:` 路由）；页面上的操作完成后 500 ms 自动 reload，取消成功的行会变成 Cancelled；
 - 子菜单的结束依赖 `SHELL_MENU_SUB_END` 哨兵：调用方忘了写，后面的行会被当成最后一个子菜单的兄弟；
   更干净的做法是给 `ShellMenuItem` 加 `child_count`（ABI 3），等真有第二个消费者时再做；
-- 下载页仍由 `shell_downloads.c` 生成静态 HTML，页面里还没有取消按钮（`query` 里的 `id` 已经准备好）。
+- 下载页仍由 `shell_downloads.c` 生成静态 HTML；每行的 Cancel / Show 按钮走通用的
+  `host:action:<name>|<json>` 路由，页面不再需要整表接口。

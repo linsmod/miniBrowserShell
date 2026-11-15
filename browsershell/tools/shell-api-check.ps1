@@ -39,6 +39,7 @@ $page = Join-Path $work 'page.html'
 
 function Run-Shell([string]$ProfileDir, [string]$Target, [string]$DownloadsDir,
                    [int]$AliveMs = $AliveMsDefault, [string]$Until,
+                   [string]$HostAction,
                    [switch]$selfTest, [switch]$menu, [switch]$dialog, [switch]$appMenu) {
     if (-not $ProfileDir) { $ProfileDir = $profile }
     if (-not $Target) { $Target = 'file:///' + ($page -replace '\\', '/') }
@@ -50,6 +51,7 @@ function Run-Shell([string]$ProfileDir, [string]$Target, [string]$DownloadsDir,
     if ($menu) { $env:AGB_TEST_SHELL_MENU = '1' }
     if ($dialog) { $env:AGB_TEST_SHELL_DIALOG = '1' }
     if ($appMenu) { $env:AGB_TEST_APP_MENU = '1' }
+    if ($HostAction) { $env:AGB_TEST_HOST_ACTION = $HostAction }
     $shell = Start-Process -FilePath $exe `
         -ArgumentList @('--userdata', $ProfileDir, $Target) `
         -WorkingDirectory $work -PassThru -WindowStyle Hidden
@@ -76,7 +78,7 @@ function Run-Shell([string]$ProfileDir, [string]$Target, [string]$DownloadsDir,
         if (-not $shell.HasExited) { Stop-Process -Id $shell.Id -Force -ErrorAction SilentlyContinue }
         Remove-Item Env:AGB_SHELL_HIDDEN, Env:AGB_TEST_SHELL_API, Env:AGB_TEST_SHELL_MENU,
             Env:AGB_TEST_SHELL_DIALOG, Env:AGB_TEST_APP_MENU,
-            Env:AGB_TEST_DOWNLOADS_DIR -ErrorAction SilentlyContinue
+            Env:AGB_TEST_DOWNLOADS_DIR, Env:AGB_TEST_HOST_ACTION -ErrorAction SilentlyContinue
     }
 
     $lines = @()
@@ -127,6 +129,9 @@ if ($text -notmatch 'shell-api: panel downloads -> 0') {
 }
 if ($text -notmatch 'shell-api: popup error -> 0') {
     $problems += 'first run: popup() failed'
+}
+if ($text -notmatch 'shell-api: downloads page actions=1') {
+    $problems += 'first run: the downloads page has no action helper'
 }
 if (-not (Test-Path (Join-Path $profile 'shell.db'))) {
     $problems += 'first run: shell.db was not created'
@@ -196,7 +201,8 @@ $server = Start-Process -FilePath 'pwsh' -ArgumentList @('-NoProfile', '-File',
 try {
     Start-Sleep -Milliseconds 800
 
-    $d1 = Run-Shell -ProfileDir $dlProfile -DownloadsDir $dlDir -AliveMs 3000 `
+    $d1 = Run-Shell -ProfileDir $dlProfile -DownloadsDir $dlDir -AliveMs 9000 `
+        -Until 'downloads: finish' `
         -Target "http://127.0.0.1:$port/file.bin"
     if (-not $d1.Alive) { $problems += 'download run: the shell exited' }
 
@@ -207,6 +213,16 @@ try {
     }
     if ($text6 -notmatch "shell-api: query downloads -> \d+ \[\{\`"id\`":\d+,\`"state\`":2,\`"url\`":\`"http://127\.0\.0\.1:$port/file\.bin\`"") {
         $problems += 'downloads: the restarted query did not show the finished job'
+    }
+
+    # The page->shell action route (S4's first slice). The row was loaded from
+    # the store, so it has no live view to cancel: UNSUPPORTED is the honest
+    # answer, and the route itself is what this checks.
+    $d3 = Run-Shell -ProfileDir $dlProfile -DownloadsDir $dlDir `
+        -HostAction 'downloads.cancel|{"id":1}' -Until 'host action:'
+    $text8 = ($d3.Lines -join "`n")
+    if ($text8 -notmatch 'host action: downloads\.cancel -> -5') {
+        $problems += 'host action: the page route did not reach the downloads action'
     }
 
     # A job still running when the process dies cannot be resumed: the next run

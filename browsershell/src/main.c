@@ -2277,6 +2277,27 @@ static void onPageMessage(AgaveWebView* view, const char* message, void* user)
         return;
     }
 
+    /* Generic host route (the first slice of S4): the page asks the shell to run
+     * a ShellHost action, "host:action:<name>|<json>". The downloads page uses
+     * it for Cancel/Show; settings/newtab still speak their __agb_* strings. */
+    if (!strncmp(message, "host:action:", 12)) {
+        const char* rest = message + 12;
+        const char* bar = strchr(rest, '|');
+        char name[64];
+        size_t length = bar ? (size_t)(bar - rest) : strlen(rest);
+        int result;
+
+        if (length >= sizeof(name))
+            length = sizeof(name) - 1;
+        memcpy(name, rest, length);
+        name[length] = 0;
+
+        result = shellStateAction(name, bar ? bar + 1 : NULL);
+        agbLog(AGB_LOG_SHELL, "host action: %s -> %d (pid=%lu)", name, result,
+               (unsigned long)GetCurrentProcessId());
+        return;
+    }
+
     if (strncmp(message, "__agb_tab_end__", 15) != 0)
         return;
 
@@ -4720,6 +4741,11 @@ static int g_testInspectMenu;
  * write it, so what the window shows can be inspected without showing it. */
 #define TEST_CHROME_SHOT_TIMER 15
 static char g_testChromeShot[MAX_PATH_CHARS];
+/* AGB_TEST_HOST_ACTION=<name>|<json>: drive the page->shell action route (the
+ * generic "host:action:" message) from the message loop, so the route can be
+ * tested without a page click. */
+#define TEST_HOST_ACTION_TIMER 16
+static char g_testHostAction[256];
 /* One frame clock for the chrome's hover fades; armed on mouse activity and
  * killed by uiChromeTick() when nothing is left to animate. */
 #define CHROME_ANIM_TIMER      5
@@ -7837,6 +7863,26 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
         if (wParam == TEST_CHROME_SHOT_TIMER) {
             KillTimer(hwnd, TEST_CHROME_SHOT_TIMER);
             dumpChromeShot(g_testChromeShot);
+            return 0;
+        }
+
+        if (wParam == TEST_HOST_ACTION_TIMER) {
+            Tab* tab = &g_tabs[g_activeTab];
+            char message[512];
+            ShellWindow* previous = g_cur;
+
+            KillTimer(hwnd, TEST_HOST_ACTION_TIMER);
+
+            _snprintf(message, sizeof(message), "host:action:%s", g_testHostAction);
+            message[sizeof(message) - 1] = 0;
+
+            if (tab->used && tab->view) {
+                agbLog(AGB_LOG_SHELL, "test: host action %s (pid=%lu)",
+                       g_testHostAction, (unsigned long)GetCurrentProcessId());
+                onPageMessage(tab->view, message, tab);
+            }
+
+            g_cur = previous;
             return 0;
         }
 
@@ -16448,6 +16494,17 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
             _snprintf(g_testChromeShot, sizeof(g_testChromeShot), "%s", shot);
             g_testChromeShot[sizeof(g_testChromeShot) - 1] = 0;
             SetTimer(g_hwnd, TEST_CHROME_SHOT_TIMER, 900, NULL);
+        }
+    }
+
+    /* Headless: drive the page->shell action route without a page click. */
+    {
+        const char* action = getenv("AGB_TEST_HOST_ACTION");
+
+        if (action && action[0]) {
+            _snprintf(g_testHostAction, sizeof(g_testHostAction), "%s", action);
+            g_testHostAction[sizeof(g_testHostAction) - 1] = 0;
+            SetTimer(g_hwnd, TEST_HOST_ACTION_TIMER, 700, NULL);
         }
     }
 

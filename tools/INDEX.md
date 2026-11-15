@@ -30,7 +30,7 @@ MiniShell 的可执行脚本都在 `browsershell/tools/`（构建目录 `browser
 | `browsershell/tools/window-frame-check.ps1` | 页面内缩 1–2 px，窗口 resize 边缘命中 |
 | `browsershell/tools/address-uiedit-check.ps1` | 地址栏/查找框的 UiTextEdit（键入、点击 caret、IME、查找） |
 | `browsershell/tools/shortcut-check.ps1` | 快捷键表（`src/ui_shortcut.h`）：`ctrl+T` / `ctrl+shift+A` / `ctrl+A` / `ctrl+shift+T` 的精确掩码派发 |
-| `browsershell/tools/shell-api-check.ps1` | 视图侧主机服务表 + SQLite 存储（迁移、只读容器键、查询、重启持久化、下载记录入库/中断、panel/popup/子菜单） |
+| `browsershell/tools/shell-api-check.ps1` | 视图侧主机服务表 + SQLite 存储（迁移、只读容器键、查询、重启持久化、下载记录入库/中断、panel/popup/子菜单、页面 `host:action` 动作路由） |
 | `browsershell/tools/test-all.ps1` | 全套 headless 回归（25 个脚本并行跑，默认 4 并发）：`-Jobs` / `-Only a,b` / `-TimeoutSec` / `-List`；退出码 0 表示全过。实测 `-Jobs 6` 56.2 s（串行约 294 s） |
 | `browsershell/tools/context-menu-check.ps1` | 三处上下文菜单非模态：`AGB_TEST_TAB_MENU` / `AGB_TEST_PAGE_MENU` / `AGB_TEST_INSPECT_MENU` 开菜单 + `AGB_TEST_MENU_PICK` 选行，断言 open → after → choice 顺序与动作（复制标签 / 新标签打开链接 / 退出标记） |
 | `browsershell/tools/backend-abi-check.ps1` | 后端 ABI 守卫：现场编译 `tools/backend-abi/old_abi.c`（45 项、声明 abi=1）作为 DLL，断言被拒绝、说明原因、回退内置引擎、标签仍能建、无崩溃报告 |
