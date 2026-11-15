@@ -4,6 +4,7 @@
 |---|---|---|
 | 外壳改动的 headless 验证与提交 | 改 `browsershell/src` 下的代码后：构建、跑受影响的 headless 检查、提交、更新版本号 | `wf-shell-headless-change.md` |
 | Framebuffer / 视图后端改动 | 动 `mb_view.c`、`view_backend/view_ops`、focus/输入翻译时 | `wf-shell-headless-change.md` 的“视图后端”章节 + `docs/todo-framebuffer-migration.md` |
+| 把另一个引擎接成后端 DLL | 引擎在别的仓库（如 `E:\mybrowsers\agave`），在那边构建 `agaveengine.dll`，拷到 `build-msvc/Release`，用 `AGB_SHELL_BACKEND_DLL` 启动外壳做实验 | `wf-attach-engine-backend.md` + `docs/design-backend-abi.md` |
 
 ## 约定
 

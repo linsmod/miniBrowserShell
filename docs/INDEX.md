@@ -5,6 +5,7 @@
 | `task-ui-compositor.md` | task | UI 组件化 + 多后端绘制的总任务文档（分阶段计划、当前进度、恢复指引） |
 | `design-surface-manager.md` | design | 菜单 / 标签搜索 / 对话框的 surface 模型（激活栈、Esc 冒泡、restore token）。不是现状 |
 | `design-input-routing.md` | design | B3 输入路由：现状是六个窗口各自收事件，目标是单窗口 + 命中链（surface 栈 → chrome → 页面）；分 B3a 纯逻辑 / B3b 随 B7 接线。不是现状 |
+| `design-backend-abi.md` | design | 后端 ABI 与接入真引擎的实测缺口：DLL 边界可用；缺脏区/光标/IME 信号、能力声明、ABI 版本；附建议签名。不是现状 |
 | `design-compositor.md` | design | B7 合成器范围：现状四类画面各自负责；目标“页面层 + chrome 显示列表 + overlay 层 + 脏区合成”；分 P1 脏区重画 / P2 页面成层 / P3 overlay 入窗 / P4 popup 收尾。不是现状 || `arch-mb-offscreen.md` | arch | miniblink 非控件（离屏）集成：`mbCreateWebView` 生命周期、三种取帧方式、输入坐标/键盘/IME、DPI 坑、实测数据 |
 | `todo-framebuffer-migration.md` | todo | framebuffer 后端的收尾清单（T1–T8）：验 B2 死锁、输入/IME 人工验证、has_frame、删 windowed 与原生 EDIT、vtable、B3/B5/B7/B8、文档基础设施 |
 | `test-timing.md` | arch | 常用 headless 脚本的实测耗时（2026-11-15）与并行/耗时建议 |

@@ -1,0 +1,73 @@
+# 工作流：把另一个引擎接成后端 DLL
+
+适用于"让外壳跑在另一个引擎上，或验证后端 ABI 够不够用"的实验。
+外壳只认 `AgaveViewOps`（`browsershell/src/agave_webview.h`），后端是 exe 旁的一个
+DLL，导出 `agave_view_ops()`。
+
+## 1. 引擎仓库与产物
+
+| 引擎 | 仓库 | 构建目录 / 目标 | 产物 | 运行期依赖 |
+|---|---|---|---|---|
+| 内置（miniblink132） | 本仓库 | `browsershell/build-msvc`，`minishell` | 编进 exe | `mb132_x64.dll` |
+| null 引擎（参考实现） | 本仓库 | 同上，`nullengine` | `nullengine.dll` | 无 |
+| agave（实验） | `E:\mybrowsers\agave` | `build-zig-native`，目标 `agaveengine` | `agaveengine.dll` | `libagave.dll`、`antjsb.dll`（同目录） |
+
+agave 侧的适配器源码在它自己的仓库里：`examples/shell_backend/agave_engine.c`
+（`CMakeLists.txt` 的 `OPT_SHELL` 段，target `agaveengine`）。**本仓库不保存副本、
+也不做跨仓库构建脚本**——那边构建完把 DLL 拷过来即可。
+
+## 2. 构建 agave 后端并拷贝
+
+```powershell
+cd E:\mybrowsers\agave
+cmake --build build-zig-native --target agaveengine
+
+Copy-Item build-zig-native\agaveengine.dll `
+          H:\迅雷下载\miniblink132_261110\browsershell\build-msvc\Release\
+Copy-Item build-zig-native\libagave.dll `
+          H:\迅雷下载\miniblink132_261110\browsershell\build-msvc\Release\
+Copy-Item build-zig-native\antjsb.dll `
+          H:\迅雷下载\miniblink132_261110\browsershell\build-msvc\Release\
+```
+
+（用 agave 自己的 CMake/ninja/zig-cc；不要另找 vcvars 之类。）
+
+## 3. 运行
+
+```powershell
+cd H:\迅雷下载\miniblink132_261110\browsershell
+$env:AGB_SHELL_NULL = '1'                      # 选中"外部后端"这条路
+$env:AGB_SHELL_BACKEND_DLL = (Resolve-Path build-msvc\Release\agaveengine.dll)
+.\build-msvc\Release\minishell.exe
+Remove-Item Env:AGB_SHELL_NULL, Env:AGB_SHELL_BACKEND_DLL
+```
+
+日志里应看到：
+
+```
+view backend: null (null engine, nothing loads)
+backend dll: <路径>\agaveengine.dll
+```
+
+`AGB_SHELL_BACKEND_DLL` 可以指向任何导出 `agave_view_ops()` 的 DLL；
+缺 DLL 时外壳会写 `backend dll: cannot load ...` 并退回内置引擎。
+
+## 4. 验收要点
+
+- 加载行出现，且没有 `falling back to the built-in engine`。
+- 标签能创建（`tab create index=...`），窗口不白、不崩。
+- 页面是否真的渲染要看后端：给 agave 跑 `AGB_TEST_NULL_DUMP=<png>` 可以把当前视图
+  的 `paint_to` 结果存成图（这个钩子对任何后端都生效）。
+
+## 5. 已知结论与缺口
+
+2026-11-15 的实测（agave `agaveengine.dll`）：DLL 边界、加载、`navigate`、URL/标题/
+进度回调、`paint_to` 都通；`eval` 恒返回 0、隐藏宿主时只出占位帧、9 项 op 只能伪造、
+2 个回调（`on_favicon`/`on_focus`）引擎没有。完整的缺口与改进建议见
+`docs/design-backend-abi.md`。
+
+## 6. 清理
+
+实验产物（`agaveengine.dll` / `libagave.dll` / `antjsb.dll`）只存在于
+`build-msvc/Release`，受 `.gitignore` 覆盖；换回内置引擎只需清掉
+`AGB_SHELL_BACKEND_DLL` 和 `AGB_SHELL_NULL`。

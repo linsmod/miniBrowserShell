@@ -159,6 +159,11 @@ POST_BUILD 复制到 exe 旁边。外壳按 `agave_view_ops()` 加载它（`view
 `AGB_SHELL_BACKEND_DLL=<path>` 可以换成任意实现了该导出的后端 DLL；缺 DLL 时外壳会
 在日志里写明 `backend dll: cannot load ...` 并退回内置引擎，不会白屏。
 
+**已有实测样例：** `E:\mybrowsers\agave` 的 `agaveengine` 目标（它的
+`examples/shell_backend/agave_engine.c`）把 agave 引擎接成后端 DLL；构建、拷贝与缺口
+记录见 `workflows/wf-attach-engine-backend.md` 与 `docs/design-backend-abi.md`。
+本仓库不保存那份适配器源码，也不做跨仓库构建脚本。
+
 ## 编译坑
 
 - **别把局部变量命名为 `small`**：老 Windows SDK 的 `rpcndr.h` 里有 `#define small char`，

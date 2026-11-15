@@ -1,0 +1,121 @@
+# 设计：后端 ABI 与"接一个真引擎"的缺口（2026-11-15 实测）
+
+> 这是一份**实验记录 + 接口建议**，不是现状描述。现状见
+> `browsershell/src/agave_webview.h`（`AgaveViewOps`）与 `view_ops.c`（加载器）。
+> 实验对象：`E:\mybrowsers\agave`（agave 引擎），产物 `agaveengine.dll`。
+
+## 1. 实验做了什么
+
+在 agave 自己的构建目录（`build-zig-native`，CMake + ninja + zig-cc）里加了一个
+target `agaveengine`，源码 `examples/shell_backend/agave_engine.c`：它实现外壳的
+`AgaveViewOps`，每个入口转发到 agave 的 36 个 `agave_webview_*` 公共函数，导出
+`agave_view_ops()`。编译完把 `agaveengine.dll`（以及运行期依赖 `libagave.dll`、
+`antjsb.dll`）拷到 `browsershell/build-msvc/Release/`，用
+`AGB_SHELL_BACKEND_DLL=<那个 dll>` + `AGB_SHELL_NULL=1` 启动外壳。
+
+## 2. 实测结果
+
+能工作的（经由 DLL，外壳代码零改动）：
+
+- 加载与 ABI：`LoadLibrary` → `agave_view_ops()` → 45 项表；`create` 建出 agave 的
+  子窗口控件（`hwnd()` 非空，于是外壳走"子窗口呈现"那条路径）。
+- `set_rect` / `set_visible` / `navigate` / `stop` / `reload` / `set_zoom` /
+  `set_device_scale` / `set_user_agent` / `set_download_dir` / `search` /
+  `post_message` / `set_probe_modifiers` / `can_back` / `can_forward`。
+- 回调：`on_url` / `on_title` / `on_progress`（probe 打印
+  `progress finished`，`main url=` 正确）。
+- `paint_to` 返回成功并给出引擎的帧（隐藏宿主时是引擎的占位画面
+  "AGAVE LOCAL RENDERER"，不是页面）。
+
+不能工作的 / 需要伪造的：
+
+| op | 处理 | 原因 |
+|---|---|---|
+| `fetch` | 返回 0 | 引擎没有请求 API → favicon 链路直接断 |
+| `context_command` | 返回 0 | 上下文菜单回调没有命令 id，无法执行 |
+| `has_document` | 用 `on_progress(finished)` 记账 | 引擎无查询接口 |
+| `kill_focus` | `SetFocus(NULL)` | 引擎无对应入口 |
+| `reload_hard` | 退化成 `reload` | 无绕缓存变体 |
+| `set_input_capture` | 空实现（只记状态） | 引擎自己持有窗口输入 |
+| `set_resize_edge` | 空实现 | 引擎自己做命中测试 |
+| `set_profile_dir` | 空实现 | 引擎 API 没有 profile 根 |
+| `shutdown` | 空实现 | 引擎没有进程级 teardown |
+
+引擎提供不了的回调：`on_favicon`、`on_focus`（agave 的回调表里没有这两项）。
+
+语义层面的问题（跑起来才暴露的）：
+
+1. **`agave_webview_eval` 对每个脚本都返回 0**（prelude 604 字节、53、81 字节各一次），
+   即使 `progress finished` 且 URL 正确。于是 probe 的 `--eval`、以及外壳所有
+   "页面脚本"路径在这条后端上都不通。我们的 ABI 没有"为什么没执行"的返回值，
+   只能靠异步 `on_command_dropped`，而这里引擎也没发。
+2. **隐藏宿主时不渲染页面**：`paint_to` 拿到的是占位帧。内置 framebuffer 后端在隐藏
+   状态下照样出帧，所以"隐藏也能画"是外壳现有的测试前提，但接口里没有任何一处
+   声明"这个后端在什么条件下渲染"。
+3. **呈现模型靠 `hwnd()` 猜**：返回非空 = 子窗口模式，返回 NULL = 图层模式。两个后端
+   的行为差异（输入、光标、IME、重绘时机）完全由这一个指针隐式决定。
+4. **没有重绘/脏区回调**：外壳只能轮询 `has_frame` / `request_frame`。真实的引擎
+   （包括我们自己的 mb_view）内部都有脏矩形，这是最该暴露的信号。
+5. **没有光标回调**：无窗口后端无法告诉外壳"现在是手型还是 I 型"。
+6. **没有 IME / caret 契约**：页面没有 HWND 时，外壳无法把 IME 候选窗定位到页面光标。
+7. **ABI 没有版本协商**：DLL 导出一个裸表；加一个 op 就会静默错位。适配器还必须
+   自己重声明 `AgaveViewOps` / `AgaveWebViewCallback`——agave 的同名头文件与外壳的
+   冲突，两边不能同时 include。
+
+## 3. 建议（按优先级）
+
+### 3.1 先把 ABI 独立出来并加版本
+
+新增 `agave_backend_abi.h`（只含 ABI 类型，无任何主机/引擎头依赖）：
+
+```c
+#define AGW_BACKEND_ABI_VERSION 1
+typedef struct AgaveViewOps AgaveViewOps;      /* 前向声明即可 */
+/* DLL 导出： */
+const AgaveViewOps* agave_view_ops(unsigned host_abi, unsigned* struct_size);
+```
+
+主机传自己的版本和期望的 `sizeof(AgaveViewOps)`；DLL 返回表并回填它认识的尺寸，
+两边都按 `min(size)` 读，老 DLL + 新主机不会错位。
+
+### 3.2 补两个最贵的回调
+
+```c
+/* 页面画了一块：x,y,cx,cy 是脏矩形（设备像素）。这是唯一能替代轮询的信号。 */
+void (*on_frame)(AgaveWebView* view, int x, int y, int cx, int cy, void* user);
+/* 指针形状：0=箭头 1=手型 2=I 型 3=十字 4=等待 …… 主机据此 SetCursor。 */
+void (*on_cursor)(AgaveWebView* view, int cursor, void* user);
+```
+
+`on_favicon` / `on_focus` 已经是外壳需要的（内置后端有），引擎侧补上即可。
+
+### 3.3 把"呈现方式"和"能力"变成声明而不是推断
+
+```c
+typedef enum { AGW_PRESENT_CHILD_WINDOW = 0, AGW_PRESENT_SURFACE = 1 } AgwPresent;
+int (*presentation)(AgaveWebView* view);       /* 外壳据此选绘制/输入路径 */
+unsigned (*capabilities)(void);                /* bitmask：eval / fetch / ime / damage ... */
+```
+
+这样"这个后端支持 eval 吗""能不能在隐藏时出帧"变成可查询的事实，而不是靠试。
+
+### 3.4 页面级输入/IME 的最小契约
+
+```c
+int (*caret_rect)(AgaveWebView* view, int* x, int* y, int* w, int* h); /* IME 定位 */
+void (*set_ime_composition)(AgaveWebView* view, int on);               /* 组合态 */
+```
+
+### 3.5 `eval` 的失败要可见
+
+`on_command_dropped(kind="eval", reason=...)` 已经存在；引擎应当在拒绝时发它，
+而不是让 `eval` 静默返回 0。外壳的 probe 就是靠这个判断"脚本跑了没有"。
+
+## 4. 结论
+
+- 45 项 op 对"窗口控件型"引擎是**够用**的：DLL 边界、加载、导航、回调、取帧都通了，
+  外壳一行没改。
+- 对"无窗口/要自己合成"的引擎，缺的是**信号**（脏区、光标、IME 定位、能力声明）和
+  **ABI 版本**，而不是命令项。
+- 优先做 3.1（版本 + 独立 ABI 头，成本最低、收益立刻）与 3.2（`on_frame`/`on_cursor`），
+  这两项直接决定 P2b（页面作为图层）能不能落地。
