@@ -42,9 +42,6 @@ typedef struct {
     /* 0 normal, 1 hovered, 2 focused (uiChromeFieldState). */
     int address_state;
 
-    /* 1 = a native EDIT owns the address text, so only the pill is painted. */
-    int native_address;
-
     /* Non-NULL while the offscreen address field owns the text: the pill is
      * painted from it (text + selection + caret) instead of model->address. */
     const UiTextEdit* address_edit;

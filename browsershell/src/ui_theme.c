@@ -67,34 +67,6 @@ static int scalePx(unsigned dpi, int value)
     return scaled > 0 ? scaled : 1;
 }
 
-static COLORREF toColorRef(unsigned argb)
-{
-    return RGB((argb >> 16) & 0xFF, (argb >> 8) & 0xFF, argb & 0xFF);
-}
-
-static HFONT makeGdiFont(int pixelHeight, int weight, const wchar_t* face)
-{
-    LOGFONTW lf;
-
-    memset(&lf, 0, sizeof(lf));
-    lf.lfHeight = -pixelHeight;
-    lf.lfWeight = weight;
-    lf.lfCharSet = DEFAULT_CHARSET;
-    lf.lfOutPrecision = OUT_DEFAULT_PRECIS;
-    lf.lfClipPrecision = CLIP_DEFAULT_PRECIS;
-    /* ClearType, the same subpixel AA the chrome's GDI+ text now uses: R167
-     * chose grayscale here so the EDITs would not be cluster-coloured next to a
-     * grayscale chrome, but a grayscale chrome next to ClearType Windows text
-     * reads as faded/fuzzy (2026-11-12). Both sides are ClearType now, so the
-     * address pill and the tab titles share one look. The EDITs always sit on an
-     * opaque pill (WM_CTLCOLOREDIT returns the fill brush), which ClearType
-     * requires. */
-    lf.lfQuality = CLEARTYPE_QUALITY;
-    lf.lfPitchAndFamily = DEFAULT_PITCH | FF_DONTCARE;
-    wcsncpy(lf.lfFaceName, face, LF_FACESIZE - 1);
-
-    return CreateFontIndirectW(&lf);
-}
 
 /* The build copies `fonts/` next to the executable (fonts/NotoSansSC-*.ttf, the
  * same files the engine registers in FontCachePS.cpp). Register them privately
@@ -148,10 +120,6 @@ static void freeFonts(UiTheme* theme)
 {
     if (!theme)
         return;
-
-    if (theme->hfont_ui) { DeleteObject(theme->hfont_ui); theme->hfont_ui = NULL; }
-    if (theme->hfont_small) { DeleteObject(theme->hfont_small); theme->hfont_small = NULL; }
-    if (theme->hfont_address) { DeleteObject(theme->hfont_address); theme->hfont_address = NULL; }
 
     if (theme->font_ui) { GdipDeleteFont((GpFont*)theme->font_ui); theme->font_ui = NULL; }
     if (theme->font_small) { GdipDeleteFont((GpFont*)theme->font_small); theme->font_small = NULL; }
@@ -230,10 +198,6 @@ static void createFonts(UiTheme* theme)
             break;
         }
     }
-
-    theme->hfont_ui = makeGdiFont(scalePx(dpi, 13), FW_NORMAL, face);
-    theme->hfont_small = makeGdiFont(scalePx(dpi, 11), FW_NORMAL, face);
-    theme->hfont_address = makeGdiFont(scalePx(dpi, 14), FW_NORMAL, face);
 
     {
         GpFontFamily* family = (GpFontFamily*)theme->family;
@@ -353,20 +317,6 @@ static void applyPalette(UiTheme* theme)
         theme->menu_shadow = UI_ARGB(0x33, 0x00, 0x00, 0x00);
     }
 
-    theme->field_color = toColorRef(theme->field);
-    theme->field_hover_color = toColorRef(theme->field_hover);
-    theme->field_focus_color = toColorRef(theme->field_focus);
-    theme->text_color = toColorRef(theme->text);
-
-    if (theme->field_brush) { DeleteObject(theme->field_brush); theme->field_brush = NULL; }
-    if (theme->field_hover_brush) { DeleteObject(theme->field_hover_brush); theme->field_hover_brush = NULL; }
-    if (theme->field_focus_brush) { DeleteObject(theme->field_focus_brush); theme->field_focus_brush = NULL; }
-    if (theme->surface_brush) { DeleteObject(theme->surface_brush); theme->surface_brush = NULL; }
-
-    theme->field_brush = CreateSolidBrush(theme->field_color);
-    theme->field_hover_brush = CreateSolidBrush(theme->field_hover_color);
-    theme->field_focus_brush = CreateSolidBrush(theme->field_focus_color);
-    theme->surface_brush = CreateSolidBrush(toColorRef(theme->surface));
 }
 
 static void applyMetrics(UiTheme* theme)
@@ -452,10 +402,6 @@ void uiThemeFree(UiTheme* theme)
 
     freeFonts(theme);
 
-    if (theme->field_brush) { DeleteObject(theme->field_brush); theme->field_brush = NULL; }
-    if (theme->field_hover_brush) { DeleteObject(theme->field_hover_brush); theme->field_hover_brush = NULL; }
-    if (theme->field_focus_brush) { DeleteObject(theme->field_focus_brush); theme->field_focus_brush = NULL; }
-    if (theme->surface_brush) { DeleteObject(theme->surface_brush); theme->surface_brush = NULL; }
 }
 
 int uiThemeScale(const UiTheme* theme, int value)

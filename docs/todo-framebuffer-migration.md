@@ -107,10 +107,9 @@ framebuffer 已有真实首帧（`fbPainted` + 尺寸），可以按“当前尺
 验收：`rg "AGB_SHELL_VIEW|mbCreateWebWindowEx|mbGetHostHWND"` 为空；
 全部 headless 检查通过；`--ui-shot` 不变。
 
-### T5. 收口 B2：删掉两处原生 EDIT
+### T5. 收口 B2：删掉两处原生 EDIT（完成）
 
-- `g_address`、`g_findEdit` 的创建/布局/`WM_CTLCOLOREDIT`/`EM_SETSEL`/`pillEditProc` 全部移除。
-- `ui_theme.h` 的 `HBRUSH`/`HFONT`/`COLORREF` 字段随之删除（`ui_theme.c` 的字体/画刷创建）。
+- 已删除：两个 EDIT 的创建、`WM_CTLCOLOREDIT`、`pillEditProc`/`installPillEditHandler`、`applyEditFonts` 的 EDIT 分支、`syncFieldBackgrounds` 的 EDIT 分支、`uiChromeSetNative`/`address_hwnd`/`find_hwnd`、`uiToolbarPaint.native_address`/`UiFindBarPaint.native_edit`，以及 `ui_theme` 的 `HBRUSH`/`HFONT`/`COLORREF` 字段与其创建/销毁。
 - `uiChromeSetNative()` 可以整体删除。
 
 验收：地址栏与查找框在 framebuffer 引擎下完全由 `UiTextEdit` 绘制与编辑（含 IME、剪贴板、
@@ -162,7 +161,7 @@ framebuffer 已有真实首帧（`fbPainted` + 尺寸），可以按“当前尺
 | T2 输入/IME 人工验证 | 未开始 |
 | T3 has_frame | 完成（2026-11-15）：framebuffer 下 `has_frame` = 当前尺寸的首帧是否到达；resize 会清掉该标记，`request_frame` 用一次 `mbResize` 催促；offline 视图恒为 1（没有帧可等）。回归：`--ui-shot` 194/194、`tabsearch-live-check`、`newtab-open-check`、`offline-mode-check` |
 | T4 删 windowed | 完成（2026-11-15）：`AGB_SHELL_VIEW`、`mbCreateWebWindowEx`、`mbGetHostHWND`、`originalProc` 全部删除；宿主窗口类就是 `mbvViewProc`。回归：`--ui-shot` 194/194、`offline-mode-check`、`newtab-check`、`settings-check`、`tabsearch-live-check` |
-| T5 删原生 EDIT | 进行中（2026-11-15）：`g_uiEditMode` 改为默认开启，`AGB_SHELL_UI_EDIT` 环境变量删除；地址/查找字段现在在两种引擎下都由 `UiTextEdit` 绘制与编辑。原生 EDIT 仍被创建但只作为隐藏的文本 holder，删除其创建/`WM_CTLCOLOREDIT`/`pillEditProc`/`applyEditFonts` 等约 50 处代码是下一步（T5b）。已知风险：T1 的引擎侧按键不稳定现在会影响默认路径 |
+| T5 删原生 EDIT | 完成（2026-11-15）：两个 EDIT 及其 `WM_CTLCOLOREDIT`/`pillEditProc`/`applyEditFonts`/`syncFieldBackgrounds`/`uiChromeSetNative`/theme 的 GDI 句柄字段全部删除；`g_uiEditMode` 常量也去掉了。回归：`--ui-shot` 194/194、`address-uiedit-check`、`offline-mode-check`、`newtab-check`、`settings-check`、`tabsearch-live-check`、`window-frame-check` |
 | T6 vtable | 未开始 |
 | T7 B3/B5/B7/B8 | 未开始 |
 | T8 文档/基础设施 | 未开始 |

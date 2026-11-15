@@ -33,9 +33,6 @@ typedef struct {
     /* 0 normal, 1 hovered, 2 focused (uiChromeFieldState). */
     int field_state;
 
-    /* 1 = a native EDIT owns the query text, so only the pill is painted. */
-    int native_edit;
-
     /* Non-NULL while the offscreen find field owns the text: the pill is painted
      * from it (text + selection + caret) instead of model->find_text. */
     const UiTextEdit* field_edit;

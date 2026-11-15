@@ -60,7 +60,7 @@ static void paintAddress(const UiToolbarPaint* ctx, UiPainter* painter)
     uiIcon(painter, secure ? UI_ICON_LOCK : UI_ICON_GLOBE, icon,
            theme->icon, (1.5f * theme->scale));
 
-    if (!ctx->native_address) {
+    {
         int pad = uiThemeScale(theme, 8);
         UiRect text_rect = uiRectMake(icon.x + icon.w + pad, pill.y,
                                       bar->go.rect.x - (icon.x + icon.w + pad) -
@@ -68,7 +68,7 @@ static void paintAddress(const UiToolbarPaint* ctx, UiPainter* painter)
                                       pill.h);
 
         if (ctx->address_edit) {
-            /* Offscreen field: selection, text and caret are part of the pill. */
+            /* The field owns the text: selection, text and caret. */
             uiTextEditPaint((UiTextEdit*)ctx->address_edit, painter, theme,
                             theme->font_address, text_rect,
                             "Search or enter address", theme->text,

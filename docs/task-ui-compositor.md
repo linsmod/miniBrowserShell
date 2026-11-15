@@ -30,7 +30,7 @@
 | B0.2 | 显示列表：`UiPainter` 变成命令缓冲，GDI+ 执行器独立成 `ui_paint_gdiplus.c` | 完成（2026-11-14） |
 | B0.3 | record 后端：命令序列可断言，几何测试迁过去 | 完成（2026-11-14，文本 dump + `--ui-cmdlist`） |
 | B1 | 组件拆分（tabstrip / toolbar / findbar / statusbar / windowctrl） | 完成（2026-11-14：五个组件的布局/绘制/命中/输入/dirty 全归位，焦点环收进 `ui_ring`） |
-| B2 | `UiTextEdit`：offscreen 可编辑模式，替换原生 EDIT | 进行中（模型/绘制/词删除/IME/按键映射完成；接线被 `issues/ui-edit-focus-deadlock.md` 阻塞，2026-11-14） |
+| B2 | `UiTextEdit`：offscreen 可编辑模式，替换原生 EDIT | 完成（2026-11-15：地址栏/查找框均由 `UiTextEdit` 绘制与编辑，原生 EDIT 与相关 GDI 句柄已删除；真引擎按键偶发不送达仍见 `issues/ui-edit-focus-deadlock.md`） |
 | B3 | 输入路由收归 UI 层（surface hit-test），Win32 后端压平事件 | 未开始 |
 | B4 | surface + FocusManager + ring（纯逻辑，headless 可测） | 进行中（S1–S3 完成，S4a 菜单登记；S4b 去模态待专项，2026-11-14） |
 | B5 | 加速器表 + 键事件管线 | 未开始 |
@@ -934,7 +934,7 @@ WM_CHAR/WM_KEYDOWN 转发给 `uiTextEditKey`）已经实现并跑到"按键注�
 
 ## 已知限制（本阶段）
 
-- `ui_theme.h` 仍暴露 `HBRUSH` / `HFONT` / `COLORREF`：那是原生 EDIT 的颜色和字体，等 `UiTextEdit` 落地后消失。
+- ~~`ui_theme.h` 仍暴露 `HBRUSH` / `HFONT` / `COLORREF`~~：2026-11-15 随原生 EDIT 一起删除。
 - `uiTextW` 仍用 `wchar_t`：`ui_widgets.c` 的“首字母”应改成码点输入，属后面的 P0 项。
 - `uiIcon` / `uiShadow` 仍是**高层命令**（执行器里有图标几何）。第二后端要么复刻这 18 个图标，
   要么把它们改写成 path/arc 命令——等真接第二个后端时再决定。

@@ -110,18 +110,6 @@ typedef struct UiTheme {
     int menu_max_w;
     int menu_gap;
 
-    COLORREF field_color;
-    COLORREF field_hover_color;
-    COLORREF field_focus_color;
-    COLORREF text_color;
-    HBRUSH   field_brush;
-    HBRUSH   field_hover_brush;
-    HBRUSH   field_focus_brush;
-    HBRUSH   surface_brush;
-
-    HFONT  hfont_ui;
-    HFONT  hfont_small;
-    HFONT  hfont_address;
     UiFont* font_ui;
     UiFont* font_small;
     UiFont* font_address;

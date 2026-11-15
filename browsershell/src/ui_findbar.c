@@ -173,7 +173,7 @@ void uiFindBarPaint(const UiFindBarPaint* ctx, UiPainter* painter)
         uiStrokeRoundRect(painter, field, field_radius,
                           hovered ? theme->border_strong : theme->border, 1.0f);
 
-    if (!ctx->native_edit) {
+    {
         int pad = uiThemeScale(theme, 8);
         UiRect text_rect = uiRectMake(field.x + pad, field.y,
                                       field.w - uiThemeScale(theme, 16), field.h);

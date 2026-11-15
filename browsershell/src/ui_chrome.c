@@ -131,16 +131,6 @@ void uiChromeSetDpi(UiChrome* chrome, unsigned dpi)
     uiThemeSetDpi(&chrome->theme, dpi);
 }
 
-void uiChromeSetNative(UiChrome* chrome, void* parent, void* address, void* find)
-{
-    if (!chrome)
-        return;
-
-    chrome->parent_hwnd = parent;
-    chrome->address_hwnd = address;
-    chrome->find_hwnd = find;
-}
-
 void uiChromeSetFocusField(UiChrome* chrome, int field)
 {
     if (!chrome)
@@ -310,7 +300,6 @@ static void paintToolbar(UiChrome* chrome, UiPainter* painter)
     ctx.model = &chrome->model;
     ctx.content = chrome->content;
     ctx.address_state = uiChromeFieldState(chrome, 1);
-    ctx.native_address = !(chrome->offscreen || !chrome->address_hwnd);
     ctx.address_edit = chrome->address_field;
 
     uiToolbarPaint(&ctx, painter);
@@ -327,7 +316,6 @@ void uiChromePaintFindOverlay(UiChrome* chrome, UiPainter* painter)
     ctx.theme = &chrome->theme;
     ctx.model = &chrome->model;
     ctx.field_state = uiChromeFieldState(chrome, 2);
-    ctx.native_edit = !(chrome->offscreen || !chrome->find_hwnd);
     ctx.field_edit = chrome->find_field;
     ctx.dx = -chrome->findbar.rect.x;
     ctx.dy = -chrome->findbar.rect.y;

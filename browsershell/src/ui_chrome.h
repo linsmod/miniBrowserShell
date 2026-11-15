@@ -44,9 +44,6 @@ typedef struct UiChrome {
     int frame_border;
     int offscreen;          /* no native EDITs: paint field text ourselves */
 
-    void* parent_hwnd;
-    void* address_hwnd;
-    void* find_hwnd;
 
     int focus_field;        /* 0 none, 1 address, 2 find */
     UiFocus focus;          /* the ring position, per surface */
@@ -92,7 +89,6 @@ void uiChromeInit(UiChrome* chrome, UiThemeKind kind, unsigned dpi,
                   int offscreen, const UiChromeCallbacks* callbacks);
 void uiChromeFree(UiChrome* chrome);
 void uiChromeSetDpi(UiChrome* chrome, unsigned dpi);
-void uiChromeSetNative(UiChrome* chrome, void* parent, void* address, void* find);
 void uiChromeSetFocusField(UiChrome* chrome, int field);
 
 /* Popup surfaces (docs/design-surface-manager.md, S3). The popup window still

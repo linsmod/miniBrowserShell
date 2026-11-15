@@ -77,7 +77,6 @@
 #define ID_NEWTAB     UI_CMD_NEWTAB
 #define ID_MENU       UI_CMD_MENU
 
-#define ID_FIND_EDIT  UI_CMD_FIND_EDIT
 #define ID_FIND_NEXT  UI_CMD_FIND_NEXT
 #define ID_FIND_PREV  UI_CMD_FIND_PREV
 #define ID_FIND_CLOSE UI_CMD_FIND_CLOSE
@@ -98,7 +97,6 @@
  * back-to-back EN_CHANGEs (first '程', then '程度'), and searching each of them
  * jumped the page to a hit for the half-word. Posting one message makes the
  * whole burst collapse into a single search of the final text. */
-#define AGW_FIND_UPDATE (WM_APP + 34)
 
 /* Chrome metrics come from the active window's theme (DPI-scaled). */
 #define CHROME        (&g_cur->chrome)
@@ -175,9 +173,7 @@ typedef struct {
 typedef struct ShellWindow {
     int           used;
     HWND          hwnd;
-    HWND          address, findEdit;
-    /* Offscreen address field (AGB_SHELL_UI_EDIT=1): the pill is painted by the
-     * UI layer and the shell routes keys into it; the native EDIT stays hidden. */
+    /* The address and find fields are UI-drawn (UiTextEdit): no native EDIT. */
     UiTextEdit    addressEdit;
     int           addressActive;
     int           addressSwallow;   /* drop the WM_CHAR that follows Enter/Esc */
@@ -209,8 +205,6 @@ static unsigned long long g_tabCreatedSeq;
 static int          g_shellWindows; /* used entries in g_windows */
 
 #define g_hwnd        (g_cur->hwnd)
-#define g_address     (g_cur->address)
-#define g_findEdit    (g_cur->findEdit)
 #define g_tabs        (g_cur->tabs)
 #define g_activeTab   (g_cur->activeTab)
 #define g_zoom        (g_cur->zoom)
@@ -223,8 +217,6 @@ static int          g_shellWindows; /* used entries in g_windows */
 static int  g_findIndex;
 static int  g_findTotal;
 static char g_findQuery[256];      /* text of the last searched query */
-static int  g_findComposing;       /* an IME composition owns the query field */
-static int  g_findUpdatePending;   /* an AGW_FIND_UPDATE is already queued */
 #define g_closed      (g_cur->closed)
 #define g_closedCount (g_cur->closedCount)
 
@@ -309,11 +301,9 @@ enum { FOCUS_PAGE = 0, FOCUS_ADDRESS, FOCUS_FIND, FOCUS_CHROME };
 
 static int g_focusOwner = FOCUS_PAGE;
 
-/* The address and find fields are UiTextEdit: the shells paints and edits them
- * itself, no native EDIT is focused (T5 of docs/todo-framebuffer-migration.md).
- * The flag stays so the dead native-EDIT scaffolding is easy to find while it is
- * being deleted. */
-static int g_uiEditMode = 1;
+static void focusAddressField(ShellWindow* win);
+static void focusFindField(ShellWindow* win);
+static void closeFindField(ShellWindow* win);
 
 /* AGB_TEST_UI_EDIT: URL typed by the headless hook (see WinMain). */
 static char g_testUiEditText[MAX_PATH_CHARS];
@@ -1115,21 +1105,6 @@ static void wideToUtf8(const wchar_t* source, char* target, int count)
     target[count - 1] = 0;
 }
 
-/* Reads a control back as UTF-8. The address bar is a Unicode edit control
- * (CreateWindowExW), so GetWindowTextA would push paths through the ANSI code
- * page and lose every character outside it. */
-static void readControlText(HWND control, char* out, size_t outSize)
-{
-    wchar_t wide[MAX_PATH_CHARS];
-
-    if (!outSize)
-        return;
-
-    wide[0] = 0;
-    GetWindowTextW(control, wide, MAX_PATH_CHARS);
-    wideToUtf8(wide, out, (int)outSize);
-}
-
 static int nextFreeTab(void)
 {
     int i;
@@ -1193,7 +1168,7 @@ static void syncChrome(void)
 
         /* The new tab page is an empty omnibox, like every browser's: showing
          * "minishell://newtab" there reads like a web address. */
-        if (g_uiEditMode && g_cur && g_cur->addressActive) {
+        if (g_cur && g_cur->addressActive) {
             /* The user is typing in the offscreen field: paint what they see,
              * not the URL the tab is still on. */
             _snprintf(model->address, sizeof(model->address), "%s",
@@ -1205,7 +1180,7 @@ static void syncChrome(void)
         }
 
         g_cur->chrome.address_field =
-            (g_uiEditMode && g_cur->addressActive) ? &g_cur->addressEdit : NULL;
+            g_cur->addressActive ? &g_cur->addressEdit : NULL;
     }
 
     _snprintf(model->status, sizeof(model->status), "%s", g_status);
@@ -1215,15 +1190,10 @@ static void syncChrome(void)
     model->find_total = g_findTotal;
     model->maximized = g_hwnd && IsZoomed(g_hwnd) ? 1 : 0;
 
-    if (g_findVisible && g_findEdit) {
-        if (g_uiEditMode && g_cur && g_cur->findActive)
-            _snprintf(model->find_text, sizeof(model->find_text), "%s",
-                      g_cur->findField.text);
-        else
-            readControlText(g_findEdit, model->find_text, sizeof(model->find_text));
-
-        g_cur->chrome.find_field =
-            (g_uiEditMode && g_cur->findActive) ? &g_cur->findField : NULL;
+    if (g_findVisible && g_cur && g_cur->findActive) {
+        _snprintf(model->find_text, sizeof(model->find_text), "%s",
+                  g_cur->findField.text);
+        g_cur->chrome.find_field = &g_cur->findField;
     }
 
     for (i = 0; i < MAX_TABS; ++i) {
@@ -1383,12 +1353,8 @@ static void layoutAll(void)
      * advances even while the pointer is still. */
     armChromeAnimation(g_hwnd);
 
-    edit = CHROME->address_edit;
-    placeChild(g_address, edit.x, edit.y, edit.w, edit.h);
-
     /* The find bar floats over the page: its own child window sits at
-     * chrome->findbar.rect, the native EDIT inside it stays a child of the
-     * shell (WM_CTLCOLOREDIT keeps working) and is raised above the overlay. */
+     * chrome->findbar.rect and the query is painted by the chrome itself. */
     if (g_findVisible) {
         if (!g_cur->findBar)
             g_cur->findBar = createFindOverlay(g_cur);
@@ -1402,22 +1368,9 @@ static void layoutAll(void)
                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             InvalidateRect(g_cur->findBar, NULL, FALSE);
         }
-
-        edit = CHROME->find_edit;
-
-        if (g_uiEditMode) {
-            /* The offscreen field paints the query; the native EDIT never shows. */
-            ShowWindow(g_findEdit, SW_HIDE);
-        } else {
-            ShowWindow(g_findEdit, SW_SHOW);
-            placeChild(g_findEdit, edit.x, edit.y, edit.w, edit.h);
-            SetWindowPos(g_findEdit, HWND_TOP, 0, 0, 0, 0,
-                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        }
     } else {
         if (g_cur->findBar)
             ShowWindow(g_cur->findBar, SW_HIDE);
-        ShowWindow(g_findEdit, SW_HIDE);
     }
 
     syncStatusOverlay();
@@ -1593,25 +1546,13 @@ static void setActiveTab(int index)
         !strcmp(g_tabs[index].url, NEW_TAB_URL))
         newTabSendTheme(g_tabs[index].view);
 
-    if (g_tabs[index].view) {
-        wchar_t wideAddress[MAX_PATH_CHARS];
-
-        /* Same as syncChrome(): the new tab page is an empty omnibox. */
-        if (!strcmp(g_tabs[index].url, NEW_TAB_URL)) {
-            wideAddress[0] = 0;
-        } else {
-            utf8ToWide(g_tabs[index].url, wideAddress, MAX_PATH_CHARS);
-        }
-        SetWindowTextW(g_address, wideAddress);
-    }
-
     /* Keyboard ownership follows the tab: a page that had the keyboard hands it
-     * to the new tab's page, while a focused address/find field keeps it (so
+     * to the new tab's page, while an active address/find field keeps it (so
      * Ctrl+Tab in the middle of typing does not steal the text field). */
-    if (g_focusOwner == FOCUS_ADDRESS && g_address)
-        SetFocus(g_address);
-    else if (g_focusOwner == FOCUS_FIND && g_findEdit && g_findVisible)
-        SetFocus(g_findEdit);
+    if (g_focusOwner == FOCUS_ADDRESS)
+        focusAddressField(g_cur);
+    else if (g_focusOwner == FOCUS_FIND && g_findVisible)
+        focusFindField(g_cur);
     else if (g_focusOwner == FOCUS_PAGE && g_tabs[index].view)
         agave_webview_set_focus(g_tabs[index].view);
 
@@ -2153,16 +2094,8 @@ static void onUrl(AgaveWebView* view, const char* url, void* user)
     /* The engine committed this document: the navigation guard can stand down. */
     navGuardSettled(tab);
 
-    if (tab == &g_tabs[g_activeTab]) {
-        if (GetFocus() != g_address) {
-            wchar_t wideUrl[MAX_PATH_CHARS];
-
-            utf8ToWide(tab->url, wideUrl, MAX_PATH_CHARS);
-            SetWindowTextW(g_address, wideUrl);
-        }
-
+    if (tab == &g_tabs[g_activeTab])
         recordHistory(tab->url);
-    }
 }
 
 static void requestFavicon(Tab* tab);
@@ -4854,13 +4787,6 @@ static void navigateActive(const char* text, int newTab, const char* source)
     recordHistory(url);
     navGuardWatch(&g_tabs[g_activeTab], url);
 
-    {
-        wchar_t wideUrl[MAX_PATH_CHARS];
-
-        utf8ToWide(url, wideUrl, MAX_PATH_CHARS);
-        SetWindowTextW(g_address, wideUrl);
-    }
-
     agave_webview_navigate(g_tabs[g_activeTab].view, url);
 
     /* Hand the keyboard back to the page: with focus left in the address bar the
@@ -5133,20 +5059,6 @@ static void findQueryChanged(void);
 static void focusFindField(ShellWindow* win);
 static void closeFindField(ShellWindow* win);
 
-/* One search per burst of edits: an IME word commit arrives as several
- * EN_CHANGEs inside the same message, and each one used to run the page. The
- * queued message runs after the burst, so only the final text is searched. */
-static void findPostUpdate(void)
-{
-    if (!g_hwnd || !g_findVisible || g_findUpdatePending)
-        return;
-
-    g_findUpdatePending = 1;
-
-    if (!PostMessageW(g_hwnd, AGW_FIND_UPDATE, 0, 0))
-        g_findUpdatePending = 0;
-}
-
 static void toggleFind(void)
 {
     g_findVisible = !g_findVisible;
@@ -5163,7 +5075,6 @@ static void toggleFind(void)
     g_findIndex = 0;
     g_findTotal = 0;
     g_findQuery[0] = 0;
-    g_findComposing = 0;
 
     if (!g_findVisible) {
         Tab* tab = &g_tabs[g_activeTab];
@@ -5174,11 +5085,8 @@ static void toggleFind(void)
             agave_webview_search(tab->view, "", 1, 0);
     }
 
-    /* The find bar is painted by UiChrome now; only the native EDIT is shown or
-     * hidden, and the layout follows the model's find_visible flag. */
-    ShowWindow(g_findEdit,
-               (g_findVisible && !g_uiEditMode) ? SW_SHOW : SW_HIDE);
-
+/* The find bar is painted by UiChrome; the layout follows the model's
+ * find_visible flag. */
     syncChrome();
     layoutAll();
 
@@ -5210,35 +5118,26 @@ static void openFind(void)
     focusFindField(g_cur);
 }
 
-/* Reads the query the find bar is showing: the offscreen field when that mode
- * owns it, otherwise the native EDIT. */
+/* Reads the query the find bar is showing. */
 static void readFindQuery(char* text, size_t cap)
 {
-    if (g_uiEditMode && g_cur && g_cur->findActive) {
-        _snprintf(text, cap, "%s", g_cur->findField.text);
-        text[cap - 1] = 0;
+    if (!text || cap < 2)
         return;
-    }
 
-    readControlText(g_findEdit, text, cap);
+    text[0] = 0;
+
+    if (g_cur && g_cur->findActive)
+        _snprintf(text, cap, "%s", g_cur->findField.text);
+
+    text[cap - 1] = 0;
 }
 
-/* Hands the keyboard to the find field. Mirrors focusAddressField(): with the
- * offscreen field on, the native EDIT is never focused and the shell routes the
- * keys itself. */
+/* Hands the keyboard to the find field: the shell keeps it and routes the keys
+ * into UiTextEdit. */
 static void focusFindField(ShellWindow* win)
 {
     if (!win)
         return;
-
-    if (!g_uiEditMode) {
-        if (win->findEdit) {
-            g_focusOwner = FOCUS_FIND;
-            SetFocus(win->findEdit);
-            SendMessageW(win->findEdit, EM_SETSEL, (WPARAM)0, (LPARAM)-1);
-        }
-        return;
-    }
 
     releasePageFocus();
     g_focusOwner = FOCUS_FIND;
@@ -6171,21 +6070,10 @@ static int dirtyHits(UiRect dirty, UiRect area)
            dirty.y < area.y + area.h && dirty.y + dirty.h > area.y;
 }
 
-/* The native fields paint their own background with the pill's current fill
- * (WM_CTLCOLOREDIT), and child windows are not repainted by invalidating the
- * parent. So every pill state change - hover on/off and focus on/off alike -
- * has to invalidate the control, or the text keeps the old colour until
- * something else happens to touch it. */
+/* The find bar's field is painted by its own overlay window, so a state change
+ * has to reach that window as well. */
 static void syncFieldBackgrounds(void)
 {
-    if (g_address)
-        InvalidateRect(g_address, NULL, FALSE);
-    if (g_findEdit && IsWindowVisible(g_findEdit))
-        InvalidateRect(g_findEdit, NULL, FALSE);
-
-    /* The find bar's field is painted by its own overlay window, so it needs the
-     * same treatment as the native controls: a state change has to reach it or
-     * the pill and the EDIT end up in two different fills. */
     if (g_cur && g_cur->findBar)
         InvalidateRect(g_cur->findBar, NULL, FALSE);
 }
@@ -6205,9 +6093,6 @@ static void invalidateChromeDirty(HWND hwnd)
 
     InvalidateRect(hwnd, &rect, FALSE);
 
-    if ((g_address && dirtyHits(dirty, CHROME->toolbar.address)) ||
-        (g_findEdit && dirtyHits(dirty, CHROME->findbar.field)))
-        syncFieldBackgrounds();
     if (g_cur->statusBar && dirtyHits(dirty, CHROME->statusbar.rect))
         InvalidateRect(g_cur->statusBar, NULL, FALSE);
 }
@@ -6234,8 +6119,7 @@ static int isFindRingPart(int part)
 static void enterFindRingPart(int part)
 {
     if (part == UI_PART_FIND_FIELD) {
-        g_focusOwner = FOCUS_FIND;
-        SetFocus(g_findEdit);
+        focusFindField(g_cur);
     } else {
         g_focusOwner = FOCUS_CHROME;
         SetFocus(g_hwnd);
@@ -6303,137 +6187,24 @@ static int cursorInWindow(HWND hwnd, int* x, int* y)
 }
 
 /* The address and find fields are native EDITs: mouse moves over the text go to
- * the control, never to the shell, so the pill around it could not highlight.
- * Forward those moves into the chrome's own state machine in shell client
- * coordinates, and let the EDIT repaint when the fill changes. */
-static LRESULT CALLBACK pillEditProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
+static void onCloseWindow(AgaveWebView* view, void* user)
 {
-    WNDPROC previous = (WNDPROC)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
-    ShellWindow* win = windowForHwnd(hwnd);
+    Tab* tab = (Tab*)user;
+    ShellWindow* win = tab ? (ShellWindow*)tab->window : windowForView(view);
 
-    (void)wParam;
+    agbLog(AGB_LOG_SHELL, "window.close() -> close tab");
 
-    /* IME: while a composition is open the EDIT's text is the in-progress
-     * candidate (pinyin letters, then the picked word), and EN_CHANGE fires for
-     * every step. Searching then would run the query for "cheng", "chengdu" and
-     * finally "程度" - three page scans and a scroll per keystroke. The final
-     * commit always arrives before WM_IME_ENDCOMPOSITION, so the search is
-     * deferred until then. */
-    if (message == WM_IME_STARTCOMPOSITION) {
-        g_findComposing = 1;
-        agbLog(AGB_LOG_SHELL, "find ime: start (hwnd=%p)", (void*)hwnd);
-    } else if (message == WM_IME_COMPOSITION) {
-        char text[256];
-
-        readControlText(hwnd, text, sizeof(text));
-        agbLog(AGB_LOG_SHELL, "find ime: composition flags=0x%lx text='%s'",
-               (unsigned long)lParam, text);
-    } else if (message == WM_IME_ENDCOMPOSITION) {
-        char text[256];
-
-        g_findComposing = 0;
-        readControlText(hwnd, text, sizeof(text));
-        agbLog(AGB_LOG_SHELL, "find ime: end (hwnd=%p) text='%s'", (void*)hwnd, text);
-
-        if (g_cur && hwnd == g_cur->findEdit)
-            findPostUpdate();
-    }
-
-    if (win && (message == WM_MOUSEMOVE || message == WM_MOUSELEAVE)) {
-        UiMouseEvent event;
-        UiRect dirty;
-        POINT origin = { 0, 0 };
-        ShellWindow* saved;
-        int changed;
-
-        event.x = (short)LOWORD(lParam);
-        event.y = (short)HIWORD(lParam);
-        ClientToScreen(hwnd, &origin);
-        ScreenToClient(win->hwnd, &origin);
-        event.x += origin.x;
-        event.y += origin.y;
-
-        if (message == WM_MOUSELEAVE) {
-            int x = 0;
-            int y = 0;
-
-            /* Still inside the shell (the pointer went from the text back onto
-             * the pill, or into another child): keep the hover instead of
-             * clearing it and letting the shell's next move set it again. */
-            if (cursorInClient(win->hwnd, &x, &y)) {
-                event.type = UI_MOUSE_MOVE;
-                event.x = x;
-                event.y = y;
-            } else {
-                event.type = UI_MOUSE_LEAVE;
-                event.x = 0;
-                event.y = 0;
-            }
-        } else {
-            event.type = UI_MOUSE_MOVE;
-        }
-
-        saved = g_cur;
-        g_cur = win;
-        uiChromeStamp(&win->chrome, (unsigned)GetTickCount64());
-        uiChromeMouse(&win->chrome, &event);
-        changed = uiChromeTakeDirty(&win->chrome, &dirty);
-        g_cur = saved;
-
-        if (changed) {
-            RECT rect;
-
-            rect.left = dirty.x;
-            rect.top = dirty.y;
-            rect.right = dirty.x + dirty.w;
-            rect.bottom = dirty.y + dirty.h;
-
-            InvalidateRect(win->hwnd, &rect, FALSE);
-            InvalidateRect(hwnd, NULL, FALSE);
-
-            /* The hover belongs to the field, and the find bar's field is drawn
-             * by its own overlay window - a sibling the shell's invalidation
-             * never reaches. Without this the pill kept the idle fill while the
-             * EDIT switched to the hover fill: two backgrounds inside one
-             * field. (The address field has no separate window, which is why it
-             * never showed this.) */
-            if (win->findBar && dirtyHits(dirty, win->chrome.findbar.field))
-                InvalidateRect(win->findBar, NULL, FALSE);
-        }
-
-        if (message == WM_MOUSEMOVE) {
-            TRACKMOUSEEVENT track;
-
-            memset(&track, 0, sizeof(track));
-            track.cbSize = sizeof(track);
-            track.dwFlags = TME_LEAVE;
-            track.hwndTrack = hwnd;
-            TrackMouseEvent(&track);
-        }
-    }
-
-    return CallWindowProcW(previous, hwnd, message, wParam, lParam);
-}
-
-static void installPillEditHandler(HWND edit)
-{
-    WNDPROC previous;
-
-    if (!edit)
+    if (!win)
         return;
 
-    previous = (WNDPROC)SetWindowLongPtrW(edit, GWLP_WNDPROC, (LONG_PTR)pillEditProc);
+    g_cur = win;
 
-    if (previous)
-        SetWindowLongPtrW(edit, GWLP_USERDATA, (LONG_PTR)previous);
+    if (g_hwnd)
+        PostMessageA(g_hwnd, AGW_SHELL_CLOSE_TAB, (WPARAM)view, 0);
 }
 
-/* ------------------------------------------------------------------------- */
-/* window procedure                                                          */
-/* ------------------------------------------------------------------------- */
-
-/* window.close(): the engine thread asks for a tab to go away. The tab table
- * is main-thread state, so the actual close happens on the main thread. */
+/* A page asked to close its tab: the tab table is main-thread state, so the
+ * close is posted instead of running in the engine callback. */
 #define AGW_SHELL_CLOSE_TAB (WM_APP + 21)
 
 static void onCloseWindow(AgaveWebView* view, void* user)
@@ -6492,7 +6263,14 @@ static void handleShellCommand(int id, const char* source)
     case ID_GO: {
         char text[MAX_PATH_CHARS];
 
-        readControlText(g_address, text, sizeof(text));
+        /* The Go button submits what the pill shows: the field while it is
+         * being edited, the tab's URL otherwise. */
+        if (g_cur && g_cur->addressActive)
+            _snprintf(text, sizeof(text), "%s", g_cur->addressEdit.text);
+        else
+            _snprintf(text, sizeof(text), "%s", CHROME->model.address);
+
+        text[sizeof(text) - 1] = 0;
         navigateActive(text, 0, source);
         break;
     }
@@ -6547,15 +6325,8 @@ static void newTabSendTheme(AgaveWebView* view)
 
 static void applyEditFonts(void)
 {
-    if (!g_cur)
-        return;
-
-    if (g_address)
-        SendMessageW(g_address, WM_SETFONT, (WPARAM)CHROME->theme.hfont_address, TRUE);
-    if (g_findEdit)
-        SendMessageW(g_findEdit, WM_SETFONT, (WPARAM)CHROME->theme.hfont_ui, TRUE);
-
-    /* Theme / DPI change: the palette behind WM_CTLCOLOREDIT just changed. */
+    /* The fields are painted by the chrome; only the find overlay window needs
+     * a repaint after a theme/DPI change. */
     syncFieldBackgrounds();
 }
 
@@ -6648,8 +6419,6 @@ static void rethemeShellWindow(ShellWindow* win)
     UiThemeKind kind;
     UiChromeCallbacks callbacks;
     unsigned dpi;
-    HWND address;
-    HWND find;
     int offscreen;
 
     if (!win || !win->hwnd)
@@ -6665,15 +6434,10 @@ static void rethemeShellWindow(ShellWindow* win)
 
     dpi = win->chrome.theme.dpi;
     callbacks = win->chrome.cb;
-    address = win->address;
-    find = win->findEdit;
     offscreen = win->chrome.offscreen;
 
     uiChromeFree(&win->chrome);
     uiChromeInit(&win->chrome, kind, dpi, offscreen, &callbacks);
-    uiChromeSetNative(&win->chrome, win->hwnd, address, find);
-    win->address = address;
-    win->findEdit = find;
 
     g_cur = win;
     applyEditFonts();
@@ -6744,22 +6508,12 @@ static void onChromeTabSearch(void* user)
     toggleTabSearchPopup();
 }
 
-/* Hands the keyboard to the address pill. With the offscreen field on, the
- * native EDIT is never focused: the shell keeps the keyboard, paints the text
+/* Hands the keyboard to the address pill: the shell keeps it, paints the text
  * from UiTextEdit and forwards keys itself. */
 static void focusAddressField(ShellWindow* win)
 {
     if (!win)
         return;
-
-    if (!g_uiEditMode) {
-        if (win->address) {
-            g_focusOwner = FOCUS_ADDRESS;
-            SetFocus(win->address);
-            SendMessageW(win->address, EM_SETSEL, (WPARAM)0, (LPARAM)-1);
-        }
-        return;
-    }
 
     releasePageFocus();
     g_focusOwner = FOCUS_ADDRESS;
@@ -7108,14 +6862,10 @@ static void onChromeFocusField(void* user, int field)
 
     g_cur = win;
 
-    if (field == 1 && g_address) {
-        releasePageFocus();
-        g_focusOwner = FOCUS_ADDRESS;
+    if (field == 1) {
         focusAddressField(win);
-    } else if (field == 2 && g_findEdit) {
-        releasePageFocus();
-        g_focusOwner = FOCUS_FIND;
-        SetFocus(g_findEdit);
+    } else if (field == 2) {
+        focusFindField(win);
     }
 }
 
@@ -7156,13 +6906,6 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
 
     case AGW_SHELL_STATUS:
         updateStatus();
-        return 0;
-
-    case AGW_FIND_UPDATE:
-        g_findUpdatePending = 0;
-
-        if (g_findVisible)
-            findQueryChanged();
         return 0;
 
     case AGW_SHELL_HANG_PROMPT: {
@@ -7226,27 +6969,11 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
 
     case WM_SETFOCUS:
         /* The frame itself got the focus: activation, Alt+Tab, or a caption
-         * button press that called SetFocus(hwnd). Give it back to whoever owned
-         * the keyboard before, instead of always stealing it for the page. A
-         * child that asks for the focus itself (the address/find EDIT) gets
-         * WM_SETFOCUS of its own, never this one. */
-        if (g_uiEditMode) {
-            /* Offscreen fields: the shell keeps the keyboard and paints the
-             * text itself. Bouncing focus to the hidden native EDITs would send
-             * every key to a control nobody can see (and the address field
-             * would never receive them). */
-            if (g_focusOwner == FOCUS_PAGE)
-                focusPage();
-            return 0;
-        }
-
-        if (g_focusOwner == FOCUS_ADDRESS && g_address) {
-            SetFocus(g_address);
-        } else if (g_focusOwner == FOCUS_FIND && g_findEdit && g_findVisible) {
-            SetFocus(g_findEdit);
-        } else if (g_focusOwner == FOCUS_PAGE) {
+         * button press that called SetFocus(hwnd). The address/find fields are
+         * painted by the shell, which keeps the keyboard while they are active,
+         * so only the page needs the focus handed back. */
+        if (g_focusOwner == FOCUS_PAGE)
             focusPage();
-        }
         return 0;
 
     case WM_NCHITTEST: {
@@ -7578,30 +7305,6 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
         break;
     }
 
-    case WM_CTLCOLOREDIT: {
-        HDC control = (HDC)wParam;
-        HWND edit = (HWND)lParam;
-
-        if (edit == g_address || edit == g_findEdit) {
-            /* The EDIT paints its own background, so it has to be exactly the
-             * fill the chrome painted under and around it. Ask the chrome
-             * instead of guessing from the part: hovering the Go button (part
-             * of the pill, but not the pill's own part) highlights the pill just
-             * the same, and the text used to sit in a differently-coloured
-             * rectangle whenever it did. */
-            int state = uiChromeFieldState(CHROME, edit == g_address ? 1 : 2);
-
-            SetTextColor(control, CHROME->theme.text_color);
-            SetBkColor(control, state == 2 ? CHROME->theme.field_focus_color
-                              : state == 1 ? CHROME->theme.field_hover_color
-                                           : CHROME->theme.field_color);
-            return (LRESULT)(state == 2 ? CHROME->theme.field_focus_brush
-                            : state == 1 ? CHROME->theme.field_hover_brush
-                                         : CHROME->theme.field_brush);
-        }
-        break;
-    }
-
     case WM_MOUSEMOVE: {
         UiMouseEvent event;
         TRACKMOUSEEVENT track;
@@ -7886,39 +7589,10 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
 
     case WM_COMMAND: {
         int id = LOWORD(wParam);
-        int note = HIWORD(wParam);
 
-        if (note == EN_SETFOCUS || note == EN_KILLFOCUS) {            HWND control = (HWND)lParam;
-
-            if (control == g_address)
-                uiChromeSetFocusField(CHROME, note == EN_SETFOCUS ? 1 : 0);
-            else if (control == g_findEdit)
-                uiChromeSetFocusField(CHROME, note == EN_SETFOCUS ? 2 : 0);
-
-            InvalidateRect(hwnd, NULL, FALSE);
-            /* Focus changes the pill fill; the native field does not repaint
-             * with the parent, so it has to be invalidated explicitly. */
-            syncFieldBackgrounds();
-            /* The find bar paints its own focus ring in the overlay window. */
-            invalidateFindOverlay();
-            return 0;
-        }
-
-        /* Search as you type: the query field is the only EDIT with a live
-         * search behind it. An open IME composition is skipped - the final
-         * commit is handled when the composition ends. */
-        if (id == ID_FIND_EDIT && note == EN_CHANGE) {
-            char text[256];
-
-            readControlText(g_findEdit, text, sizeof(text));
-            agbLog(AGB_LOG_SHELL, "find edit: change text='%s' composing=%d",
-                   text, g_findComposing);
-
-            if (!g_findComposing)
-                findPostUpdate();
-            return 0;
-        }
-
+        /* Only the shell's own commands arrive here now: the chrome's fields are
+         * painted and edited by the UI layer, so there is no EDIT notification
+         * to translate. */
         handleShellCommand(id, "button");
         return 0;
     }
@@ -14228,47 +13902,14 @@ static ShellWindow* createShellWindow(const char* title)
 
     g_lastActive = win;
 
-    /* The only native controls left: two Unicode EDITs. The chrome paints
-     * their pills; WM_CTLCOLOREDIT makes the fields follow the theme. */
-    win->address = CreateWindowExW(0, L"EDIT", L"",
-                                   WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL,
-                                   0, 0, 0, 0, win->hwnd, (HMENU)(INT_PTR)ID_ADDRESS,
-                                   g_instance, NULL);
-
-    win->findEdit = CreateWindowExW(0, L"EDIT", L"",
-                                    WS_CHILD | ES_AUTOHSCROLL,
-                                    0, 0, 0, 0, win->hwnd, (HMENU)(INT_PTR)ID_FIND_EDIT,
-                                    g_instance, NULL);
-
-    ShowWindow(win->findEdit, SW_HIDE);
-
+    /* The chrome's two text fields (address pill, find query) are drawn and
+     * edited by the UI layer; the shell owns no native EDIT. */
     uiTextEditInit(&win->addressEdit);
     uiTextEditInit(&win->findField);
 
-    if (g_uiEditMode) {
-        /* Offscreen address field: the native EDIT stays a hidden text holder,
-         * never focused; the chrome paints the pill from UiTextEdit. */
-        ShowWindow(win->address, SW_HIDE);
-    }
-
-    if (win->address)
-        SendMessageW(win->address, EM_SETMARGINS,
-                     EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(2, 2));
-    if (win->findEdit)
-        SendMessageW(win->findEdit, EM_SETMARGINS,
-                     EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(2, 2));
-
-    /* Hover over the text has to reach the pill as well (see pillEditProc). */
-    installPillEditHandler(win->address);
-    installPillEditHandler(win->findEdit);
-
-    uiChromeSetNative(&win->chrome, win->hwnd,
-                      g_uiEditMode ? NULL : win->address,
-                      g_uiEditMode ? NULL : win->findEdit);
     uiChromeSetDpi(&win->chrome, shellOps()->dpi_for_window(NULL, win->hwnd));
 
     g_cur = win;
-    applyEditFonts();
     applyWindowFrame(win);
     /* A tab may already exist (WM_CREATE opens the first one) and was scaled
      * with the pre-window system DPI; give it this window's real DPI. */
@@ -14802,7 +14443,6 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
     atexit(shellExitTrace);
     g_instance = instance;
 
-    /* The address/find fields are UiTextEdit (see g_uiEditMode). */
     {
         char logPath[MAX_PATH];
 
@@ -14989,7 +14629,7 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
     /* Headless: type into the offscreen address field and submit. A timer starts
      * it from inside the message loop (focus calls before the loop can block in
      * the engine). */
-    if (g_uiEditMode) {
+    {
         const char* typed = getenv("AGB_TEST_UI_EDIT");
         const char* compose = getenv("AGB_TEST_UI_EDIT_COMPOSE");
         const char* findText = getenv("AGB_TEST_FIND_TEXT");
@@ -15124,20 +14764,20 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
         /* The offscreen address field owns every key while it is active: no
          * native EDIT is focused, so the messages land on the shell window.
          * Route them into the field instead of the page. */
-        if (g_uiEditMode && g_cur && g_cur->addressActive &&
+        if (g_cur && g_cur->addressActive &&
             (msg.message == WM_CHAR || msg.message == WM_KEYDOWN)) {
             addressFieldKey(g_cur, msg.message, msg.wParam);
             continue;
         }
 
         /* The offscreen find field owns the keys while it is active. */
-        if (g_uiEditMode && g_cur && g_cur->findActive && g_findVisible &&
+        if (g_cur && g_cur->findActive && g_findVisible &&
             (msg.message == WM_CHAR || msg.message == WM_KEYDOWN)) {
             findFieldKey(g_cur, msg.message, msg.wParam);
             continue;
         }
 
-        if (g_uiEditMode && g_cur && g_cur->findActive && g_findVisible &&
+        if (g_cur && g_cur->findActive && g_findVisible &&
             (msg.message == WM_IME_STARTCOMPOSITION ||
              msg.message == WM_IME_COMPOSITION ||
              msg.message == WM_IME_ENDCOMPOSITION)) {
@@ -15147,7 +14787,7 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
 
         /* IME while the field is active: compose in the field, insert the
          * committed result. */
-        if (g_uiEditMode && g_cur && g_cur->addressActive &&
+        if (g_cur && g_cur->addressActive &&
             (msg.message == WM_IME_STARTCOMPOSITION ||
              msg.message == WM_IME_COMPOSITION ||
              msg.message == WM_IME_ENDCOMPOSITION)) {
@@ -15158,7 +14798,7 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
         /* The offscreen address field owns the mouse inside the pill too: a
          * click places the caret, dragging selects. A click outside drops the
          * field and then goes through the normal chrome handling. */
-        if (g_uiEditMode && g_cur && g_cur->addressActive &&
+        if (g_cur && g_cur->addressActive &&
             (msg.message == WM_LBUTTONDOWN || msg.message == WM_LBUTTONUP ||
              msg.message == WM_MOUSEMOVE)) {
             POINT point;
@@ -15194,7 +14834,7 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
         }
 
         /* A click into the find field places the caret there too. */
-        if (g_uiEditMode && g_cur && g_cur->findActive && g_findVisible &&
+        if (g_cur && g_cur->findActive && g_findVisible &&
             msg.message == WM_LBUTTONDOWN) {
             POINT point;
             UiRect field = CHROME->findbar.field;
@@ -15272,33 +14912,9 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
         }
 
         if (msg.message == WM_KEYDOWN) {
-            if (msg.hwnd == g_address && msg.wParam == VK_RETURN) {
-                char text[MAX_PATH_CHARS];
-
-                readControlText(g_address, text, sizeof(text));
-                navigateActive(text, 0, "enter");
-                continue;
-            }
-
-            /* Escape in the address bar drops the edit: show the URL the tab is
-             * really on and hand the keyboard back to the page. */
-            if (msg.hwnd == g_address && msg.wParam == VK_ESCAPE) {
-                Tab* escapeTab = &g_tabs[g_activeTab];
-
-                if (escapeTab->used) {
-                    wchar_t wideUrl[MAX_PATH_CHARS];
-
-                    utf8ToWide(escapeTab->url, wideUrl, MAX_PATH_CHARS);
-                    SetWindowTextW(g_address, wideUrl);
-                    focusPage();
-                }
-                continue;
-            }
-
-            /* Escape takes the find bar away from anywhere - the EDIT, the page
+            /* Escape takes the find bar away from anywhere - the field, the page
              * or the chrome - and otherwise stops a load in progress, like
-             * Chrome. Neither had a handler: the bar could only be closed with
-             * the mouse, and the README's "Esc stops" was never wired up. */
+             * Chrome. */
             if (msg.wParam == VK_ESCAPE && g_cur) {
                 if (g_inspectOn) {
                     inspectStop("esc");
@@ -15315,63 +14931,6 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
                     stopActive("esc");
                     continue;
                 }
-            }
-
-            if (msg.hwnd == g_findEdit && msg.wParam == VK_RETURN) {
-                doFind(1);
-                continue;
-            }
-
-            /* Native single-line EDITs have no select-all, and Tab is a dead key
-             * outside a dialog. The address bar is the shell's main input field,
-             * so give both fields the two behaviours a browser user expects and
-             * leave every other edit key (Ctrl+C/V/X/Z, Ctrl+Backspace,
-             * Shift+arrows) to the control itself. */
-            if (msg.hwnd == g_address || msg.hwnd == g_findEdit) {
-                int fieldCtrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-                int fieldShift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-
-                if (fieldCtrl && !fieldShift && msg.wParam == 'A') {
-                    SendMessageW(msg.hwnd, EM_SETSEL, (WPARAM)0, (LPARAM)-1);
-                    continue;
-                }
-
-                if (!fieldCtrl && msg.wParam == VK_TAB) {
-                    /* The find bar has its own ring: Tab from the query walks
-                     * field -> prev -> next -> close and wraps, never into the
-                     * toolbar ring. The address field keeps the chrome ring. */
-                    if (msg.hwnd == g_findEdit) {
-                        int next = uiChromeFindFocusStepFrom(CHROME, UI_PART_FIND_FIELD,
-                                                             fieldShift ? 0 : 1);
-
-                        if (next != UI_PART_NONE)
-                            enterFindRingPart(next);
-                        continue;
-                    }
-
-                    /* Tab walks the chrome's tab stops (see uiChromeFocusStep);
-                     * Shift+Tab goes straight back to the page. Just moving to
-                     * the page here would make every toolbar button unreachable
-                     * from the keyboard. */
-                    if (fieldShift) {
-                        /* Shift+Tab walks left out of the address field. */
-                        g_focusOwner = FOCUS_CHROME;
-                        SetFocus(g_hwnd);
-                        if (uiChromeFocusStepFrom(CHROME, UI_PART_ADDRESS, 0) == UI_PART_NONE)
-                            focusPage();
-                        agbLog(AGB_LOG_SHELL, "focus ring -> part %d (from address, backward)",
-                               uiChromeFocusPart(CHROME));
-                        invalidateChromeDirty(g_hwnd);
-                    } else {
-                        g_focusOwner = FOCUS_CHROME;
-                        SetFocus(g_hwnd);
-                        if (uiChromeFocusStepFrom(CHROME, UI_PART_ADDRESS, 1) == UI_PART_NONE)
-                            focusPage();
-                        agbLog(AGB_LOG_SHELL, "focus ring -> part %d (from address, forward)",
-                               uiChromeFocusPart(CHROME));
-                        invalidateChromeDirty(g_hwnd);
-                    }
-                    continue;                }
             }
 
             /* Keyboard focus ring over the painted toolbar buttons. While it is
@@ -15432,14 +14991,11 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
             /* F6: the browser-wide "move between the address bar and the page"
              * key, which is also the way back out of the chrome ring. */
             if (msg.wParam == VK_F6 && g_cur) {
-                if (GetFocus() == g_address) {
-                    focusPage();
+                if (g_cur->addressActive) {
+                    closeAddressField(g_cur);
                 } else {
                     uiChromeFocusClear(CHROME);
-                    releasePageFocus();
-                    g_focusOwner = FOCUS_ADDRESS;
-                    SetFocus(g_address);
-                    SendMessageW(g_address, EM_SETSEL, (WPARAM)0, (LPARAM)-1);
+                    focusAddressField(g_cur);
                 }
                 invalidateChromeDirty(g_hwnd);
                 continue;
