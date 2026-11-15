@@ -113,6 +113,20 @@ $results = $suite | ForEach-Object -ThrottleLimit $Jobs -Parallel {
 $ordered = foreach ($name in $suite) { $results | Where-Object { $_.Script -eq $name } }
 $ordered | Format-Table Script, Exit, Sec, Tail -AutoSize -Wrap
 
+# A test shell that outlived its script holds minishell.exe and makes the next
+# build fail with LNK1104. They only ever run against temp profiles (mb-*), so
+# anything still alive with such a --userdata is ours to stop.
+$strays = @(Get-CimInstance Win32_Process -Filter "Name = 'minishell.exe'" `
+    -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -match 'Temp\\mb-' })
+foreach ($stray in $strays) {
+    Stop-Process -Id $stray.ProcessId -Force -ErrorAction SilentlyContinue
+}
+if ($strays.Count -gt 0) {
+    "killed $($strays.Count) stray test shell(s): " +
+        (@($strays | ForEach-Object { $_.ProcessId }) -join ', ')
+}
+
 $elapsed = [math]::Round(((Get-Date) - $started).TotalSeconds, 1)
 $failed = @($ordered | Where-Object { $_.Exit -ne 0 })
 $slowest = @($ordered | Sort-Object Sec -Descending | Select-Object -First 3 |
