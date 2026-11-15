@@ -42,7 +42,7 @@ MiniShell 是 miniblink 132 的桌面浏览器外壳（`src/` 下的 `agave_webv
 | `tools/navguard-check.ps1` | 导航守卫销毁在途控件（请求随后失败）不再把引擎带崩：隐藏壳 + 6 秒后关闭服务端，12 秒仍存活 |
 | `tools/repro-destroy-inflight.ps1` | 只依赖 `mb132_x64.dll` 的最小复现（给引擎作者）：在途请求时 `mbDestroyWebView` → 6 秒后服务端关闭即 AV |
 | `tools/offscreen-probe.ps1` | 非控件（离屏）集成探针，只依赖 `mb132_x64.dll`，宿主窗口始终隐藏：`-Case basic\|input\|resize\|nohwnd\|autodraw\|dpi\|scale`，验证 `mbCreateWebView` + 绘画回调 + `mbFire*Event` 全链路，见 `docs/arch-mb-offscreen.md` |
-| `tools/crash-report-check.ps1` | 崩溃报告要带项目地址、`mb132_x64.dll` SHA-256、脱敏启动参数/环境，且不能泄露启动 URL 或路径 |
+| `tools/crash-report-check.ps1` | 崩溃报告要带项目地址、`mb132_x64.dll` SHA-256、脱敏启动参数/环境、**自己的文件名**（`Report <名字>.txt`，只有基名），且不能泄露启动 URL 或路径 |
 | `tools/newtab-check.ps1` | 新标签页：默认引擎与百度 `tn=` / Google `client=` 归属参数、内嵌 logo 水印、顶部对齐、浅/深色背景（`AGB_NEWTAB_THEME=dark`） |
 | `tools/newtab-open-check.ps1` | 打开新标签页（handoff `--new-tab`，同 Ctrl+T）不能崩：隐藏壳 + 等 2 秒仍存活 |
 | `tools/tabsearch-check.ps1` | 标签搜索：加载中不被伪 `WM_ACTIVATE(WA_INACTIVE)` 关掉；`AGB_TEST_TABSEARCH_ACTIVATE` 走弹窗自己的键盘路径激活第 3 项，断言切到 index=2（同 URL 的标签也能区分）且关闭后按钮状态重置 |
@@ -69,6 +69,12 @@ MiniShell 是 miniblink 132 的桌面浏览器外壳（`src/` 下的 `agave_webv
 `AGB_SHELL_HIDDEN=1 AGB_CRASH_PAGE_SAVE=1 minishell.exe --crash-page <report>` 渲染崩溃页、
 把 HTML 存到 `%TEMP%\MiniShell-crash-page.html` 后自动退出。报告必须保持无隐私
 （模块名/偏移，不要路径和 URL）；崩溃页是独立进程，因为它可能正是坏掉的那部分。
+
+报告头部有一行 `Report <文件名>.txt`（只有基名，`crashReportWrite()` 把即将写入的路径
+交给 `crashReportFormat()`）：贴出来的栈能直接对上磁盘上哪个文件。
+第三方 DLL 的 PDB（例如 `libagave.pdb`/`antjsb.pdb`）放到 exe 旁或 `_NT_SYMBOL_PATH`，
+对应帧就会从 `libagave.dll+0x...` 变成 `函数名 (源文件:行)`——这样把栈交给对方团队时
+不用他们再复现。
 
 ## 引擎侧已知坑（会静默失败）
 

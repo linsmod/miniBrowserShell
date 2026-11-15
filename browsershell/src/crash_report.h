@@ -11,8 +11,10 @@
 
 #include <windows.h>
 
-/* Formats the report into `buf` (NUL terminated). Returns its length. */
-size_t crashReportFormat(char* buf, size_t cap, EXCEPTION_RECORD* rec);
+/* Formats the report into `buf` (NUL terminated). Returns its length.
+ * `path` is the file the report is about to be written to; only its base name
+ * goes into the "Report" field (NULL/empty omits it). */
+size_t crashReportFormat(char* buf, size_t cap, EXCEPTION_RECORD* rec, const char* path);
 
 /* Formats and writes the report to `path` (best effort, raw Win32 I/O).
  * Returns 1 when the file was written. */

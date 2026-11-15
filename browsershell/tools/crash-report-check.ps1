@@ -71,6 +71,16 @@ try {
     if ($text -notmatch 'Project\s+https://github\.com/linsmod/miniBrowserShell') { $problems += 'project URL missing' }
     if ($text -notmatch 'Launch\r?\n------\r?\nargs\s+') { $problems += 'launch args missing' }
     if ($text -notmatch 'env\s+AGB_') { $problems += 'launch env missing' }
+
+    # The report names its own file (base name only): a stack pasted into an
+    # issue then says which file on disk to ask for.
+    $nameMatch = [regex]::Match($text, '(?m)^Report\s+(\S+\.txt)\s*$')
+    if (-not $nameMatch.Success) {
+        $problems += 'the report does not name its own file'
+    } elseif ($nameMatch.Groups[1].Value -ne $report.Name) {
+        $problems += "report names '$($nameMatch.Groups[1].Value)', file is '$($report.Name)'"
+    }
+
     if ($text -match 'example\.com|token=abc') { $problems += 'the startup URL leaked' }
     if ($text -match 'C:\\|Users\\') { $problems += 'a file path leaked' }
 

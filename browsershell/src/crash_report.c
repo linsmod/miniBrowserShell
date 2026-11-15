@@ -485,12 +485,13 @@ static void symbolForAddress(unsigned long long address, char* out, size_t cap)
 /* report                                                                    */
 /* ------------------------------------------------------------------------- */
 
-size_t crashReportFormat(char* buf, size_t cap, EXCEPTION_RECORD* rec)
+size_t crashReportFormat(char* buf, size_t cap, EXCEPTION_RECORD* rec, const char* path)
 {
     SYSTEMTIME st;
     char when[64];
     char os[96];
     char addr[160];
+    const char* reportName = "";
     size_t len = 0;
     int i;
 
@@ -498,6 +499,19 @@ size_t crashReportFormat(char* buf, size_t cap, EXCEPTION_RECORD* rec)
         return 0;
 
     buf[0] = 0;
+
+    /* The report names its own file, so a pasted stack says which file on this
+     * machine to ask for. Base name only: the directory would leak the user's
+     * paths (see the privacy rules at the top). */
+    if (path && path[0]) {
+        const char* p;
+
+        reportName = path;
+
+        for (p = path; *p; ++p)
+            if (*p == '\\' || *p == '/')
+                reportName = p + 1;
+    }
 
     collectModules();
 
@@ -533,6 +547,8 @@ size_t crashReportFormat(char* buf, size_t cap, EXCEPTION_RECORD* rec)
         (systemDpi() * 100 + 48) / 96);
     app(buf, cap, &len, "Process     pid %lu, uptime %llu s\n",
         (unsigned long)GetCurrentProcessId(), processUptimeSeconds());
+    if (reportName[0])
+        app(buf, cap, &len, "Report      %s\n", reportName);
     app(buf, cap, &len, "Privacy     no URLs, file paths, account or machine names;\n"
                         "            launch flags omit their paths/URLs\n\n");
 
@@ -629,7 +645,7 @@ int crashReportWrite(const char* path, EXCEPTION_RECORD* rec)
     size_t len;
 
     report[0] = 0;
-    len = crashReportFormat(report, sizeof(report), rec);
+    len = crashReportFormat(report, sizeof(report), rec, path);
 
     if (len == 0)
         return 0;
