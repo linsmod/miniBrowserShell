@@ -12,6 +12,8 @@
 #      the address and reaches navigateActive().
 #   2. click the right end of the pill first, then type "Z" + Enter -> the caret
 #      the click placed is used, so the old URL stays and "Z" is appended.
+#   3. drag from the left of the pill to its right end: uiTextEditDrag ->
+#      measurePrefix, the path that once crashed GDI+ (issues/INDEX.md).
 #
 # Typing/clicking is posted as window messages (no desktop input).
 #
@@ -26,7 +28,7 @@ $exe = Join-Path $root 'build-msvc\Release\minishell.exe'
 $log = Join-Path $root 'build-msvc\Release\shell.log'
 if (-not (Test-Path $exe)) { throw "minishell.exe not found: $exe" }
 
-function Run-Case([string]$name, [string]$typed, [switch]$click, [string]$compose = '') {
+function Run-Case([string]$name, [string]$typed, [switch]$click, [switch]$drag, [string]$compose = '') {
     $work = Join-Path $env:TEMP ('mb-uiedit-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
     New-Item -ItemType Directory -Force $work | Out-Null
 
@@ -46,6 +48,7 @@ function Run-Case([string]$name, [string]$typed, [switch]$click, [string]$compos
     if ($typed) { $env:AGB_TEST_UI_EDIT = $typed }
     if ($compose) { $env:AGB_TEST_UI_EDIT_COMPOSE = $compose }
     if ($click) { $env:AGB_TEST_UI_EDIT_CLICK = '1' }
+    if ($drag) { $env:AGB_TEST_UI_EDIT_DRAG = '1' }
 
     $shell = Start-Process -FilePath $exe `
         -ArgumentList @('--userdata', (Join-Path $work 'profile'), $startUrl) `
@@ -78,7 +81,7 @@ function Run-Case([string]$name, [string]$typed, [switch]$click, [string]$compos
         }
     } finally {
         if (-not $shell.HasExited) { Stop-Process -Id $shell.Id -Force -ErrorAction SilentlyContinue }
-        Remove-Item Env:AGB_SHELL_HIDDEN, Env:AGB_SHELL_NULL, Env:AGB_SHELL_UI_EDIT, Env:AGB_TEST_UI_EDIT, Env:AGB_TEST_UI_EDIT_CLICK, Env:AGB_TEST_UI_EDIT_COMPOSE -ErrorAction SilentlyContinue
+        Remove-Item Env:AGB_SHELL_HIDDEN, Env:AGB_SHELL_NULL, Env:AGB_SHELL_UI_EDIT, Env:AGB_TEST_UI_EDIT, Env:AGB_TEST_UI_EDIT_CLICK, Env:AGB_TEST_UI_EDIT_COMPOSE, Env:AGB_TEST_UI_EDIT_DRAG -ErrorAction SilentlyContinue
         Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
     }
 }
@@ -110,6 +113,22 @@ if ($clickCase.Text -ne ($clickCase.StartUrl + 'Z')) {
     $problems += "click: submitted '$($clickCase.Text)' instead of '<start>Z'"
 }
 
+# Drag-select: the GDI+ crash path (uiTextEditDrag -> measurePrefix) has to stay
+# alive, and the submitted text must be the typed URL, not a fragment.
+try {
+    $dragCase = Run-Case 'drag' '<second>' -drag
+} catch {
+    "FAIL: $_"
+    exit 1
+}
+
+if ($dragCase.Text -ne $dragCase.Typed) {
+    $problems += "drag: submitted '$($dragCase.Text)' instead of '$($dragCase.Typed)'"
+}
+if (@($dragCase.Lines | Where-Object { $_ -match 'test: address drag' }).Count -eq 0) {
+    $problems += 'drag: the drag never reached the text edit'
+}
+
 try {
     $imeCase = Run-Case 'ime' '' -compose 'abc'
 } catch {
@@ -123,6 +142,7 @@ if ($imeCase.Text -ne 'abc') {
 
 "typed: '$($typedCase.Text)'"
 "click: '$($clickCase.Text)'"
+"drag:  '$($dragCase.Text)'"
 "ime:   '$($imeCase.Text)'"
 
 # Case 4: the find bar's query field runs on the same offscreen component.

@@ -7841,6 +7841,32 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
                 PostMessageA(hwnd, WM_CHAR,
                              (WPARAM)(unsigned char)g_testUiEditText[i], 0);
 
+            /* AGB_TEST_UI_EDIT_DRAG=1: press inside the pill and drag to its
+             * right end. This is the path that once crashed GDI+ in
+             * uiTextEditDrag -> measurePrefix (issues/INDEX.md). */
+            if (getenv("AGB_TEST_UI_EDIT_DRAG")) {
+                UiRect pill = CHROME->toolbar.address;
+                int y = pill.y + pill.h / 2;
+                int x0 = pill.x + 12;
+                int x1 = pill.x + pill.w - 20;
+                int step;
+
+                PostMessageA(hwnd, WM_MOUSEMOVE, 0, MAKELPARAM((short)x0, (short)y));
+                PostMessageA(hwnd, WM_LBUTTONDOWN, MK_LBUTTON,
+                             MAKELPARAM((short)x0, (short)y));
+
+                for (step = 1; step <= 12; ++step) {
+                    int x = x0 + (x1 - x0) * step / 12;
+
+                    PostMessageA(hwnd, WM_MOUSEMOVE, MK_LBUTTON,
+                                 MAKELPARAM((short)x, (short)y));
+                }
+
+                PostMessageA(hwnd, WM_LBUTTONUP, 0, MAKELPARAM((short)x1, (short)y));
+                agbLog(AGB_LOG_SHELL, "test: address drag %d->%d (pid=%lu)", x0, x1,
+                       (unsigned long)GetCurrentProcessId());
+            }
+
             PostMessageA(hwnd, WM_KEYDOWN, VK_RETURN, 0);
             return 0;
         }

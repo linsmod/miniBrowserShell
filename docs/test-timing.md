@@ -17,12 +17,12 @@
 | `tools/startup-check.ps1` | 9.1 s | 4 个 profile case |
 | `tools/tabsearch-check.ps1` | 11.5 s | 弹窗 + 键盘激活 |
 | `tools/null-engine-check.ps1` | 14.5 s | 4 个启动 case（每 case 2 s 存活断言）+ 表面 PNG 渲染 |
-| `tools/address-uiedit-check.ps1` | 21.8 s | 4 个 case（地址键入/点击/IME + 查找），每 case 4 s 等待 |
+| `tools/address-uiedit-check.ps1` | 30.1 s | 5 个 case（地址键入/点击/拖选/IME + 查找），每 case 4 s 等待 |
 | `tools/shortcut-check.ps1` | 15.5 s | 4 个 case（ctrl+T / ctrl+shift+A / ctrl+A / ctrl+shift+T），每个隐藏壳跑约 2 s |
 | `tools/shell-api-check.ps1` | 24.9 s | 主机服务表 + SQLite：迁移、只读容器键、下载入库/重启/中断；等日志就提前结束，不靠固定 sleep |
 | `tools/context-menu-check.ps1` | 2.6 s | 三处上下文菜单非模态：开菜单 + 选一行，等日志即结束 |
 
-合计约 136 s（不含 `favicon-check` / `navguard-check` / `settings-restore-check` 等长用例）。
+合计约 147 s（不含 `favicon-check` / `navguard-check` / `settings-restore-check` 等长用例）。
 
 ## 备注
 
