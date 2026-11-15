@@ -938,6 +938,21 @@ WM_CHAR/WM_KEYDOWN 转发给 `uiTextEditKey`）已经实现并跑到"按键注�
 接第二个引擎时：新增一个 `xxx_impl.c` + 一张表 + 在 `agaveViewOps()` 里按 backend 返回，
 外壳与 `agent_webview.h` 调用点不动（下一步可把表换成注册制）。
 
+## 已完成：S4b — 上下文菜单去模态（2026-11-15）
+
+当初列出的"先不做"条件（`uiMenuHostRun` 是同步 API、四个调用点几百行 switch、
+headless 不覆盖真实菜单点选）现在都解决了：应用菜单在 S3c 已换成
+`uiMenuHostShow`；标签 / 页面 / 元素标记三处右键菜单改由 `tabMenuDone` /
+`pageMenuDone` / `inspectMenuDone` 在壳的消息处理里执行原有 switch，`UiMenu`
+与上下文放进静态结构；`uiMenuHostRun`（嵌套 `GetMessage` 循环）已删除。
+"再次右键在指针处重开"靠 `uiMenuHostReopenPoint()` 拿到弹窗记下的屏幕点后重放。
+
+无头验证：`tools/context-menu-check.ps1` 用 `AGB_TEST_TAB_MENU` /
+`AGB_TEST_PAGE_MENU` / `AGB_TEST_INSPECT_MENU` 从消息循环开菜单、
+`AGB_TEST_MENU_PICK=<id>` 走真实的选择路径（不动鼠标），断言
+"open → after open → choice" 的顺序和结果（复制标签 / 新标签打开链接 / 退出标记）。
+实测 2.6 s。
+
 ## 恢复指引
 - surface 模型（菜单/标签搜索/对话框）的设计和待确认的行为变化见
   `docs/design-surface-manager.md`；实现前先读它。

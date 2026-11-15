@@ -60,6 +60,7 @@ MiniShell 是 miniblink 132 的桌面浏览器外壳（`src/` 下的 `agave_webv
 | `tools/backend-abi-check.ps1` | 后端 ABI 守卫：现场用 `cl` 编译 `tools/backend-abi/old_abi.c`（45 项、声明 `abi_version=1` 的表）当 DLL，断言被拒绝、日志说明原因、回退内置引擎、标签仍能建、无崩溃报告（旧表被调用第 46 项 = 真实崩溃） |
 | `tools/agave-internal-page-check.ps1` | 外部后端能显示内部页：用 `build-msvc\Release\agaveengine.dll` 跑 `minishell://newtab`/`downloads`，断言 `internal page … len=`（走了 `host->res()`）、页面脚本真的执行（`__agb_newtab_get__`）、表面 dump 不是空占位帧；DLL 不在就 SKIP。`minishell://settings` 是引擎侧崩溃，见 `issues/agave-settings-page-av.md` |
 | `tools/window-frame-check.ps1` | 页面只让出 1-2px 的外壳条（控件跨线程，不能把命中测试交回）：隐藏壳里断言页面四周内缩 1..6px、外壳边缘 `WM_NCHITTEST` 返回 `HTLEFT/HTBOTTOM`、内容区 `HTCLIENT`，页面自身边缘仍回 `HTTRANSPARENT` |
+| `tools/context-menu-check.ps1` | 三处上下文菜单（标签条 / 页面 / 元素标记）非模态：`AGB_TEST_TAB_MENU=<index>`、`AGB_TEST_PAGE_MENU=1`、`AGB_TEST_INSPECT_MENU=1` 从消息循环开菜单，`AGB_TEST_MENU_PICK=<id>` 让 `ui_menu_host` 走一次真实的选择路径（不动鼠标），断言 "open → after open → choice" 顺序以及复制标签 / 新标签打开链接 / 退出标记的结果 |
 | `tools/gen-shell-version.ps1` | 构建前生成 `build-msvc/generated/shell_version.h`（tag 或 6 位 commit，脏树加 `-dirty`） |
 
 崩溃链路（报告 → 崩溃页）可以 headless 验证，不要开窗口：

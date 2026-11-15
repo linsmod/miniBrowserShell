@@ -10,8 +10,9 @@
  * surface is repainted on every hover change, and ten nested rounded-rect
  * blends per paint dominated that path.
  *
- * While open the host owns a modal message loop and mouse capture, the same
- * contract TrackPopupMenu had.
+ * While open the popup owns the mouse capture, the same contract
+ * TrackPopupMenu had, but no modal message loop runs on the caller's stack:
+ * the choice is posted back to the owner (UI_MENU_MSG_DONE).
  */
 
 #include "ui_menu_host.h"
@@ -53,6 +54,11 @@ static int g_menuClassReady;
 static void (*g_asyncDone)(void* ctx, int id);
 static void* g_asyncCtx;
 static HWND  g_asyncOwner;
+
+/* Screen point of the last right-click dismissal (UI_MENU_REOPEN). */
+static POINT g_reopenPoint;
+/* Posted to the popup window by the AGB_TEST_MENU_PICK hook. */
+#define UI_MENU_MSG_PICK (WM_APP + 0x72)
 
 static void hostFinishAsync(void);
 
@@ -251,6 +257,9 @@ static int hostTeardown(UiMenuHost* host)
 
     chosen = host->chosen;
 
+    if (chosen == UI_MENU_REOPEN)
+        g_reopenPoint = host->reopen_point;
+
     if (host->has_capture && host->hwnd && GetCapture() == host->hwnd)
         ReleaseCapture();
 
@@ -356,6 +365,11 @@ static LRESULT CALLBACK menuHostProc(HWND hwnd, UINT message, WPARAM wParam,
         hostDismiss(host, 0);
         return 0;
 
+    /* Test hook (AGB_TEST_MENU_PICK): choose a row without a real mouse. */
+    case UI_MENU_MSG_PICK:
+        uiMenuHostPick((int)wParam);
+        return 0;
+
     case WM_KEYDOWN: {
         int chosen = 0;
         int result = uiMenuSessionKey(&host->session, host->theme, (int)wParam,
@@ -430,118 +444,6 @@ static int menuClassReady(HINSTANCE instance)
     return 1;
 }
 
-int uiMenuHostRun(const UiTheme* theme, const UiMenu* root, int x, int y,
-                  UiMenuAlign align, HWND owner, POINT* reopen_at)
-{
-    UiMenuHost host;
-    UiRect work;
-    HMONITOR monitor;
-    MONITORINFO info;
-    POINT point;
-    HINSTANCE instance;
-    UiRect bounds;
-    int margin;
-    int width;
-    int height;
-
-    if (!theme || !root)
-        return 0;
-
-    memset(&host, 0, sizeof(host));
-    host.theme = theme;
-
-    point.x = x;
-    point.y = y;
-
-    monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
-    memset(&info, 0, sizeof(info));
-    info.cbSize = sizeof(info);
-
-    if (monitor && GetMonitorInfoW(monitor, &info)) {
-        work = uiRectMake(info.rcWork.left, info.rcWork.top,
-                          info.rcWork.right - info.rcWork.left,
-                          info.rcWork.bottom - info.rcWork.top);
-    } else {
-        work = uiRectMake(0, 0, GetSystemMetrics(SM_CXSCREEN),
-                          GetSystemMetrics(SM_CYSCREEN));
-    }
-
-    uiMenuSessionBegin(&host.session, root, theme, x, y, align, &work);
-
-    if (host.session.count <= 0)
-        return 0;
-
-    instance = GetModuleHandleW(NULL);
-
-    if (!menuClassReady(instance))
-        return 0;
-
-    bounds = uiMenuSessionBounds(&host.session);
-    margin = uiThemeScale(theme, 2);
-    width = bounds.w + margin * 2;
-    height = bounds.h + margin * 2;
-
-    host.hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-                                UI_MENU_CLASS, L"", WS_POPUP,
-                                bounds.x - margin, bounds.y - margin,
-                                width, height, owner, NULL, instance, NULL);
-
-    if (!host.hwnd)
-        return 0;
-
-    g_menuHost = &host;
-    SetWindowLongPtrW(host.hwnd, GWLP_USERDATA, (LONG_PTR)&host);
-
-    hostRender(&host);
-
-    host.previous_focus = GetFocus();
-    ShowWindow(host.hwnd, SW_SHOWNOACTIVATE);
-    host.shown = 1;
-
-    if (SetCapture(host.hwnd))
-        host.has_capture = 1;
-
-    SetFocus(host.hwnd);
-
-    while (!host.done) {
-        MSG message;
-        BOOL got = GetMessageW(&message, NULL, 0, 0);
-
-        if (got == 0) {
-            PostQuitMessage((int)message.wParam);
-            break;
-        }
-
-        if (got == -1)
-            break;
-
-        if (message.message == WM_QUIT) {
-            PostQuitMessage((int)message.wParam);
-            break;
-        }
-
-        TranslateMessage(&message);
-        DispatchMessageW(&message);
-    }
-
-    if (host.has_capture && GetCapture() == host.hwnd)
-        ReleaseCapture();
-
-    host.shown = 0;
-    DestroyWindow(host.hwnd);
-    host.hwnd = NULL;
-    g_menuHost = NULL;
-
-    if (host.previous_focus && IsWindow(host.previous_focus))
-        SetFocus(host.previous_focus);
-
-    if (reopen_at)
-        *reopen_at = host.reopen_point;
-
-    hostDestroySurface(&host);
-
-    return host.chosen;
-}
 
 /* --- non-modal ----------------------------------------------------------------- */
 
@@ -635,6 +537,14 @@ int uiMenuHostShow(const UiTheme* theme, const UiMenu* root, int x, int y,
     g_asyncCtx = ctx;
     g_asyncOwner = owner;
 
+    /* Headless menu tests: pick a row without touching the real mouse. */
+    {
+        const char* pick = getenv("AGB_TEST_MENU_PICK");
+
+        if (pick && pick[0])
+            PostMessageW(host->hwnd, UI_MENU_MSG_PICK, (WPARAM)atoi(pick), 0);
+    }
+
     return 1;
 }
 
@@ -657,4 +567,51 @@ void uiMenuHostDeliver(int id)
 
     if (done)
         done(ctx, id);
+}
+
+int uiMenuHostPick(int id)
+{
+    UiMenuHost* host = g_menuHost;
+    int p;
+    int i;
+
+    if (!host || host->done || host->session.count <= 0)
+        return 0;
+
+    for (p = 0; p < host->session.count; ++p) {
+        const UiMenuPanel* panel = uiMenuSessionPanel(&host->session, p);
+
+        if (!panel || !host->session.visible[p])
+            continue;
+
+        for (i = 0; i < panel->menu->count; ++i) {
+            const UiMenuItem* item = &panel->menu->items[i];
+            int x;
+            int y;
+            int chosen = 0;
+
+            if (!item->label || item->id != id ||
+                (item->flags & UI_MENU_ITEM_DISABLED))
+                continue;
+
+            /* Same path a click takes: session click -> chosen -> dismiss.
+             * item_top/bottom are absolute screen y (uiMenuSessionHit compares
+             * them to the screen y directly). */
+            x = panel->rect.x + panel->rect.w / 2;
+            y = (panel->item_top[i] + panel->item_bottom[i]) / 2;
+
+            if (uiMenuSessionClick(&host->session, host->theme, x, y, &chosen)) {
+                hostDismiss(host, chosen);
+                return 1;
+            }
+        }
+    }
+
+    return 0;
+}
+
+void uiMenuHostReopenPoint(POINT* out)
+{
+    if (out)
+        *out = g_reopenPoint;
 }

@@ -3463,7 +3463,8 @@ static void inspectStop(const char* source)
         return;
 
     g_inspectOn = 0;
-    agbLog(AGB_LOG_SHELL, "inspect off (%s)", source ? source : "?");
+    agbLog(AGB_LOG_SHELL, "inspect off (%s) (pid=%lu)", source ? source : "?",
+           (unsigned long)GetCurrentProcessId());
 
     /* Release the page's mouse capture before anything else: a stale capture
      * would keep the control swallowing input after inspect mode is gone. */
@@ -3551,34 +3552,28 @@ static void inspectOnMove(void* user, int x, int y)
     agave_webview_eval(tab->view, script);
 }
 
-static void inspectMenuAt(Tab* tab, int x, int y)
-{
-    UiMenu menu;
-    POINT point;
+typedef struct {
+    Tab*         tab;
     ShellWindow* previous;
-    int choice;
+} InspectMenuCtx;
 
-    uiMenuInit(&menu);
-    uiMenuAdd(&menu, "Copy selector", NULL, 40, 0, UI_MENU_ICON_NONE, NULL);
-    uiMenuAdd(&menu, "Copy element info", NULL, 41, 0, UI_MENU_ICON_NONE, NULL);
-    uiMenuAdd(&menu, "Copy rect", NULL, 42, 0, UI_MENU_ICON_NONE, NULL);
-    uiMenuAddSeparator(&menu);
-    uiMenuAdd(&menu, "Exit inspect", "Esc", 43, 0, UI_MENU_ICON_NONE, NULL);
-    uiMenuTrim(&menu);
+static UiMenu         s_inspectMenu;
+static InspectMenuCtx s_inspectMenuCtx;
 
-    point.x = x;
-    point.y = y;
-    if (tab->hwnd)
-        ClientToScreen(tab->hwnd, &point);
+/* Runs from the shell's message handling once the popup closed (no nested
+ * loop on the caller's stack). */
+static void inspectMenuDone(void* ctx, int choice)
+{
+    InspectMenuCtx* menuCtx = (InspectMenuCtx*)ctx;
+    Tab* tab = menuCtx->tab;
 
-    previous = g_cur;
-    if (previous)
-        uiChromePopupOpen(&previous->chrome, UI_FOCUS_SURFACE_MENU);
-    choice = uiMenuHostRun(&CHROME->theme, &menu, point.x, point.y,
-                           UI_MENU_ALIGN_LEFT, g_hwnd, NULL);
-    if (previous)
-        uiChromePopupClose(&previous->chrome, UI_FOCUS_SURFACE_MENU);
-    g_cur = previous;
+    if (menuCtx->previous)
+        uiChromePopupClose(&menuCtx->previous->chrome, UI_FOCUS_SURFACE_MENU);
+
+    g_cur = menuCtx->previous;
+
+    agbLog(AGB_LOG_SHELL, "inspect menu choice=%d (pid=%lu)", choice,
+           (unsigned long)GetCurrentProcessId());
 
     switch (choice) {
     case 40:
@@ -3615,6 +3610,46 @@ static void inspectMenuAt(Tab* tab, int x, int y)
         break;
     default:
         break;
+    }
+}
+
+static void inspectMenuAt(Tab* tab, int x, int y)
+{
+    POINT point;
+
+    if (!tab || !tab->used)
+        return;
+
+    uiMenuInit(&s_inspectMenu);
+    uiMenuAdd(&s_inspectMenu, "Copy selector", NULL, 40, 0, UI_MENU_ICON_NONE, NULL);
+    uiMenuAdd(&s_inspectMenu, "Copy element info", NULL, 41, 0, UI_MENU_ICON_NONE, NULL);
+    uiMenuAdd(&s_inspectMenu, "Copy rect", NULL, 42, 0, UI_MENU_ICON_NONE, NULL);
+    uiMenuAddSeparator(&s_inspectMenu);
+    uiMenuAdd(&s_inspectMenu, "Exit inspect", "Esc", 43, 0, UI_MENU_ICON_NONE, NULL);
+    uiMenuTrim(&s_inspectMenu);
+
+    point.x = x;
+    point.y = y;
+    if (tab->hwnd)
+        ClientToScreen(tab->hwnd, &point);
+
+    s_inspectMenuCtx.tab = tab;
+    s_inspectMenuCtx.previous = g_cur;
+
+    if (s_inspectMenuCtx.previous)
+        uiChromePopupOpen(&s_inspectMenuCtx.previous->chrome, UI_FOCUS_SURFACE_MENU);
+
+    agbLog(AGB_LOG_SHELL, "inspect menu open (pid=%lu)",
+           (unsigned long)GetCurrentProcessId());
+
+    if (!uiMenuHostShow(&CHROME->theme, &s_inspectMenu, point.x, point.y,
+                        UI_MENU_ALIGN_LEFT, g_hwnd, inspectMenuDone,
+                        &s_inspectMenuCtx)) {
+        if (s_inspectMenuCtx.previous)
+            uiChromePopupClose(&s_inspectMenuCtx.previous->chrome,
+                               UI_FOCUS_SURFACE_MENU);
+        agbLog(AGB_LOG_SHELL, "inspect menu: could not show (pid=%lu)",
+               (unsigned long)GetCurrentProcessId());
     }
 }
 
@@ -3745,16 +3780,149 @@ static void toggleInspect(void)
         inspectStart();
 }
 
+typedef struct {
+    Tab*          tab;
+    AgaveWebView* view;
+    HWND          viewHwnd;
+    ShellWindow*  previous;
+    int           canBack;
+    int           canForward;
+    unsigned      textLen;
+    int           x;
+    int           y;
+    char          linkUrl[2048];
+    char          imageUrl[2048];
+} PageMenuCtx;
+
+static UiMenu      s_pageMenu;
+static PageMenuCtx s_pageMenuCtx;
+
+/* Runs from the shell's message handling once the popup closed. */
+static void pageMenuDone(void* ctx, int choice)
+{
+    PageMenuCtx* menuCtx = (PageMenuCtx*)ctx;
+    const char* linkUrl = menuCtx->linkUrl;
+    const char* imageUrl = menuCtx->imageUrl;
+
+    (void)imageUrl;
+
+    if (menuCtx->previous)
+        uiChromePopupClose(&menuCtx->previous->chrome, UI_FOCUS_SURFACE_MENU);
+
+    g_cur = menuCtx->previous;
+
+    agbLog(AGB_LOG_SHELL, "context menu at %d,%d link=%s image=%s choice=%d (pid=%lu)",
+           menuCtx->x, menuCtx->y,
+           (linkUrl[0]) ? linkUrl : "(none)",
+           (imageUrl[0]) ? imageUrl : "(none)", choice,
+           (unsigned long)GetCurrentProcessId());
+
+    if (choice == UI_MENU_REOPEN) {
+        HWND target = menuCtx->viewHwnd ? menuCtx->viewHwnd : g_hwnd;
+        POINT reopen;
+        LPARAM at;
+
+        uiMenuHostReopenPoint(&reopen);
+        ScreenToClient(target, &reopen);
+        at = MAKELPARAM((short)reopen.x, (short)reopen.y);
+
+        agbLog(AGB_LOG_SHELL, "context menu re-open at %d,%d", reopen.x, reopen.y);
+        PostMessageA(target, WM_RBUTTONDOWN, MK_RBUTTON, at);
+        PostMessageA(target, WM_RBUTTONUP, 0, at);
+        return;
+    }
+
+    /* The tab (and its view) may have gone away while the menu was up; the
+     * engine commands must never run on a destroyed view. */
+    if (choice >= 20 && choice <= 31 &&
+        (!menuCtx->view || !menuCtx->tab || menuCtx->tab->view != menuCtx->view))
+        return;
+
+    switch (choice) {
+    case 1: if (menuCtx->canBack) backActive("context menu"); break;
+    case 2: if (menuCtx->canForward) forwardActive("context menu"); break;
+    case 3: reloadActive("context menu"); break;
+    case 4: if (linkUrl[0]) navigateActive(linkUrl, 0, "context menu"); break;
+    case 5: if (linkUrl[0]) navigateActive(linkUrl, 1, "context menu"); break;
+    case 6:
+        if (linkUrl[0]) {
+            wchar_t wide[2048];
+            int copied = 0;
+            int wideBytes;
+
+            /* CF_UNICODETEXT, not CF_TEXT: a UTF-8 URL pasted into an ANSI
+             * clipboard came out as mojibake. */
+            utf8ToWide(linkUrl, wide, 2048);
+            wideBytes = (lstrlenW(wide) + 1) * (int)sizeof(wchar_t);
+
+            if (OpenClipboard(g_hwnd)) {
+                HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)wideBytes);
+
+                if (memory) {
+                    void* target = GlobalLock(memory);
+
+                    if (target) {
+                        memcpy(target, wide, (size_t)wideBytes);
+                        GlobalUnlock(memory);
+                        EmptyClipboard();
+                        copied = SetClipboardData(CF_UNICODETEXT, memory) != NULL;
+                        if (!copied)
+                            GlobalFree(memory);
+                    } else {
+                        GlobalFree(memory);
+                    }
+                }
+                CloseClipboard();
+            }
+
+            agbLog(AGB_LOG_SHELL, "clipboard copy link ok=%d url=%s", copied, linkUrl);
+        }
+        break;
+    case 8: addBookmarkCurrent(); break;
+    case 11: toggleInspect(); break;
+    case 20:
+        /* Editing commands run through the engine's own context-menu path, so
+         * they target the frame/element the menu was opened on and keep the
+         * engine's undo stack, clipboard and caret consistent. */
+        agbLog(AGB_LOG_SHELL, "context menu undo");
+        agave_webview_context_command(menuCtx->view, MB_MENU_UNDO);
+        break;
+    case 21:
+        agbLog(AGB_LOG_SHELL, "context menu cut");
+        agave_webview_context_command(menuCtx->view, MB_MENU_CUT);
+        break;
+    case 22:
+        agbLog(AGB_LOG_SHELL, "context menu copy selection=%lu",
+               (unsigned long)menuCtx->textLen);
+        agave_webview_context_command(menuCtx->view, MB_MENU_COPY_TEXT);
+        break;
+    case 23:
+        agbLog(AGB_LOG_SHELL, "context menu paste");
+        agave_webview_context_command(menuCtx->view, MB_MENU_PASTE);
+        break;
+    case 24:
+        agave_webview_context_command(menuCtx->view, MB_MENU_SELECT_ALL);
+        break;
+    case 30:
+        agbLog(AGB_LOG_SHELL, "context menu copy image");
+        agave_webview_context_command(menuCtx->view, MB_MENU_COPY_IMAGE);
+        break;
+    case 31:
+        agbLog(AGB_LOG_SHELL, "context menu save image");
+        agave_webview_context_command(menuCtx->view, MB_MENU_SAVE_IMAGE);
+        break;
+    default: break;
+    }
+}
+
 static void onContextMenu(AgaveWebView* view, int x, int y,
                           const char* linkUrl, const char* imageUrl,
                           const char* text, int editable, void* user)
 {
     UiMenu menu;
     POINT point;
-    POINT reopen;
     Tab* tab = (Tab*)user;
     HWND viewHwnd = view ? (HWND)agave_webview_hwnd(view) : NULL;
-    int choice;
     int hasSelection;
     int canBack;
     int canForward;
@@ -3839,129 +4007,51 @@ static void onContextMenu(AgaveWebView* view, int x, int y,
 
     uiMenuTrim(&menu);
 
+    /* The popup borrows the model, so it has to outlive this call. Every label
+     * is a string literal, which makes a struct copy safe. */
+    s_pageMenu = menu;
+
     /* x,y are client coordinates of the control, not of the shell window: with
      * g_hwnd the menu was offset by the toolbar height, and on a multi-monitor
      * setup the popup could open on the wrong monitor entirely. */
     point.x = x;
     point.y = y;
     ClientToScreen(viewHwnd ? viewHwnd : g_hwnd, &point);
-    reopen = point;
 
-    {
-        /* uiMenuHostRun runs a modal loop; restore the context so the menu
-         * actions below always act on this window. */
-        ShellWindow* previous = g_cur;
+    s_pageMenuCtx.tab = tab;
+    s_pageMenuCtx.view = view;
+    s_pageMenuCtx.viewHwnd = viewHwnd;
+    s_pageMenuCtx.previous = g_cur;
+    s_pageMenuCtx.canBack = canBack;
+    s_pageMenuCtx.canForward = canForward;
+    s_pageMenuCtx.textLen = (unsigned)(text ? strlen(text) : 0);
+    s_pageMenuCtx.x = x;
+    s_pageMenuCtx.y = y;
+    _snprintf(s_pageMenuCtx.linkUrl, sizeof(s_pageMenuCtx.linkUrl), "%s",
+              linkUrl ? linkUrl : "");
+    s_pageMenuCtx.linkUrl[sizeof(s_pageMenuCtx.linkUrl) - 1] = 0;
+    _snprintf(s_pageMenuCtx.imageUrl, sizeof(s_pageMenuCtx.imageUrl), "%s",
+              imageUrl ? imageUrl : "");
+    s_pageMenuCtx.imageUrl[sizeof(s_pageMenuCtx.imageUrl) - 1] = 0;
 
-        if (previous)
-            uiChromePopupOpen(&previous->chrome, UI_FOCUS_SURFACE_MENU);
-        choice = uiMenuHostRun(&CHROME->theme, &menu, point.x, point.y,
-                               UI_MENU_ALIGN_LEFT, g_hwnd, &reopen);
-        if (previous)
-            uiChromePopupClose(&previous->chrome, UI_FOCUS_SURFACE_MENU);
-        g_cur = previous;
-    }
+    if (s_pageMenuCtx.previous)
+        uiChromePopupOpen(&s_pageMenuCtx.previous->chrome, UI_FOCUS_SURFACE_MENU);
 
-    /* choice==0 means the menu was dismissed (or the popup failed to open): the
-     * one line that tells "the menu never opened" apart from "the item did
-     * nothing". choice==UI_MENU_REOPEN means it was dismissed by a right click
-     * and is about to be re-opened elsewhere. */
-    agbLog(AGB_LOG_SHELL, "context menu at %d,%d link=%s image=%s choice=%d",
+    agbLog(AGB_LOG_SHELL, "context menu open at %d,%d link=%s image=%s (pid=%lu)",
            x, y,
-           (linkUrl && linkUrl[0]) ? linkUrl : "(none)",
-           (imageUrl && imageUrl[0]) ? imageUrl : "(none)",
-           choice);
+           s_pageMenuCtx.linkUrl[0] ? s_pageMenuCtx.linkUrl : "(none)",
+           s_pageMenuCtx.imageUrl[0] ? s_pageMenuCtx.imageUrl : "(none)",
+           (unsigned long)GetCurrentProcessId());
 
-    /* A second right click dismissed the menu (the popup had the mouse capture,
-     * so the click never reached the page). Replay it where the pointer is and
-     * let the engine decide what is under it now - link, image or plain page -
-     * instead of leaving the user with "the menu just closed". */
-    if (choice == UI_MENU_REOPEN) {
-        HWND target = viewHwnd ? viewHwnd : g_hwnd;
-        LPARAM at;
-
-        ScreenToClient(target, &reopen);
-        at = MAKELPARAM((short)reopen.x, (short)reopen.y);
-
-        agbLog(AGB_LOG_SHELL, "context menu re-open at %d,%d", reopen.x, reopen.y);
-        PostMessageA(target, WM_RBUTTONDOWN, MK_RBUTTON, at);
-        PostMessageA(target, WM_RBUTTONUP, 0, at);
-        return;
-    }
-
-    switch (choice) {
-    case 1: if (canBack) backActive("context menu"); break;
-    case 2: if (canForward) forwardActive("context menu"); break;
-    case 3: reloadActive("context menu"); break;
-    case 4: if (linkUrl && linkUrl[0]) navigateActive(linkUrl, 0, "context menu"); break;
-    case 5: if (linkUrl && linkUrl[0]) navigateActive(linkUrl, 1, "context menu"); break;
-    case 6:
-        if (linkUrl && linkUrl[0]) {
-            wchar_t wide[2048];
-            int copied = 0;
-            int wideBytes;
-
-            /* CF_UNICODETEXT, not CF_TEXT: a UTF-8 URL pasted into an ANSI
-             * clipboard came out as mojibake. */
-            utf8ToWide(linkUrl, wide, 2048);
-            wideBytes = (lstrlenW(wide) + 1) * (int)sizeof(wchar_t);
-
-            if (OpenClipboard(g_hwnd)) {
-                HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)wideBytes);
-
-                if (memory) {
-                    void* target = GlobalLock(memory);
-
-                    if (target) {
-                        memcpy(target, wide, (size_t)wideBytes);
-                        GlobalUnlock(memory);
-                        EmptyClipboard();
-                        copied = SetClipboardData(CF_UNICODETEXT, memory) != NULL;
-                        if (!copied)
-                            GlobalFree(memory);
-                    } else {
-                        GlobalFree(memory);
-                    }
-                }
-                CloseClipboard();
-            }
-
-            agbLog(AGB_LOG_SHELL, "clipboard copy link ok=%d url=%s", copied, linkUrl);
-        }
-        break;
-    case 8: addBookmarkCurrent(); break;
-    case 11: toggleInspect(); break;
-    case 20:
-        /* Editing commands run through the engine's own context-menu path, so
-         * they target the frame/element the menu was opened on and keep the
-         * engine's undo stack, clipboard and caret consistent. */
-        agbLog(AGB_LOG_SHELL, "context menu undo");
-        agave_webview_context_command(view, MB_MENU_UNDO);
-        break;
-    case 21:
-        agbLog(AGB_LOG_SHELL, "context menu cut");
-        agave_webview_context_command(view, MB_MENU_CUT);
-        break;
-    case 22:
-        agbLog(AGB_LOG_SHELL, "context menu copy selection=%lu",
-               (unsigned long)(text ? strlen(text) : 0));
-        agave_webview_context_command(view, MB_MENU_COPY_TEXT);
-        break;
-    case 23:
-        agbLog(AGB_LOG_SHELL, "context menu paste");
-        agave_webview_context_command(view, MB_MENU_PASTE);
-        break;
-    case 24:
-        agave_webview_context_command(view, MB_MENU_SELECT_ALL);
-        break;
-    case 30:
-        agbLog(AGB_LOG_SHELL, "context menu copy image");
-        agave_webview_context_command(view, MB_MENU_COPY_IMAGE);
-        break;
-    case 31:
-        agbLog(AGB_LOG_SHELL, "context menu save image");
-        agave_webview_context_command(view, MB_MENU_SAVE_IMAGE);
-        break;
-    default: break;
+    /* Non-modal: returns with the popup on screen; pageMenuDone() applies the
+     * choice from the shell's message handling. */
+    if (!uiMenuHostShow(&CHROME->theme, &s_pageMenu, point.x, point.y,
+                        UI_MENU_ALIGN_LEFT, g_hwnd, pageMenuDone,
+                        &s_pageMenuCtx)) {
+        if (s_pageMenuCtx.previous)
+            uiChromePopupClose(&s_pageMenuCtx.previous->chrome, UI_FOCUS_SURFACE_MENU);
+        agbLog(AGB_LOG_SHELL, "context menu: could not show (pid=%lu)",
+               (unsigned long)GetCurrentProcessId());
     }
 }
 
@@ -4612,6 +4702,14 @@ static void createTab(const char* url)
 #define TEST_DIALOG_TIMER     11
 /* Clears a view's popup() bubble after its advertised lifetime. */
 #define STATUS_HIDE_TIMER     12
+/* AGB_TEST_TAB_MENU=<index> / AGB_TEST_PAGE_MENU=1 / AGB_TEST_INSPECT_MENU=1:
+ * open one of the shell's context menus from the message loop. Together with
+ * AGB_TEST_MENU_PICK (read by ui_menu_host) this proves the non-modal order
+ * "open -> after open -> choice" without touching the real mouse. */
+#define TEST_MENU_OPEN_TIMER  13
+static int g_testTabMenu = -1;
+static int g_testPageMenu;
+static int g_testInspectMenu;
 /* One frame clock for the chrome's hover fades; armed on mouse activity and
  * killed by uiChromeTick() when nothing is left to animate. */
 #define CHROME_ANIM_TIMER      5
@@ -4951,8 +5049,8 @@ static void duplicateTab(int index)
     if (slot < 0)
         return;
 
-    agbLog(AGB_LOG_SHELL, "tab duplicate index=%d slot=%d url=%s", index, slot,
-           g_tabs[index].url);
+    agbLog(AGB_LOG_SHELL, "tab duplicate index=%d slot=%d url=%s (pid=%lu)", index,
+           slot, g_tabs[index].url, (unsigned long)GetCurrentProcessId());
     createTabIn(slot, g_tabs[index].url);
 }
 
@@ -5010,14 +5108,65 @@ static void closeTabsToRight(int from)
         setActiveTab(from);
 }
 
+typedef struct {
+    int          index;
+    ShellWindow* previous;
+} TabMenuCtx;
+
+static UiMenu     s_tabMenu;
+static TabMenuCtx s_tabMenuCtx;
+
+static void tabMenuDone(void* ctx, int choice)
+{
+    TabMenuCtx* menuCtx = (TabMenuCtx*)ctx;
+    int index = menuCtx->index;
+
+    if (menuCtx->previous)
+        uiChromePopupClose(&menuCtx->previous->chrome, UI_FOCUS_SURFACE_MENU);
+
+    g_cur = menuCtx->previous;
+
+    agbLog(AGB_LOG_SHELL, "tab menu choice=%d (pid=%lu)", choice,
+           (unsigned long)GetCurrentProcessId());
+
+    switch (choice) {
+    case 50: {
+        int slot;
+
+        if (index < 0 || index >= MAX_TABS || !g_tabs[index].used)
+            break;
+
+        slot = freeSlotAfter(index);
+        if (slot >= 0)
+            createTabIn(slot, NEW_TAB_URL);
+        break;
+    }
+    case 51:
+        reloadTab(index);
+        break;
+    case 52:
+        duplicateTab(index);
+        break;
+    case 53:
+        closeTab(index);
+        break;
+    case 54:
+        closeOtherTabs(index);
+        break;
+    case 55:
+        closeTabsToRight(index);
+        break;
+    default:
+        break;
+    }
+}
+
 static void showTabMenu(int index, int screenX, int screenY)
 {
     UiMenu menu;
-    ShellWindow* previous;
     int others = 0;
     int right = 0;
     int i;
-    int choice;
 
     if (index < 0 || index >= MAX_TABS || !g_tabs[index].used)
         return;
@@ -5044,59 +5193,69 @@ static void showTabMenu(int index, int screenX, int screenY)
               55, right ? 0 : UI_MENU_ITEM_DISABLED, UI_MENU_ICON_NONE, NULL);
     uiMenuTrim(&menu);
 
-    agbLog(AGB_LOG_SHELL, "tab menu open index=%d others=%d right=%d", index, others, right);
+    /* The popup borrows the model; labels are literals, so a copy is safe. */
+    s_tabMenu = menu;
 
-    /* uiMenuHostRun runs a modal loop; the dispatch below must act on this
-     * window even if the loop moved the focus. */
-    previous = g_cur;
+    s_tabMenuCtx.index = index;
+    s_tabMenuCtx.previous = g_cur;
 
-    {
-        POINT anchor;
+    if (s_tabMenuCtx.previous)
+        uiChromePopupOpen(&s_tabMenuCtx.previous->chrome, UI_FOCUS_SURFACE_MENU);
 
-        anchor.x = screenX;
-        anchor.y = screenY;
-        if (previous)
-            uiChromePopupOpen(&previous->chrome, UI_FOCUS_SURFACE_MENU);
-        choice = uiMenuHostRun(&CHROME->theme, &menu, anchor.x, anchor.y,
-                               UI_MENU_ALIGN_LEFT, g_hwnd, NULL);
-        if (previous)
-            uiChromePopupClose(&previous->chrome, UI_FOCUS_SURFACE_MENU);
-    }
+    agbLog(AGB_LOG_SHELL, "tab menu open index=%d others=%d right=%d (pid=%lu)",
+           index, others, right, (unsigned long)GetCurrentProcessId());
 
-    g_cur = previous;
-
-    agbLog(AGB_LOG_SHELL, "tab menu choice=%d", choice);
-
-    switch (choice) {
-    case 50: {
-        int slot = freeSlotAfter(index);
-
-        if (slot >= 0)
-            createTabIn(slot, NEW_TAB_URL);
-        break;
-    }
-    case 51:
-        reloadTab(index);
-        break;
-    case 52:
-        duplicateTab(index);
-        break;
-    case 53:
-        closeTab(index);
-        break;
-    case 54:
-        closeOtherTabs(index);
-        break;
-    case 55:
-        closeTabsToRight(index);
-        break;
-    default:
-        break;
+    /* Non-modal: returns with the popup on screen; tabMenuDone() dispatches. */
+    if (!uiMenuHostShow(&CHROME->theme, &s_tabMenu, screenX, screenY,
+                        UI_MENU_ALIGN_LEFT, g_hwnd, tabMenuDone,
+                        &s_tabMenuCtx)) {
+        if (s_tabMenuCtx.previous)
+            uiChromePopupClose(&s_tabMenuCtx.previous->chrome, UI_FOCUS_SURFACE_MENU);
+        agbLog(AGB_LOG_SHELL, "tab menu: could not show (pid=%lu)",
+               (unsigned long)GetCurrentProcessId());
     }
 }
 
-static void forwardActive(const char* source)
+/* AGB_TEST_*_MENU: open the context menu once the message loop runs. */
+static void menuTestOpen(void)
 {
+    Tab* tab = &g_tabs[g_activeTab];
+
+    if (g_testTabMenu >= 0) {
+        int index = g_testTabMenu;
+
+        g_testTabMenu = -1;
+        showTabMenu(index, 200, 200);
+        agbLog(AGB_LOG_SHELL, "test: after tab menu (pid=%lu)",
+               (unsigned long)GetCurrentProcessId());
+        return;
+    }
+
+    if (g_testPageMenu) {
+        g_testPageMenu = 0;
+
+        if (tab->used && tab->view)
+            onContextMenu(tab->view, 12, 12, tab->url, NULL, "selected text", 0,
+                          tab);
+
+        agbLog(AGB_LOG_SHELL, "test: after page menu (pid=%lu)",
+               (unsigned long)GetCurrentProcessId());
+        return;
+    }
+
+    if (g_testInspectMenu) {
+        g_testInspectMenu = 0;
+        inspectStart();
+
+        if (tab->used)
+            inspectMenuAt(tab, 12, 12);
+
+        agbLog(AGB_LOG_SHELL, "test: after inspect menu (pid=%lu)",
+               (unsigned long)GetCurrentProcessId());
+    }
+}
+
+static void forwardActive(const char* source){
     Tab* tab = &g_tabs[g_activeTab];
 
     if (!tab->used || !tab->view)
@@ -7470,6 +7629,12 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
         return 0;
 
     case WM_TIMER:
+        if (wParam == TEST_MENU_OPEN_TIMER) {
+            KillTimer(hwnd, TEST_MENU_OPEN_TIMER);
+            menuTestOpen();
+            return 0;
+        }
+
         if (wParam == STATUS_HIDE_TIMER) {
             Tab* tab = &g_tabs[g_activeTab];
 
@@ -15979,6 +16144,25 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
             setActiveTab(keep);
             agbLog(AGB_LOG_SHELL, "test: %d extra tab(s), startup tab stays active",
                    count);
+        }
+    }
+
+    /* Headless: open one context menu from the message loop (see
+     * TEST_MENU_OPEN_TIMER). AGB_TEST_MENU_PICK picks a row inside it. */
+    {
+        const char* tabMenu = getenv("AGB_TEST_TAB_MENU");
+        const char* pageMenu = getenv("AGB_TEST_PAGE_MENU");
+        const char* inspectMenu = getenv("AGB_TEST_INSPECT_MENU");
+
+        if (tabMenu && tabMenu[0]) {
+            g_testTabMenu = atoi(tabMenu);
+            SetTimer(g_hwnd, TEST_MENU_OPEN_TIMER, 400, NULL);
+        } else if (pageMenu && pageMenu[0]) {
+            g_testPageMenu = 1;
+            SetTimer(g_hwnd, TEST_MENU_OPEN_TIMER, 400, NULL);
+        } else if (inspectMenu && inspectMenu[0]) {
+            g_testInspectMenu = 1;
+            SetTimer(g_hwnd, TEST_MENU_OPEN_TIMER, 400, NULL);
         }
     }
 
