@@ -65,13 +65,16 @@ const AgaveViewOps agaveEngineViewOps = {
     mbv_set_profile_dir,
     mbv_shutdown,
     mbv_set_host,
+    mbv_input_mouse,
+    mbv_input_key,
+    mbv_input_ime,
 };
 
 /* What backendScanDirectory() found, kept for the engine menu and the loader. */
 static BackendEntry s_scanned[BACKEND_MAX];
 static int          s_scanCount = -1;   /* -1 = not scanned yet */
-/* Set when the loaded DLL table is the current ABI (46 entries, set_host last):
- * an older table must never be indexed that far. */
+/* Set when the loaded DLL table is the current ABI (49 entries: set_host plus
+ * the three input entries): an older table must never be indexed that far. */
 static int          s_dllHostSupported;
 
 static int scanOnce(void)
@@ -303,8 +306,9 @@ static const AgaveViewOps* loadBackendDll(void)
                    (unsigned long)GetCurrentProcessId());
 
         /* Refuse an older table instead of walking off its end: a backend built
-         * before set_host has 45 entries, and calling entry 46 is an access
-         * violation (that crash is why this check exists). */
+         * before set_host has 45 entries, and calling entry 46 (set_host) - or
+         * the input entries after it - is an access violation (that crash is
+         * why this check exists). */
         if (info.abi_version && info.abi_version < AGW_ABI_VERSION) {
             agbLog(AGB_LOG_SHELL,
                    "backend dll: %s was built for abi %u, rebuild it for abi %u "
@@ -355,8 +359,9 @@ static const AgaveViewOps* loadBackendDll(void)
     return ops;
 }
 
-/* 1 when the current backend table is safe to index up to set_host. The
- * built-in engine is compiled with this host, so it always is. */
+/* 1 when the current backend table is safe to index up to set_host (and the
+ * input entries after it). The built-in engine is compiled with this host, so
+ * it always is. */
 int agaveViewSupportsHost(void)
 {
     /* Compare the resolved table, not the preference: a DLL that failed to load

@@ -20,7 +20,14 @@ $exe = Join-Path $root 'build-msvc\Release\minishell.exe'
 if (-not (Test-Path $exe)) { throw "minishell.exe not found: $exe" }
 $src = Join-Path $PSScriptRoot 'backend-abi\old_abi.c'
 if (-not (Test-Path $src)) { throw "fake backend source not found: $src" }
-$log = Join-Path $root 'build-msvc\Release\shell.log'
+$log = if ($env:AGB_LOG_FILE) { $env:AGB_LOG_FILE } else { Join-Path $root 'build-msvc\Release\shell.log' }
+
+# The host's ABI is the one the message must name: it moves whenever the table
+# grows (2 added set_host, 3 added the input entries), and a hard-coded number
+# here turned a green check red for the wrong reason.
+$header = Join-Path $root 'src\agave_webview.h'
+$hostAbi = (Select-String -Path $header -Pattern '^#define\s+AGW_ABI_VERSION\s+(\d+)u').Matches[0].Groups[1].Value
+if (-not $hostAbi) { throw "cannot read AGW_ABI_VERSION from $header" }
 
 $vcvars = Get-ChildItem 'C:\Program Files\Microsoft Visual Studio',
     'C:\Program Files (x86)\Microsoft Visual Studio' `
@@ -72,8 +79,8 @@ try {
     if ($text -notmatch 'backend dll: .*abi=1') {
         $problems += 'the DLL was never loaded, so the version was not read'
     }
-    if ($text -notmatch 'was built for abi 1, rebuild it for abi 2') {
-        $problems += 'the old ABI was not reported'
+    if ($text -notmatch "was built for abi 1, rebuild it for abi $hostAbi") {
+        $problems += "the old ABI was not reported (want abi 1 -> $hostAbi)"
     }
     if ($text -notmatch 'falling back to the built-in engine') {
         $problems += 'no fallback to the built-in engine'
@@ -96,5 +103,5 @@ if ($problems.Count -gt 0) {
     exit 1
 }
 
-'PASS: a backend built for ABI 1 is refused with a reason, and the shell falls back to its engine'
+"PASS: a backend built for ABI 1 is refused with a reason (host ABI $hostAbi), and the shell falls back to its engine"
 exit 0

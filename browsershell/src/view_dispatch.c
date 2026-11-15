@@ -234,6 +234,25 @@ AGW_API void agave_webview_shutdown(void)
 }
 
 
+AGW_API int agave_webview_input_mouse(AgaveWebView* view, unsigned msg, int x, int y,
+                                      unsigned keys, unsigned mods, int wheel)
+{
+    return (ops()->input_mouse)(view, msg, x, y, keys, mods, wheel);
+}
+
+AGW_API void agave_webview_input_key(AgaveWebView* view, unsigned msg, unsigned vk,
+                                     unsigned mods)
+{
+    (ops()->input_key)(view, msg, vk, mods);
+}
+
+AGW_API int agave_webview_input_ime(AgaveWebView* view, void* owner, unsigned msg,
+                                    unsigned wp, long lp)
+{
+    return (ops()->input_ime)(view, owner, msg, wp, lp);
+}
+
+
 AGW_API void agave_webview_set_host(AgaveWebView* view, const ShellHost* host)
 {
     /* A backend built before set_host has a shorter table; indexing it would

@@ -8,13 +8,15 @@
 # scheme handler - the view then sat at libagave's "AGAVE LOCAL RENDERER"
 # placeholder forever, which looked exactly like a rendering bug.
 #
-# This drives the deployed backend DLL (build-msvc/Release/agaveengine.dll,
-# ABI 2) and asserts the two pages that work: the page content comes from
-# host->res(), the page's own script runs (it asks the shell for the theme) and
-# the surface is not the empty placeholder. Headless throughout.
+# This drives the deployed backend DLL (build-msvc/Release/agaveengine.dll) and
+# asserts the two pages that work: the page content comes from host->res(), the
+# page's own script runs (it asks the shell for the theme) and the surface is
+# not the empty placeholder. Headless throughout.
 #
-# SKIPs (exit 0) when agaveengine.dll is not next to the exe: this check is
-# about the external backend, not about the shell's own build.
+# SKIPs (exit 0) when agaveengine.dll is not next to the exe (this check is
+# about the external backend, not about the shell's own build), and when the
+# loaded DLL reports an older ABI - the loader refuses it by design, and that
+# DLL is rebuilt in its own repository (AGW_ABI_VERSION in src/agave_webview.h).
 #
 # NOT covered: minishell://settings. It crashes inside libagave on any styled
 # page - reproducible with agave's own agave_view_host.exe, no MiniShell code
@@ -31,7 +33,7 @@ if (-not (Test-Path $dll)) {
     'SKIP: agaveengine.dll is not next to the exe, nothing to drive'
     exit 0
 }
-$log = Join-Path $root 'build-msvc\Release\shell.log'
+$log = if ($env:AGB_LOG_FILE) { $env:AGB_LOG_FILE } else { Join-Path $root 'build-msvc\Release\shell.log' }
 $problems = @()
 
 function Run-Case([string]$url, [int]$minLen, [switch]$expectsMessage) {
@@ -58,6 +60,15 @@ function Run-Case([string]$url, [int]$minLen, [switch]$expectsMessage) {
 
     $lines = if (Test-Path $log) { Get-Content $log | Select-Object -Skip $before } else { @() }
     $text = ($lines | Where-Object { $_ -match "pid=$($shell.Id)" }) -join "`n"
+
+    # The deployed agaveengine.dll is built in another repository. When the host
+    # ABI grew past it, the loader refuses the table (by design: indexing a
+    # shorter table is an access violation) and falls back to the engine - so
+    # this check cannot run until that DLL is rebuilt. Report SKIP, not FAIL.
+    if ($text -match 'was built for abi (\d+), rebuild it for abi (\d+)') {
+        $script:skipReason = "agaveengine.dll was built for abi $($Matches[1]), the host speaks abi $($Matches[2])"
+        return
+    }
 
     # "internal page <url> len=NNN (host->res <blob>)" is the adapter telling us
     # it fetched the page from the shell instead of handing the URL to the engine.
@@ -87,10 +98,16 @@ function Run-Case([string]$url, [int]$minLen, [switch]$expectsMessage) {
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 }
 
+$skipReason = $null
 Run-Case -url 'minishell://newtab' -minLen 2000 -expectsMessage
-Run-Case -url 'minishell://downloads' -minLen 500
+if (-not $skipReason) { Run-Case -url 'minishell://downloads' -minLen 500 }
 
 'NOTE: minishell://settings is not checked - it crashes inside libagave, see issues/agave-settings-page-av.md'
+
+if ($skipReason) {
+    "SKIP: $skipReason - rebuild that backend for the current ABI"
+    exit 0
+}
 
 if ($problems.Count -gt 0) {
     'FAIL: ' + ($problems -join '; ')

@@ -317,6 +317,34 @@ AGW_API const char* agave_webview_title(AgaveWebView* view);
  * gets WM_PAINT, which a hidden one never does). */
 AGW_API int agave_webview_paint_to(AgaveWebView* view, void* hdc, int width, int height);
 
+/* ---- input forwarding (single-window hosts) -------------------------------
+ *
+ * A view may have no window of its own: the host owns the window, the pixels
+ * and the message queue (docs/design-compositor.md, B7 P2). These entries hand
+ * it the input the host received, already translated to page coordinates
+ * (device pixels, origin at the page rectangle's top-left corner).
+ *
+ * `msg` stays a Win32 message id (WM_MOUSEMOVE / WM_LBUTTONDOWN / ... /
+ * WM_KEYDOWN / WM_CHAR): it is what the engine's own input translation consumes
+ * and this host is the only platform the built-in backend knows. `keys` is the
+ * MK_* mask of the message, `mods` the AGW_MOD_* bits, `wheel` the
+ * WM_MOUSEWHEEL delta (positive = away from the user; 0 for other messages).
+ * Returns 1 when the view handed the event to its engine.
+ *
+ * A backend with its own window ignores these: it already sees the messages. */
+AGW_API int  agave_webview_input_mouse(AgaveWebView* view, unsigned msg, int x, int y,
+                                       unsigned keys, unsigned mods, int wheel);
+
+/* Keyboard. For WM_KEYDOWN / WM_KEYUP / WM_SYSKEYDOWN / WM_SYSKEYUP `vk` is the
+ * virtual key; for WM_CHAR / WM_SYSCHAR it is the UTF-16 code unit. */
+AGW_API void agave_webview_input_key(AgaveWebView* view, unsigned msg, unsigned vk,
+                                     unsigned mods);
+
+/* IME: the raw message, because composition state lives in a window's IME
+ * context. `owner` is the host window that owns it (NULL: the view's own). */
+AGW_API int  agave_webview_input_ime(AgaveWebView* view, void* owner, unsigned msg,
+                                     unsigned wp, long lp);
+
 /* Focus handling, mostly for hosts with several controls. */
 AGW_API void agave_webview_set_focus(AgaveWebView* view);
 /* Release the page's keyboard focus (the host is taking it back: the user
@@ -461,6 +489,13 @@ typedef struct AgaveViewOps {
     /* The view -> shell direction. NULL detaches. A view that never uses it is
      * still valid: NullEngineOps does not have to call anything. */
     void (*set_host)(AgaveWebView* view, const ShellHost* host);
+
+    /* Single-window input forwarding (see the agave_webview_input_* block).
+     * A backend that owns its window leaves these as no-ops. */
+    int  (*input_mouse)(AgaveWebView* view, unsigned msg, int x, int y,
+                        unsigned keys, unsigned mods, int wheel);
+    void (*input_key)(AgaveWebView* view, unsigned msg, unsigned vk, unsigned mods);
+    int  (*input_ime)(AgaveWebView* view, void* owner, unsigned msg, unsigned wp, long lp);
 } AgaveViewOps;
 
 /* The exported symbol a backend DLL must provide. */
@@ -470,8 +505,11 @@ typedef const AgaveViewOps* (*AgaveViewOpsFn)(void);
 
 /* ABI version of AgaveViewOps / AgaveBackendInfo. A backend reports the version
  * it implements; a host must refuse a table from a newer major version.
- * 2 added set_host (the view -> shell table). */
-#define AGW_ABI_VERSION 2u
+ * 2 added set_host (the view -> shell table).
+ * 3 added input_mouse / input_key / input_ime (single-window input forwarding:
+ *   the host owns the window, so the view is handed the events instead of
+ *   reading them from a window procedure). */
+#define AGW_ABI_VERSION 3u
 
 /* Capabilities a backend can advertise. The host uses them to decide which UI
  * paths make sense (no fetch = no favicons, no eval = no page scripts). */

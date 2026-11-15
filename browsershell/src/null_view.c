@@ -751,6 +751,43 @@ static void nv_set_probe_modifiers(unsigned modifiers)
     (void)modifiers;
 }
 
+/* Input forwarding (ABI 3). This backend has no page and no window: it records
+ * the events so the surface shows what a real engine would be handed. */
+static int nv_input_mouse(AgaveWebView* view, unsigned msg, int x, int y,
+                          unsigned keys, unsigned mods, int wheel)
+{
+    NullView* v = (NullView*)view;
+
+    if (!v)
+        return 0;
+
+    nv_note(v, "input_mouse msg=0x%x %d,%d wheel=%d", msg, x, y, wheel);
+    return 1;
+}
+
+static void nv_input_key(AgaveWebView* view, unsigned msg, unsigned vk, unsigned mods)
+{
+    NullView* v = (NullView*)view;
+
+    if (v)
+        nv_note(v, "input_key msg=0x%x vk=0x%x", msg, vk);
+}
+
+static int nv_input_ime(AgaveWebView* view, void* owner, unsigned msg, unsigned wp,
+                        long lp)
+{
+    NullView* v = (NullView*)view;
+
+    (void)owner;
+    (void)lp;
+
+    if (!v)
+        return 0;
+
+    nv_note(v, "input_ime msg=0x%x wp=0x%x", msg, wp);
+    return 1;
+}
+
 /* ------------------------------------------------------------------------- */
 /* history / configuration                                                   */
 /* ------------------------------------------------------------------------- */
@@ -862,6 +899,9 @@ static const AgaveViewOps kNullViewOps = {
     nv_set_profile_dir,
     nv_shutdown,
     nv_set_host,
+    nv_input_mouse,
+    nv_input_key,
+    nv_input_ime,
 };
 
 AGW_BACKEND_API const AgaveViewOps* agave_view_ops(void)

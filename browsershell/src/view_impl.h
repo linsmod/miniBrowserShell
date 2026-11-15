@@ -51,5 +51,9 @@ AGW_API void mbv_set_log(const char* path_or_null);
 AGW_API void mbv_set_profile_dir(const char* utf8_dir);
 AGW_API void mbv_shutdown(void);
 AGW_API void mbv_set_host(AgaveWebView* view, const ShellHost* host);
+AGW_API int  mbv_input_mouse(AgaveWebView* view, unsigned msg, int x, int y,
+                             unsigned keys, unsigned mods, int wheel);
+AGW_API void mbv_input_key(AgaveWebView* view, unsigned msg, unsigned vk, unsigned mods);
+AGW_API int  mbv_input_ime(AgaveWebView* view, void* owner, unsigned msg, unsigned wp, long lp);
 
 #endif /* AGAVE_VIEW_IMPL_H */

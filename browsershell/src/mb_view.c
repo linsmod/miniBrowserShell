@@ -604,18 +604,33 @@ static void viewFramebufferPaint(MbView* v, HDC hdc)
     BitBlt(hdc, 0, 0, client.right, client.bottom, v->fbDc, 0, 0, SRCCOPY);
 }
 
-/* WM_* -> mbFire* translation for the framebuffer host window. */
-static unsigned viewMouseFlags(WPARAM wp)
+/* WM_* -> mbFire* translation. The modifiers are passed in (the shell's single
+ * window reads them once for every event, the old host window read them from
+ * GetKeyState here) so both paths produce the same flags. */
+static unsigned viewMouseFlags(unsigned keys, unsigned mods)
 {
     unsigned flags = 0;
 
-    if (wp & MK_LBUTTON) flags |= MB_LBUTTON;
-    if (wp & MK_RBUTTON) flags |= MB_RBUTTON;
-    if (wp & MK_MBUTTON) flags |= MB_MBUTTON;
-    if (GetKeyState(VK_SHIFT) & 0x8000) flags |= MB_SHIFT;
-    if (GetKeyState(VK_CONTROL) & 0x8000) flags |= MB_CONTROL;
+    if (keys & MK_LBUTTON) flags |= MB_LBUTTON;
+    if (keys & MK_RBUTTON) flags |= MB_RBUTTON;
+    if (keys & MK_MBUTTON) flags |= MB_MBUTTON;
+    if (mods & AGW_MOD_SHIFT) flags |= MB_SHIFT;
+    if (mods & AGW_MOD_CTRL) flags |= MB_CONTROL;
 
     return flags;
+}
+
+/* Modifier state as the keyboard reports it right now (the window-procedure
+ * path: the host window owns the messages there). */
+static unsigned viewCurrentMods(void)
+{
+    unsigned mods = 0;
+
+    if (GetKeyState(VK_SHIFT) & 0x8000) mods |= AGW_MOD_SHIFT;
+    if (GetKeyState(VK_CONTROL) & 0x8000) mods |= AGW_MOD_CTRL;
+    if (GetKeyState(VK_MENU) & 0x8000) mods |= AGW_MOD_ALT;
+
+    return mods;
 }
 
 static int viewFireMouse(MbView* v, unsigned message, WPARAM wp, LPARAM lp)
@@ -624,7 +639,65 @@ static int viewFireMouse(MbView* v, unsigned message, WPARAM wp, LPARAM lp)
         return 0;
 
     return mbFireMouseEvent(v->wv, message, (int)(short)LOWORD(lp),
-                            (int)(short)HIWORD(lp), viewMouseFlags(wp)) ? 1 : 0;
+                            (int)(short)HIWORD(lp),
+                            viewMouseFlags((unsigned)wp, viewCurrentMods())) ? 1 : 0;
+}
+
+/* Element inspector owns the pointer (agave_webview_set_input_capture): the
+ * page must see no hover and no clicks. Both entry paths run this check, so a
+ * forwarded event and a window-procedure event cannot disagree. Returns 1 when
+ * the event was consumed. */
+static int viewCapturedInput(MbView* v, unsigned msg, int x, int y)
+{
+    if (!v || !v->inputCapture)
+        return 0;
+
+    switch (msg) {
+    case WM_MOUSEMOVE:
+        if (v->inputFn)
+            v->inputFn((AgaveWebView*)v, 0, x, y, v->inputUser);
+        return 1;
+
+    case WM_LBUTTONUP:
+        if (v->inputFn)
+            v->inputFn((AgaveWebView*)v, 1, x, y, v->inputUser);
+        return 1;
+
+    case WM_RBUTTONUP:
+        if (v->inputFn)
+            v->inputFn((AgaveWebView*)v, 2, x, y, v->inputUser);
+        return 1;
+
+    /* Swallow the presses too, otherwise the page would see half a click. */
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK:
+    case WM_RBUTTONDOWN:
+    case WM_RBUTTONDBLCLK:
+    case WM_MBUTTONDOWN:
+    case WM_MBUTTONUP:
+        return 1;
+
+    default:
+        return 0;
+    }
+}
+
+/* Defined next to the context-menu plumbing further down. */
+static void showContextMenu(MbView* v, int x, int y);
+
+/* The shell's own page menu. mbSetContextMenuEnabled(FALSE) makes the engine
+ * swallow right clicks (no WM_CONTEXTMENU ever reaches a host), so the menu is
+ * opened from the mouse-up the host still receives. One menu at a time, and
+ * none while ours is on screen (the engine delivers bursts of WM_RBUTTONUP). */
+static void viewMaybeContextMenu(MbView* v, int x, int y)
+{
+    if (!v || v->destroying || v->ctxOpen)
+        return;
+    if (GetTickCount() - v->ctxTick < 250)
+        return;
+
+    v->ctxTick = GetTickCount();
+    showContextMenu(v, x, y);
 }
 
 static void registerHostViewClass(void)
@@ -1972,35 +2045,10 @@ static LRESULT CALLBACK mbvViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
      * a window above the page - an overlay window, even an invisible layered
      * child, makes the page stop repainting on resize. */
     if (v && v->inputCapture && !v->destroying) {
-        switch (msg) {
-        case WM_MOUSEMOVE:
-            if (v->inputFn)
-                v->inputFn((AgaveWebView*)v, 0, GET_X_LPARAM(lp), GET_Y_LPARAM(lp),
-                           v->inputUser);
-            return 0;
+        if (viewCapturedInput(v, (unsigned)msg, GET_X_LPARAM(lp), GET_Y_LPARAM(lp)))
+            return msg == WM_SETCURSOR ? TRUE : 0;
 
-        case WM_LBUTTONUP:
-            if (v->inputFn)
-                v->inputFn((AgaveWebView*)v, 1, GET_X_LPARAM(lp), GET_Y_LPARAM(lp),
-                           v->inputUser);
-            return 0;
-
-        case WM_RBUTTONUP:
-            if (v->inputFn)
-                v->inputFn((AgaveWebView*)v, 2, GET_X_LPARAM(lp), GET_Y_LPARAM(lp),
-                           v->inputUser);
-            return 0;
-
-        /* Swallow the presses too, otherwise the page would see half a click. */
-        case WM_LBUTTONDOWN:
-        case WM_LBUTTONDBLCLK:
-        case WM_RBUTTONDOWN:
-        case WM_RBUTTONDBLCLK:
-        case WM_MBUTTONDOWN:
-        case WM_MBUTTONUP:
-            return 0;
-
-        case WM_SETCURSOR:
+        if (msg == WM_SETCURSOR) {
             SetCursor(LoadCursorW(NULL, IDC_CROSS));
             return TRUE;
         }
@@ -2049,7 +2097,7 @@ static LRESULT CALLBACK mbvViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (v->wv)
                 mbFireMouseWheelEvent(v->wv, point.x, point.y,
                                       GET_WHEEL_DELTA_WPARAM(wp),
-                                      viewMouseFlags(LOWORD(wp)));
+                                      viewMouseFlags(LOWORD(wp), viewCurrentMods()));
             return 0;
         }
 
@@ -2193,11 +2241,8 @@ static LRESULT CALLBACK mbvViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_RBUTTONUP:
         if (!v || v->destroying || v->ctxOpen)
             break;
-        if (GetTickCount() - v->ctxTick < 250)
-            break;
 
-        v->ctxTick = GetTickCount();
-        showContextMenu(v, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+        viewMaybeContextMenu(v, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
         return 0;
 
     case WM_CONTEXTMENU: {
@@ -3428,6 +3473,93 @@ void mbv_set_host(AgaveWebView* view, const ShellHost* host)
     v->host = host;
     agbLog(AGB_LOG_SHELL, "view host: %s (pid=%lu)", host ? "attached" : "detached",
            (unsigned long)GetCurrentProcessId());
+}
+
+/* ------------------------------------------------------------------------- */
+/* forwarded input (single-window hosts, ABI 3)                              */
+/* ------------------------------------------------------------------------- */
+
+/* The same translation mbvViewProc does, but for a host that owns the only
+ * window: coordinates are already page-local device pixels, modifiers arrive
+ * with the event instead of being read from the keyboard state. */
+int mbv_input_mouse(AgaveWebView* view, unsigned msg, int x, int y,
+                    unsigned keys, unsigned mods, int wheel)
+{
+    MbView* v = (MbView*)view;
+
+    if (!v || !v->wv || v->destroying)
+        return 0;
+
+    if (viewCapturedInput(v, msg, x, y))
+        return 1;
+
+    if (msg == WM_MOUSEWHEEL) {
+        mbFireMouseWheelEvent(v->wv, x, y, wheel, viewMouseFlags(keys, mods));
+        return 1;
+    }
+
+    mbFireMouseEvent(v->wv, msg, x, y, viewMouseFlags(keys, mods));
+
+    /* The window procedure used to do these two after the engine call; a host
+     * without a page window gets them here. */
+    if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK || msg == WM_MBUTTONDOWN)
+        mbSetFocus(v->wv);
+
+    if (msg == WM_RBUTTONUP)
+        viewMaybeContextMenu(v, x, y);
+
+    return 1;
+}
+
+void mbv_input_key(AgaveWebView* view, unsigned msg, unsigned vk, unsigned mods)
+{
+    MbView* v = (MbView*)view;
+    int systemKey = (msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP || msg == WM_SYSCHAR);
+
+    (void)mods;   /* the engine reads modifiers itself for key events */
+
+    if (!v || !v->wv || v->destroying)
+        return;
+
+    switch (msg) {
+    case WM_KEYDOWN:
+    case WM_SYSKEYDOWN:
+        mbFireKeyDownEvent(v->wv, vk, 0, systemKey);
+        break;
+
+    case WM_KEYUP:
+    case WM_SYSKEYUP:
+        mbFireKeyUpEvent(v->wv, vk, 0, systemKey);
+        break;
+
+    case WM_CHAR:
+    case WM_SYSCHAR:
+        mbFireKeyPressEvent(v->wv, vk, 0, systemKey);
+        break;
+
+    default:
+        break;
+    }
+}
+
+/* IME cannot be reduced to a key: composition state lives in the window's IME
+ * context, so the raw message goes to the engine (with the host window that
+ * owns that context). */
+int mbv_input_ime(AgaveWebView* view, void* owner, unsigned msg, unsigned wp, long lp)
+{
+    MbView* v = (MbView*)view;
+    LRESULT result = 0;
+    HWND hwnd;
+
+    if (!v || !v->wv || v->destroying)
+        return 0;
+
+    hwnd = owner ? (HWND)owner : v->hwnd;
+
+    if (!hwnd)
+        return 0;
+
+    return mbFireWindowsMessage(v->wv, hwnd, msg, (WPARAM)wp, (LPARAM)lp, &result) ? 1 : 0;
 }
 
 
