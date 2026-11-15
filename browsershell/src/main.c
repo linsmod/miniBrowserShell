@@ -3214,6 +3214,7 @@ static void reloadActive(const char* source);
 static void backActive(const char* source);
 static void forwardActive(const char* source);
 static void stopActive(const char* source);
+static void closeAddressField(ShellWindow* win);
 
 /* ------------------------------------------------------------------------- */
 /* script injection (inspect.js / --inject files)                            */
@@ -4591,6 +4592,8 @@ static int createTabIn(int index, const char* url)
     }
 
     tab->hwnd = (HWND)agave_webview_hwnd(tab->view);
+    agbLog(AGB_LOG_SHELL, "tab view hwnd=%p (surface mode) (pid=%lu)", (void*)tab->hwnd,
+           (unsigned long)GetCurrentProcessId());
     strncpy(tab->url, url, MAX_PATH_CHARS - 1);
 
     /* Every view gets the host services, whether or not it has a page. */
@@ -4710,6 +4713,13 @@ static void createTab(const char* url)
 static int g_testTabMenu = -1;
 static int g_testPageMenu;
 static int g_testInspectMenu;
+/* AGB_TEST_TAB_SEARCH_CLICK=1: click the tab strip's search entry through the
+ * ordinary mouse path (chrome hit test -> strip press -> callback). */
+#define TEST_TAB_SEARCH_TIMER 14
+/* AGB_TEST_CHROME_SHOT=<png>: paint the live chrome into an offscreen DIB and
+ * write it, so what the window shows can be inspected without showing it. */
+#define TEST_CHROME_SHOT_TIMER 15
+static char g_testChromeShot[MAX_PATH_CHARS];
 /* One frame clock for the chrome's hover fades; armed on mouse activity and
  * killed by uiChromeTick() when nothing is left to animate. */
 #define CHROME_ANIM_TIMER      5
@@ -5255,6 +5265,34 @@ static void menuTestOpen(void)
     }
 }
 
+/* AGB_TEST_CHROME_SHOT: paint the live chrome (tab strip, toolbar, fields) into
+ * an offscreen DIB and write it. Headless runs never show the window, so this
+ * is the only way to see what the shell would draw. */
+static void dumpChromeShot(const char* path);
+
+/* AGB_TEST_TAB_SEARCH_CLICK: click the strip's tab-search entry through the same
+ * mouse path a user takes. */
+static void tabSearchClickTest(void)
+{
+    UiRect button;
+    LPARAM at;
+
+    if (!g_cur || !g_hwnd)
+        return;
+
+    button = CHROME->tabstrip.search;
+    at = MAKELPARAM((short)(button.x + button.w / 2),
+                    (short)(button.y + button.h / 2));
+
+    agbLog(AGB_LOG_SHELL, "test: click tab search at %d,%d (%dx%d) (pid=%lu)",
+           button.x + button.w / 2, button.y + button.h / 2, button.w, button.h,
+           (unsigned long)GetCurrentProcessId());
+
+    PostMessageA(g_hwnd, WM_MOUSEMOVE, 0, at);
+    PostMessageA(g_hwnd, WM_LBUTTONDOWN, MK_LBUTTON, at);
+    PostMessageA(g_hwnd, WM_LBUTTONUP, 0, at);
+}
+
 static void forwardActive(const char* source){
     Tab* tab = &g_tabs[g_activeTab];
 
@@ -5435,6 +5473,32 @@ static void doFind(int forward)
            (unsigned long)GetCurrentProcessId());
     agave_webview_search(tab->view, text, forward, 0);
     repaintPage();
+}
+
+/* Mouse over the find field: place the caret (the same nested-pump reason as
+ * addressFieldMouse). */
+static int findFieldMouse(ShellWindow* win, LPARAM lParam)
+{
+    POINT point;
+    UiRect field;
+    UiRect box;
+
+    if (!win || !win->findActive || !g_findVisible)
+        return 0;
+
+    field = CHROME->findbar.field;
+    point.x = (int)(short)LOWORD(lParam);
+    point.y = (int)(short)HIWORD(lParam);
+
+    if (!uiRectContains(field, point.x, point.y))
+        return 0;
+
+    box = CHROME->findbar.edit;
+    uiTextEditClick(&win->findField, &CHROME->theme, CHROME->theme.font_ui,
+                    point.x - box.x + win->findField.scroll_x,
+                    (GetKeyState(VK_SHIFT) & 0x8000) != 0);
+    invalidateFindOverlay();
+    return 1;
 }
 
 /* One key press for the offscreen find field: typing searches as you type,
@@ -6355,6 +6419,63 @@ static void paintStatusOverlayToDc(UiChrome* chrome, HDC dc, int width, int heig
     uiPaintEnd(painter);
 }
 
+/* The live chrome into an offscreen DIB: the headless equivalent of looking at
+ * the window (AGB_TEST_CHROME_SHOT). */
+static void dumpChromeShot(const char* path)
+{
+    BITMAPINFO info;
+    HDC screen;
+    HDC dc;
+    HBITMAP bitmap;
+    HGDIOBJ old;
+    void* bits = NULL;
+    int w;
+    int h;
+    int ok = 0;
+
+    if (!path || !path[0] || !g_cur || !g_hwnd)
+        return;
+
+    syncChrome();
+
+    w = CHROME->width;
+    h = CHROME->height;
+
+    if (w <= 0 || h <= 0)
+        return;
+
+    memset(&info, 0, sizeof(info));
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = w;
+    info.bmiHeader.biHeight = -h;          /* top-down: PNG row order */
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+
+    screen = GetDC(NULL);
+    dc = CreateCompatibleDC(screen);
+    bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, NULL, 0);
+    old = NULL;
+
+    if (dc && bitmap && bits) {
+        old = SelectObject(dc, bitmap);
+        paintChromeToDc(CHROME, dc, NULL);
+        GdiFlush();
+        ok = shotWritePng(path, (const unsigned char*)bits, w, h, w * 4) == 1;
+    }
+
+    if (old)
+        SelectObject(dc, old);
+    if (bitmap)
+        DeleteObject(bitmap);
+    if (dc)
+        DeleteDC(dc);
+    ReleaseDC(NULL, screen);
+
+    agbLog(AGB_LOG_SHELL, "test: chrome shot %dx%d -> %s (ok=%d pid=%lu)", w, h,
+           path, ok, (unsigned long)GetCurrentProcessId());
+}
+
 static void paintShell(HWND hwnd)
 {
     PAINTSTRUCT ps;
@@ -6985,6 +7106,57 @@ static void addressFieldRepaint(ShellWindow* win)
     UpdateWindow(win->hwnd);
 }
 
+/* Mouse over the pill. This used to live in the WinMain message loop, next to
+ * the other chrome geometry - but the engine runs nested pumps that dispatch
+ * straight to this window proc (issues/ui-edit-focus-deadlock.md), so a click
+ * during a load never placed the caret and dragging never selected. Returns 1
+ * when the message was consumed by the field. */
+static int addressFieldMouse(ShellWindow* win, UINT message, LPARAM lParam)
+{
+    POINT point;
+    UiRect box;
+
+    if (!win || !win->addressActive)
+        return 0;
+
+    box = CHROME->toolbar.edit;
+    point.x = (int)(short)LOWORD(lParam);
+    point.y = (int)(short)HIWORD(lParam);
+
+    if (message == WM_LBUTTONDOWN) {
+        if (uiRectContains(CHROME->toolbar.address, point.x, point.y)) {
+            uiTextEditClick(&win->addressEdit, &CHROME->theme,
+                            CHROME->theme.font_address,
+                            point.x - box.x + win->addressEdit.scroll_x,
+                            (GetKeyState(VK_SHIFT) & 0x8000) != 0);
+            win->addressDragging = 1;
+            SetCapture(win->hwnd);
+            InvalidateRect(win->hwnd, &CHROME->toolbar.address, FALSE);
+            return 1;
+        }
+
+        /* A click outside drops the field and goes on to the chrome/page. */
+        closeAddressField(win);
+        return 0;
+    }
+
+    if (message == WM_MOUSEMOVE && win->addressDragging) {
+        uiTextEditDrag(&win->addressEdit, &CHROME->theme,
+                       CHROME->theme.font_address,
+                       point.x - box.x + win->addressEdit.scroll_x);
+        InvalidateRect(win->hwnd, &CHROME->toolbar.address, FALSE);
+        return 1;
+    }
+
+    if (message == WM_LBUTTONUP && win->addressDragging) {
+        win->addressDragging = 0;
+        ReleaseCapture();
+        return 1;
+    }
+
+    return 0;
+}
+
 /* Hands the keyboard to the address pill: the shell keeps it, paints the text
  * from UiTextEdit and forwards keys itself. */
 static void focusAddressField(ShellWindow* win)
@@ -7021,6 +7193,13 @@ static void closeAddressField(ShellWindow* win)
 
     win->addressActive = 0;
     win->chrome.address_field = NULL;
+
+    if (win->addressDragging) {
+        win->addressDragging = 0;
+        if (GetCapture() == win->hwnd)
+            ReleaseCapture();
+    }
+
     uiTextEditSetComposition(&win->addressEdit, NULL);
     addressFieldRepaint(win);
     PostMessageA(win->hwnd, SHELL_RESTORE_PAGE_FOCUS, 0, 0);
@@ -7391,6 +7570,19 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
         }
     }
 
+    /* The offscreen address/find fields take their *mouse* here for the same
+     * reason as their keys: the engine's nested pumps dispatch straight to this
+     * window proc, so the WinMain loop (where this used to live) never sees
+     * them and a click during a load never placed the caret. */
+    if (g_cur && (message == WM_LBUTTONDOWN || message == WM_MOUSEMOVE ||
+                  message == WM_LBUTTONUP)) {
+        if (addressFieldMouse(g_cur, message, lParam))
+            return 0;
+
+        if (message == WM_LBUTTONDOWN && findFieldMouse(g_cur, lParam))
+            return 0;
+    }
+
     switch (message) {
     /* A non-modal host menu finished: run its completion on this stack, not
      * inside the popup's own window procedure. */
@@ -7636,6 +7828,18 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
         return 0;
 
     case WM_TIMER:
+        if (wParam == TEST_TAB_SEARCH_TIMER) {
+            KillTimer(hwnd, TEST_TAB_SEARCH_TIMER);
+            tabSearchClickTest();
+            return 0;
+        }
+
+        if (wParam == TEST_CHROME_SHOT_TIMER) {
+            KillTimer(hwnd, TEST_CHROME_SHOT_TIMER);
+            dumpChromeShot(g_testChromeShot);
+            return 0;
+        }
+
         if (wParam == TEST_MENU_OPEN_TIMER) {
             KillTimer(hwnd, TEST_MENU_OPEN_TIMER);
             menuTestOpen();
@@ -7874,7 +8078,8 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
                        (unsigned long)GetCurrentProcessId());
             }
 
-            PostMessageA(hwnd, WM_KEYDOWN, VK_RETURN, 0);
+            if (!getenv("AGB_TEST_UI_EDIT_NO_SUBMIT"))
+                PostMessageA(hwnd, WM_KEYDOWN, VK_RETURN, 0);
             return 0;
         }
 
@@ -16225,6 +16430,27 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
         }
     }
 
+    /* Headless: click the strip's tab-search entry through the ordinary mouse
+     * path, so the button itself (not just the shortcut) is exercised. */
+    {
+        const char* click = getenv("AGB_TEST_TAB_SEARCH_CLICK");
+
+        if (click && click[0])
+            SetTimer(g_hwnd, TEST_TAB_SEARCH_TIMER, 500, NULL);
+    }
+
+    /* Headless: dump the live chrome after the posted input had time to be
+     * processed. Without this a hidden run cannot see what the window paints. */
+    {
+        const char* shot = getenv("AGB_TEST_CHROME_SHOT");
+
+        if (shot && shot[0]) {
+            _snprintf(g_testChromeShot, sizeof(g_testChromeShot), "%s", shot);
+            g_testChromeShot[sizeof(g_testChromeShot) - 1] = 0;
+            SetTimer(g_hwnd, TEST_CHROME_SHOT_TIMER, 900, NULL);
+        }
+    }
+
     if (!g_shellHidden) {
         ShowWindow(g_hwnd, SW_SHOW);
         UpdateWindow(g_hwnd);
@@ -16470,69 +16696,12 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
         if (win)
             g_cur = win;
 
-        /* The offscreen address/find fields take their keys in shellProcInner,
-         * not here: the engine's nested message pumps dispatch to the window
-         * without passing through this loop (issues/ui-edit-focus-deadlock.md).
-         * Field *mouse* handling stays below, next to the other pill geometry. */
-
-        /* The offscreen address field owns the mouse inside the pill too: a
-         * click places the caret, dragging selects. A click outside drops the
-         * field and then goes through the normal chrome handling. */
-        if (g_cur && g_cur->addressActive &&
-            (msg.message == WM_LBUTTONDOWN || msg.message == WM_LBUTTONUP ||
-             msg.message == WM_MOUSEMOVE)) {
-            POINT point;
-            UiRect box = CHROME->toolbar.edit;
-            int field_x;
-
-            point.x = (int)(short)LOWORD(msg.lParam);
-            point.y = (int)(short)HIWORD(msg.lParam);
-            field_x = point.x - box.x + g_cur->addressEdit.scroll_x;
-
-            if (msg.message == WM_LBUTTONDOWN) {
-                if (uiRectContains(CHROME->toolbar.address, point.x, point.y)) {
-                    uiTextEditClick(&g_cur->addressEdit, &CHROME->theme,
-                                    CHROME->theme.font_address, field_x,
-                                    (GetKeyState(VK_SHIFT) & 0x8000) != 0);
-                    g_cur->addressDragging = 1;
-                    SetCapture(msg.hwnd);
-                    InvalidateRect(msg.hwnd, &CHROME->toolbar.address, FALSE);
-                    continue;
-                }
-
-                closeAddressField(g_cur);
-            } else if (msg.message == WM_MOUSEMOVE && g_cur->addressDragging) {
-                uiTextEditDrag(&g_cur->addressEdit, &CHROME->theme,
-                               CHROME->theme.font_address, field_x);
-                InvalidateRect(msg.hwnd, &CHROME->toolbar.address, FALSE);
-                continue;
-            } else if (msg.message == WM_LBUTTONUP && g_cur->addressDragging) {
-                g_cur->addressDragging = 0;
-                ReleaseCapture();
-                continue;
-            }
-        }
+        /* The offscreen address/find fields take both their keys and their
+         * mouse in shellProcInner, not here: the engine's nested message pumps
+         * dispatch to the window without passing through this loop
+         * (issues/ui-edit-focus-deadlock.md). */
 
         /* A click into the find field places the caret there too. */
-        if (g_cur && g_cur->findActive && g_findVisible &&
-            msg.message == WM_LBUTTONDOWN) {
-            POINT point;
-            UiRect field = CHROME->findbar.field;
-
-            point.x = (int)(short)LOWORD(msg.lParam);
-            point.y = (int)(short)HIWORD(msg.lParam);
-
-            if (uiRectContains(field, point.x, point.y)) {
-                UiRect box = CHROME->findbar.edit;
-
-                uiTextEditClick(&g_cur->findField, &CHROME->theme,
-                                CHROME->theme.font_ui,
-                                point.x - box.x + g_cur->findField.scroll_x,
-                                (GetKeyState(VK_SHIFT) & 0x8000) != 0);
-                invalidateFindOverlay();
-                continue;
-            }
-        }
 
         /* The tab-search popup owns the keyboard and the wheel while it is
          * open. A printable keydown is handled by the popup and then goes

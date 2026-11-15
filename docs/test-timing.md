@@ -28,7 +28,7 @@
 ## 全套：tools/test-all.ps1（2026-11-15）
 
 ```powershell
-pwsh -File tools\test-all.ps1 -Jobs 6      # 25/25 PASS，墙钟 56.2 s
+pwsh -File tools\test-all.ps1 -Jobs 6      # 25/25 PASS，墙钟 57–64 s（取决于机器负载）
 ```
 
 同一批运行：串行合计约 294 s；每个脚本独立 profile，共用 `shell.log` 时按 pid 过滤。

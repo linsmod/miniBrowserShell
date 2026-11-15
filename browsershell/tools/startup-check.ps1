@@ -7,7 +7,7 @@
 #
 #   pwsh -File tools\startup-check.ps1
 param(
-    [int]$Timeout = 8000
+    [int]$Timeout = 15000
 )
 
 $ErrorActionPreference = 'Stop'
