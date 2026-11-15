@@ -853,13 +853,32 @@ AGW_BACKEND_API const AgaveViewOps* agave_view_ops(void)
     return &kNullViewOps;
 }
 
+/* No dependencies: everything this backend needs is in this file.
+ * AGB_TEST_BACKEND_DEPS_FAIL makes it report a missing dependency so the host's
+ * fallback path can be exercised headlessly (a real backend cannot fake that). */
+static int nv_check_deps(const char* base_dir, char* err, int err_size)
+{
+    (void)base_dir;
+
+    if (getenv("AGB_TEST_BACKEND_DEPS_FAIL")) {
+        if (err && err_size > 0) {
+            _snprintf(err, (size_t)err_size - 1, "forced failure for tests");
+            err[err_size - 1] = 0;
+        }
+        return 0;
+    }
+
+    return 1;
+}
+
 static const AgaveBackendInfo kNullInfo = {
     sizeof(AgaveBackendInfo),
     AGW_ABI_VERSION,
     "null",
     "Null engine (no pages)",
     "1.0",
-    AGW_CAP_ZOOM | AGW_CAP_SEARCH | AGW_CAP_DAMAGE | AGW_CAP_CURSOR
+    AGW_CAP_ZOOM | AGW_CAP_SEARCH | AGW_CAP_DAMAGE | AGW_CAP_CURSOR,
+    nv_check_deps
 };
 
 AGW_BACKEND_API const AgaveBackendInfo* agave_backend_info(void)

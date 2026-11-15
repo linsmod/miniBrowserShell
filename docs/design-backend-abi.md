@@ -77,14 +77,23 @@ typedef struct AgaveBackendInfo {
     const char* name;         /* 菜单显示名 */
     const char* version;
     unsigned    capabilities; /* AGW_CAP_* */
+    /* 可选（size 覆盖到才有）：运行时依赖是否就位。base_dir 是主机加载这个 DLL 的
+     * 目录（UTF-8），依赖就在它旁边——不是进程 cwd。返回 1 就绪；0 时把原因写进
+     * err。主机加载后立即调用，失败就说明原因并退回内置引擎。 */
+    int (*check_deps)(const char* base_dir, char* err, int err_size);
 } AgaveBackendInfo;
 const AgaveBackendInfo* agave_backend_info(void);
 ```
 
 外壳启动时扫描 exe 目录（`backend_scan.c`，`LoadLibraryEx(DONT_RESOLVE_DLL_REFERENCES)`
 只读导出表，不跑 DllMain），枚举出所有导出 `agave_view_ops()` 的 DLL；选中后加载时
-读取 info 并打日志，菜单/偏好按 `id` 或文件名选择。`nullengine.dll` 与
-`agaveengine.dll` 都已实现该导出。
+读取 info、跑 `check_deps`、打日志，菜单/偏好按 `id` 或文件名选择。
+`nullengine.dll`（无依赖）与 `agaveengine.dll`（需要 `antjsb.dll` 在它旁边）都已实现。
+
+注意：**加载期依赖**（DLL 导入表）在 `check_deps` 之前就决定成败——
+`agaveengine.dll` 依赖 `libagave.dll`，缺了会直接 `LoadLibrary` 失败（error 126），
+主机日志写 `cannot load ... (error 126)` 再退回；`check_deps` 管的是"能加载但跑不起来"
+的那类依赖（`antjsb.dll` 这类运行期才加载的）。
 
 ### 3.1 剩下的 ABI 版本协商
 

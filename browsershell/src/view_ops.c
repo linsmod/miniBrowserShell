@@ -139,6 +139,7 @@ static const AgaveViewOps* loadBackendDll(void)
     const char* want = viewBackendDll();
     wchar_t path[MAX_PATH * 2];
     char shown[MAX_PATH * 3];
+    char dir[MAX_PATH * 3];
     HMODULE module;
     AgaveViewOpsFn fn;
     const AgaveViewOps* ops;
@@ -196,6 +197,21 @@ static const AgaveViewOps* loadBackendDll(void)
         shown[sizeof(shown) - 1] = 0;
     }
 
+    /* Directory of the DLL: the backend's dependencies belong there, not in the
+     * process CWD (the tests run the shell from a temp directory). */
+    _snprintf(dir, sizeof(dir), "%s", shown);
+    dir[sizeof(dir) - 1] = 0;
+    {
+        char* slash = strrchr(dir, '\\');
+        char* slash2 = strrchr(dir, '/');
+
+        if (slash2 && (!slash || slash2 > slash))
+            slash = slash2;
+
+        if (slash)
+            *slash = 0;
+    }
+
     module = LoadLibraryW(path);
 
     if (!module) {
@@ -245,6 +261,33 @@ static const AgaveViewOps* loadBackendDll(void)
                    "backend dll: %s implements abi %u, this host speaks %u (pid=%lu)",
                    shown, info.abi_version, AGW_ABI_VERSION,
                    (unsigned long)GetCurrentProcessId());
+    }
+
+    /* Dependencies: a backend that cannot run should say why here, and the host
+     * falls back instead of painting a blank page. `dir` is the directory the
+     * DLL was loaded from, which is where its runtime payload belongs. */
+    {
+        AgaveBackendInfoFn infoFn =
+            (AgaveBackendInfoFn)(void*)GetProcAddress(module, AGW_BACKEND_INFO_SYMBOL);
+        const AgaveBackendInfo* info = infoFn ? infoFn() : NULL;
+        int ready = 1;
+
+        if (info && info->size >= sizeof(AgaveBackendInfo) && info->check_deps) {
+            char err[256];
+
+            err[0] = 0;
+            ready = info->check_deps(dir, err, (int)sizeof(err));
+
+            if (!ready)
+                agbLog(AGB_LOG_SHELL, "backend dll: %s cannot run: %s (pid=%lu)",
+                       shown, err[0] ? err : "missing dependency",
+                       (unsigned long)GetCurrentProcessId());
+        }
+
+        if (!ready) {
+            FreeLibrary(module);
+            return NULL;
+        }
     }
 
     agbLog(AGB_LOG_SHELL, "backend dll: %s (pid=%lu)", shown,

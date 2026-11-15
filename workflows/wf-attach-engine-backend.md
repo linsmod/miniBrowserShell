@@ -62,8 +62,18 @@ Remove-Item Env:AGB_SHELL_BACKEND
 `AGB_SHELL_BACKEND_DLL` 仍可指向任意位置的 DLL（实验开关）；
 缺 DLL 时外壳会写 `backend dll: cannot load ...` 并退回内置引擎。
 
-后端可选导出 `agave_backend_info()`（`AgaveBackendInfo`：id/name/version/abi/caps），
-外壳在加载时读取并打日志；没有它也不影响使用，名字退回文件名。
+后端可选导出 `agave_backend_info()`（`AgaveBackendInfo`：id/name/version/abi/caps，以及可选的
+`check_deps(base_dir, err, n)`），外壳在加载时读取并打日志；没有它也不影响使用，名字退回文件名。
+
+`check_deps` 的 `base_dir` 是**加载这个 DLL 的目录**（不是进程 cwd），依赖应当就在它旁边。
+`agaveengine.dll` 用它检查 `antjsb.dll`；`nullengine.dll` 没有依赖。缺失时日志是：
+
+```
+backend dll: <path> cannot run: missing antjsb.dll in <dir>
+backend dll: falling back to the built-in engine
+```
+
+（`libagave.dll` 这种导入表依赖在 `LoadLibrary` 阶段就失败，日志是 `cannot load ... (error 126)`。）
 
 ## 4. 验收要点
 

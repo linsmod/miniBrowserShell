@@ -102,6 +102,8 @@ function Run-Case([string]$name, [string]$prefs, [switch]$envNull) {
         $nullCalls = @($lines | Where-Object { $_ -match 'null engine: ' })
         $created = @($lines | Where-Object { $_ -match 'tab create index=' })
         $surface = @($lines | Where-Object { $_ -match 'test: null surface .*ok=1' })
+        $depsFail = @($lines | Where-Object { $_ -match 'cannot run: ' })
+        $fallback = @($lines | Where-Object { $_ -match 'falling back to the built-in engine' })
         $crash = Get-ChildItem (Join-Path $work 'agb_crash*.txt') -ErrorAction SilentlyContinue
         $pngBytes = if (Test-Path $png) { (Get-Item $png).Length } else { 0 }
 
@@ -123,11 +125,14 @@ function Run-Case([string]$name, [string]$prefs, [switch]$envNull) {
             Tabs = $created.Count
             Surface = $surface.Count
             PngBytes = $pngBytes
+            DepsFail = $depsFail.Count
+            Fallback = $fallback.Count
             PageWindows = ([Win]::CountPageWindows([Win]::FindShell([uint32]$shell.Id)))
         }
     } finally {
         if (-not $shell.HasExited) { Stop-Process -Id $shell.Id -Force -ErrorAction SilentlyContinue }
-        Remove-Item Env:AGB_SHELL_HIDDEN, Env:AGB_SHELL_NULL, Env:AGB_TEST_NULL_DUMP -ErrorAction SilentlyContinue
+        Remove-Item Env:AGB_SHELL_HIDDEN, Env:AGB_SHELL_NULL, Env:AGB_TEST_NULL_DUMP,
+            Env:AGB_TEST_BACKEND_DEPS_FAIL -ErrorAction SilentlyContinue
         Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
     }
 }
@@ -159,10 +164,22 @@ if ($four.NullCalls -ne 0) { $problems += 'saved engine=engine: the null engine 
 if ($four.Tabs -lt 1) { $problems += 'saved engine=engine: no tab was created' }
 if ($four.PageWindows -lt 1) { $problems += 'saved engine=engine: the page has no host window' }
 
+# Dependency check: the backend's own check_deps() runs right after loading; a
+# failure must be named and the host must fall back instead of showing a blank
+# page. The null engine can be told to fail on purpose for this case only.
+$env:AGB_TEST_BACKEND_DEPS_FAIL = '1'
+$five = Run-Case 'deps failure' '' -envNull
+Remove-Item Env:AGB_TEST_BACKEND_DEPS_FAIL -ErrorAction SilentlyContinue
+if (-not $five) { exit 1 }
+if ($five.DepsFail -lt 1) { $problems += 'deps failure: the backend reason was never logged' }
+if ($five.Fallback -lt 1) { $problems += 'deps failure: the host did not fall back to the built-in engine' }
+if ($five.PageWindows -lt 1) { $problems += 'deps failure: the fallback engine has no page window' }
+
 "env null:            null-log=$($one.NullBackend) calls=$($one.NullCalls) page-windows=$($one.PageWindows) surface=$($one.PngBytes)B"
 "saved engine=null:   null-log=$($two.NullBackend) page-windows=$($two.PageWindows)"
 "saved engine=offline:null-log=$($three.NullBackend) (old name still works)"
 "saved engine=engine: null-log=$($four.NullBackend) page-windows=$($four.PageWindows) tabs=$($four.Tabs)"
+"deps failure:        reason-log=$($five.DepsFail) fallback=$($five.Fallback) page-windows=$($five.PageWindows)"
 
 if ($problems.Count -gt 0) {
     'FAIL: ' + ($problems -join '; ')

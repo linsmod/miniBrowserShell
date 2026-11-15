@@ -482,6 +482,17 @@ typedef struct AgaveBackendInfo {
     const char* name;         /* display name (UTF-8) */
     const char* version;      /* engine/build version (UTF-8) */
     unsigned    capabilities; /* AGW_CAP_* */
+
+    /* Optional (present when size covers it): are this backend's runtime
+     * dependencies in place? `base_dir` is the UTF-8 directory the host loaded
+     * this DLL from - dependencies are expected next to it, never in the
+     * process CWD (the shell may run with a different working directory).
+     * Return 1 when ready; 0 with a human-readable message in `err` (UTF-8)
+     * when something is missing. The host checks this right after loading and
+     * falls back to the built-in engine instead of showing a blank page.
+     * Example: agaveengine.dll needs antjsb.dll next to it; libagave.dll is
+     * resolved by the loader before this runs. */
+    int (*check_deps)(const char* base_dir, char* err, int err_size);
 } AgaveBackendInfo;
 
 /* Optional second export: a backend that has it can be listed with a real name
