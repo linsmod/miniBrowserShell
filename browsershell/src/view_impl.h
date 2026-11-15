@@ -3,12 +3,10 @@
 
 #include "agave_webview.h"
 
-/* The framebuffer implementation of the view API (mb_view.c). The offline stub
- * reuses the same entry points: without an engine handle they are no-ops, and
- * create() only builds a plain host window. */
+/* The engine backend: the framebuffer implementation of the view API
+ * (mb_view.c). NullEngineOps lives in null_view.c and owns its own table. */
 AGW_API AgaveWebView* mbv_create(void* parent, int x, int y, int width, int height, const AgaveWebViewCallback* callbacks, void* user);
 AGW_API void mbv_destroy(AgaveWebView* view);
-AGW_API AgaveWebView* mbv_create_offline(void* parent, int x, int y, int width, int height, const AgaveWebViewCallback* callbacks, void* user);
 AGW_API AgaveWebView* mbv_create_popup(AgaveWebView* from, const char* url);
 AGW_API void mbv_set_user(AgaveWebView* view, void* user);
 AGW_API void mbv_set_rect(AgaveWebView* view, int x, int y, int width, int height);

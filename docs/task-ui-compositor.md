@@ -772,7 +772,13 @@ B1 到此收口：接下来是 B2 `UiTextEdit`（offscreen 可编辑模式，替
 
 下一步 B2.4：把这个模型接到地址栏（开关 `AGB_SHELL_UI_EDIT=1`，原生 EDIT 先保留）。
 
-## 离线模式（offline backend，2026-11-15）
+## 离线模式（offline backend，2026-11-15；已由 NullEngineOps 取代，保留作历史记录）
+
+> 2026-11-15 之后：这个 backend 已重写为 **NullEngineOps**（`src/null_view.c`，独立
+> 45 项函数表，名称 `null`，旧的 `engine=offline` / `AGB_SHELL_OFFLINE` 仍映射过来）。
+> `MiniShellOfflineView` 窗口与 `mbv_create_offline` 已删除，null 引擎没有窗口，
+> 页面是外壳背板里的一层，并且会把自己收到的视图 API 调用画在表面上。
+> 下面这段描述的是当时的状态，不再是现状。
 
 页面后端由 `src/view_backend.h/.c` 决定，**外壳不再直接问引擎**：
 

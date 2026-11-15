@@ -44,7 +44,7 @@ function Invoke-KeyCase {
     $before = if (Test-Path $log) { (Get-Content $log).Count } else { 0 }
 
     $env:AGB_SHELL_HIDDEN = '1'
-    $env:AGB_SHELL_OFFLINE = '1'
+    $env:AGB_SHELL_NULL = '1'
     $env:AGB_TEST_KEY = $Key
     $env:AGB_TEST_MODS = $Mods
     $env:AGB_TEST_KEY_MS = "$KeyMs"
@@ -59,7 +59,7 @@ function Invoke-KeyCase {
     } finally {
         if (-not $shell.HasExited) { Stop-Process -Id $shell.Id -Force -ErrorAction SilentlyContinue }
         foreach ($k in $Extra.Keys) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
-        Remove-Item Env:AGB_SHELL_HIDDEN, Env:AGB_SHELL_OFFLINE, Env:AGB_TEST_KEY,
+        Remove-Item Env:AGB_SHELL_HIDDEN, Env:AGB_SHELL_NULL, Env:AGB_TEST_KEY,
             Env:AGB_TEST_MODS, Env:AGB_TEST_KEY_MS -ErrorAction SilentlyContinue
     }
 

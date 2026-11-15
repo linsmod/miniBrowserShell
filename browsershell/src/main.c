@@ -677,7 +677,7 @@ typedef struct {
     int startup;   /* 0 new tab page, 1 continue where you left off,
                     * 2 open the pages below (Chrome's "On startup") */
     int anim_speed; /* animation speed percent: 10..1000, 100 = normal */
-    int engine;      /* ViewBackend: 0 engine, 1 offline (no pages) */
+    int engine;      /* ViewBackend: 0 engine, 1 null engine (no pages) */
     char pages[8][512];
     int pageCount;
 } ShellPreferences;
@@ -891,11 +891,11 @@ static void shellStateInit(void)
     uiAnimSetSpeed((float)g_prefs.anim_speed / 100.0f);
 
     /* The persisted backend choice has to reach the view layer before the first
-     * tab is created. Only an explicit "offline" overrides the environment;
-     * with the default (engine) AGB_SHELL_OFFLINE still applies, which is what
-     * the developer scripts rely on. */
-    if (g_prefs.engine == VIEW_BACKEND_OFFLINE)
-        viewBackendSelect(VIEW_BACKEND_OFFLINE);
+     * tab is created. Only an explicit "null" overrides the environment; with
+     * the default (engine) AGB_SHELL_NULL still applies, which is what the
+     * developer scripts rely on. */
+    if (g_prefs.engine == VIEW_BACKEND_NULL)
+        viewBackendSelect(VIEW_BACKEND_NULL);
     loadBookmarks();
     loadHistory();
 }
@@ -1322,6 +1322,10 @@ static void syncTabSearch(void);
 static void toggleTabSearchPopup(void);
 static void closeTabSearchPopup(void);
 static void armChromeAnimation(HWND hwnd);
+/* Repaint the page area when the backend has no page window (the null engine
+ * layer). No-op for the engine backend. */
+static void repaintPage(void);
+static void paintPageLayer(UiChrome* chrome, HDC dc, const UiRect* clip);
 
 static void layoutAll(void);
 
@@ -1561,6 +1565,7 @@ static void setActiveTab(int index)
 
     updateStatus();
     updateWindowTitle();
+    repaintPage();
 
     /* The tab strip's slot rects change when a tab is added/removed, and hit
      * testing reads those rects. Refresh them before the next mouse message;
@@ -2922,7 +2927,7 @@ static int onNewWindow(AgaveWebView* from, AgaveWebView* popup,
     agave_webview_set_user(popup, &g_tabs[index]);
 
     /* Re-parent into the shell so it behaves like a tab, not a floating popup.
-     * The offline backend has no page window at all. */
+     * The null engine backend has no page window at all. */
     if (g_tabs[index].hwnd) {
         SetParent(g_tabs[index].hwnd, g_hwnd);
         ShowWindow(g_tabs[index].hwnd, SW_HIDE);
@@ -4537,7 +4542,7 @@ static int createTabIn(int index, const char* url)
     tab->hwnd = (HWND)agave_webview_hwnd(tab->view);
     strncpy(tab->url, url, MAX_PATH_CHARS - 1);
 
-    /* Offline views have no page window; nothing to hide. */
+    /* Null-engine views have no page window; nothing to hide. */
     if (tab->hwnd)
         ShowWindow(tab->hwnd, SW_HIDE);
 
@@ -4876,6 +4881,7 @@ static void navigateActive(const char* text, int newTab, const char* source)
     navGuardWatch(&g_tabs[g_activeTab], url);
 
     agave_webview_navigate(g_tabs[g_activeTab].view, url);
+    repaintPage();
 
     /* Hand the keyboard back to the page: with focus left in the address bar the
      * next keystroke edits the URL that was just typed. */
@@ -4897,6 +4903,7 @@ static void reloadActive(const char* source)
 
     agbLog(AGB_LOG_SHELL, "reload (%s) url=%s", source, tab->url);
     agave_webview_reload(tab->view);
+    repaintPage();
 }
 
 /* Ctrl+F5 / Ctrl+Shift+R. */
@@ -4911,6 +4918,7 @@ static void reloadHardActive(const char* source)
 
     agbLog(AGB_LOG_SHELL, "reload hard (%s) url=%s", source, tab->url);
     agave_webview_reload_hard(tab->view);
+    repaintPage();
 }
 
 static void backActive(const char* source)
@@ -4975,6 +4983,7 @@ static void reloadTab(int index)
 
     agbLog(AGB_LOG_SHELL, "reload (tab menu) index=%d url=%s", index, tab->url);
     agave_webview_reload(tab->view);
+    repaintPage();
 }
 
 /* Closing walks downwards so the indices of the tabs still to close stay valid
@@ -5121,6 +5130,7 @@ static void stopActive(const char* source)
 
     agbLog(AGB_LOG_SHELL, "stop (%s) url=%s", source, tab->url);
     agave_webview_stop(tab->view);
+    repaintPage();
 }
 
 static void addBookmarkCurrent(void)
@@ -5279,6 +5289,7 @@ static void doFind(int forward)
     agbLog(AGB_LOG_SHELL, "find text='%s' forward=%d (pid=%lu)", text, forward,
            (unsigned long)GetCurrentProcessId());
     agave_webview_search(tab->view, text, forward, 0);
+    repaintPage();
 }
 
 /* One key press for the offscreen find field: typing searches as you type,
@@ -5542,6 +5553,8 @@ static void setZoom(int percent, const char* source)
 
     if (before != g_zoom)
         agbLog(AGB_LOG_SHELL, "zoom %d%% -> %d%% (%s)", before, g_zoom, source);
+
+    repaintPage();
 }
 
 static void updateToolbarState(void)
@@ -5741,7 +5754,7 @@ static void settingsApply(const char* key, const char* value)
             prefsSave();
         }
     } else if (!strcmp(key, "shellengine")) {
-        /* The view backend for the next start: the engine, or offline (no
+        /* The view backend for the next start: the engine, or the null engine (no
          * pages). Rebuilding the running tabs is a restart, so only the
          * preference changes here. */
         int backend = viewBackendFromName(value);
@@ -5909,12 +5922,12 @@ static void showMainMenu(void)
     /* Page engine for the next start: the real one, or the fake one that makes
      * every tab a plain window (UI development, nothing loads). The settings
      * page writes the same preference; the menu is the only way back when
-     * offline mode is running (there are no pages to show settings). */
+     * the null engine is running (there are no pages to show settings). */
     uiMenuInit(&engine);
     uiMenuAdd(&engine, "Built-in engine", NULL, 23, 0,
               g_prefs.engine == VIEW_BACKEND_ENGINE ? UI_MENU_ICON_CHECK : UI_MENU_ICON_NONE, NULL);
-    uiMenuAdd(&engine, "Offline (no pages)", NULL, 24, 0,
-              g_prefs.engine == VIEW_BACKEND_OFFLINE ? UI_MENU_ICON_CHECK : UI_MENU_ICON_NONE, NULL);
+    uiMenuAdd(&engine, "Null engine (no pages)", NULL, 24, 0,
+              g_prefs.engine == VIEW_BACKEND_NULL ? UI_MENU_ICON_CHECK : UI_MENU_ICON_NONE, NULL);
 
     uiMenuInit(&root);
     uiMenuAdd(&root, "Add bookmark", "Ctrl+D", 1, 0, UI_MENU_ICON_NONE, NULL);    uiMenuAdd(&root, "Bookmarks", NULL, 0, 0, UI_MENU_ICON_NONE, &bookmarks);
@@ -5936,7 +5949,7 @@ static void showMainMenu(void)
      * submenu itself is one click away and the check mark is only visible after
      * opening it. */
     uiMenuAdd(&root, "Theme", themePrefLabel(g_themePref), 0, 0, UI_MENU_ICON_NONE, &theme);
-    uiMenuAdd(&root, "Engine", g_prefs.engine == VIEW_BACKEND_OFFLINE ? "Offline" : "Engine", 0, 0,
+    uiMenuAdd(&root, "Engine", g_prefs.engine == VIEW_BACKEND_NULL ? "Null engine" : "Engine", 0, 0,
               UI_MENU_ICON_NONE, &engine);
     /* Settings is a real page now (minishell://settings). */
     uiMenuAdd(&root, "Settings", NULL, 11, 0, UI_MENU_ICON_NONE, NULL);
@@ -6014,7 +6027,7 @@ static void showMainMenu(void)
     case 23:
     case 24:
         /* Takes effect on the next start: the running tabs keep their views. */
-        g_prefs.engine = (choice == 24) ? VIEW_BACKEND_OFFLINE : VIEW_BACKEND_ENGINE;
+        g_prefs.engine = (choice == 24) ? VIEW_BACKEND_NULL : VIEW_BACKEND_ENGINE;
         prefsSave();
         agbLog(AGB_LOG_SHELL, "menu: engine -> %s (restart to apply)",
                viewBackendName((ViewBackend)g_prefs.engine));
@@ -6177,6 +6190,9 @@ static void paintShell(HWND hwnd)
 
         paintChromeToDc(CHROME, g_paintDc, fresh ? NULL : &clip);
 
+        /* NullEngineOps has no page window: its surface is a layer in here. */
+        paintPageLayer(CHROME, g_paintDc, &clip);
+
         BitBlt(hdc, clip.x, clip.y, clip.w, clip.h, g_paintDc, clip.x, clip.y,
                SRCCOPY);
 
@@ -6227,9 +6243,77 @@ static void syncFieldBackgrounds(void)
         InvalidateRect(g_cur->findBar, NULL, FALSE);
 }
 
-static void invalidateChromeDirty(HWND hwnd)
+/* The null engine paints its surface into the shell's backing store: the shell
+ * owns every pixel of the page area because the view has no window. The engine
+ * backend has a child window there and must not be painted twice. */
+static void paintPageLayer(UiChrome* chrome, HDC dc, const UiRect* clip)
 {
-    UiRect dirty;
+    Tab* tab = &g_tabs[g_activeTab];
+    UiRect content;
+    RECT r;
+    int saved;
+
+    if (!chrome || !dc || !clip || !tab->used || !tab->view || tab->hwnd)
+        return;
+
+    content = chrome->content;
+
+    if (content.w < 1 || content.h < 1)
+        return;
+
+    r.left = clip->x > content.x ? clip->x : content.x;
+    r.top = clip->y > content.y ? clip->y : content.y;
+    r.right = clip->x + clip->w < content.x + content.w
+                  ? clip->x + clip->w
+                  : content.x + content.w;
+    r.bottom = clip->y + clip->h < content.y + content.h
+                   ? clip->y + clip->h
+                   : content.y + content.h;
+
+    if (r.left >= r.right || r.top >= r.bottom)
+        return;
+
+    saved = SaveDC(dc);
+
+    if (saved) {
+        IntersectClipRect(dc, r.left, r.top, r.right, r.bottom);
+        SetViewportOrgEx(dc, content.x, content.y, NULL);
+        agave_webview_paint_to(tab->view, dc, content.w, content.h);
+        RestoreDC(dc, saved);
+    }
+}
+
+/* The page's own state changed (navigation, zoom, find): the null backend's
+ * surface has to be repainted now, for the same reason as the address pill -
+ * WM_PAINT waits for an idle queue while the engine pumps messages. */
+static void repaintPage(void)
+{
+    Tab* tab = &g_tabs[g_activeTab];
+    UiRect content;
+
+    if (!g_hwnd || !g_cur || !tab->used || !tab->view || tab->hwnd)
+        return;
+
+    content = CHROME->content;
+
+    if (content.w < 1 || content.h < 1)
+        return;
+
+    {
+        RECT r;
+
+        r.left = content.x;
+        r.top = content.y;
+        r.right = content.x + content.w;
+        r.bottom = content.y + content.h;
+
+        InvalidateRect(g_hwnd, &r, FALSE);
+        UpdateWindow(g_hwnd);
+    }
+}
+
+static void invalidateChromeDirty(HWND hwnd)
+{    UiRect dirty;
     RECT rect;
 
     if (!g_cur || !uiChromeTakeDirty(CHROME, &dirty))
@@ -14951,6 +15035,64 @@ static void handleShortcut(int command, const char* label)
     }
 }
 
+/* Headless proof that the null backend paints something: render the page
+ * surface into a DIB and save it (AGB_TEST_NULL_DUMP=<png>). Same code path the
+ * window uses (agave_webview_paint_to into the shell's backing store). */
+static void dumpNullSurface(const char* path)
+{
+    Tab* tab = &g_tabs[g_activeTab];
+    UiRect content;
+    BITMAPINFO info;
+    HDC screen;
+    HDC dc;
+    HBITMAP bitmap;
+    HGDIOBJ old;
+    void* bits = NULL;
+    int ok = 0;
+
+    if (!path || !path[0] || !g_cur || !tab->used || !tab->view)
+        return;
+
+    content = CHROME->content;
+
+    if (content.w < 1 || content.h < 1)
+        return;
+
+    memset(&info, 0, sizeof(info));
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = content.w;
+    info.bmiHeader.biHeight = -content.h;   /* top-down: PNG row order */
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+
+    screen = GetDC(NULL);
+    dc = CreateCompatibleDC(screen);
+    bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, NULL, 0);
+    old = NULL;
+
+    if (dc && bitmap && bits) {
+        old = SelectObject(dc, bitmap);
+
+        if (agave_webview_paint_to(tab->view, dc, content.w, content.h) == 1)
+            ok = shotWritePng(path, (const unsigned char*)bits, content.w,
+                              content.h, content.w * 4) == 1;
+    }
+
+    agbLog(AGB_LOG_SHELL, "test: null surface %dx%d -> %s (ok=%d pid=%lu)",
+           content.w, content.h, path, ok,
+           (unsigned long)GetCurrentProcessId());
+
+    if (dc) {
+        if (old)
+            SelectObject(dc, old);
+        DeleteDC(dc);
+    }
+    if (bitmap)
+        DeleteObject(bitmap);
+    ReleaseDC(NULL, screen);
+}
+
 int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, int show)
 {
     MSG msg;
@@ -15301,6 +15443,14 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
                    (unsigned long)GetCurrentProcessId());
             SetTimer(g_hwnd, TEST_SHORTCUT_TIMER, (UINT)ms, NULL);
         }
+    }
+
+    /* NullEngineOps dump: the page surface as pixels, headless. */
+    {
+        const char* dump = getenv("AGB_TEST_NULL_DUMP");
+
+        if (dump && dump[0])
+            dumpNullSurface(dump);
     }
 
     agbLog(AGB_LOG_SHELL, "entering message loop");

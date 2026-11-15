@@ -16,11 +16,14 @@ Win32 消息”的模式已删除（2026-11-15）。
 视图后端选择在 `browsershell/src/view_backend.h`：
 
 - `engine`（默认）：真实引擎；当前实现就是 framebuffer 模式。
-- `offline`：不创建引擎，每个标签一个普通子窗口（`MiniShellOfflineView`），只用于 UI 开发/回归。
+- `null`：NullEngineOps（`browsershell/src/null_view.c`），不创建引擎、不建窗口、不联网；
+  页面区域由外壳自己绘制，表面是一块品牌面板，逐条列出外壳调用视图 API 的记录，
+  既是 UI 开发/回归的后端，也是“写下一个引擎”的参考实现。
 
-`offline` 的完整实现见 `browsershell/src/mb_view.c` 的 `engineDisabled()` 分支；
-选择来源优先级：`viewBackendSelect()`（保存的偏好 `engine=engine|offline`）>
-`AGB_SHELL_OFFLINE` > 旧名 `AGB_SHELL_NO_ENGINE` > engine。
+null 引擎是一张独立的 45 项函数表（`agaveNullViewOps`），引擎适配层不再包含任何
+“无引擎分支”。选择来源优先级：`viewBackendSelect()`（保存的偏好
+`engine=engine|null`，旧的 `engine=offline` 仍映射到 null）> `AGB_SHELL_NULL` >
+旧名 `AGB_SHELL_OFFLINE` / `AGB_SHELL_NO_ENGINE` > engine。
 
 ## 2. 现在的实现（framebuffer）
 
@@ -48,7 +51,7 @@ cmake --build build-msvc --config Release
 一次性检查（全部 headless）：
 
 ```powershell
-pwsh -File tools\offline-mode-check.ps1
+pwsh -File tools\null-engine-check.ps1
 pwsh -File tools\address-uiedit-check.ps1
 pwsh -File tools\newtab-check.ps1
 pwsh -File tools\settings-check.ps1
@@ -118,7 +121,7 @@ framebuffer 已有真实首帧（`fbPainted` + 尺寸），可以按“当前尺
 ### T6. `AgaveWebView` 函数表（vtable）
 
 为“接其他引擎”做准备：把 45 个 `agave_webview_*` 入口收进一张 `AgaveViewOps`，
-`engine`（framebuffer）与 `offline` 各实现一张表，`agave_webview_*` 只做分发。
+`engine`（framebuffer）与 `null`（NullEngineOps）各实现一张表，`agave_webview_*` 只做分发。
 
 验收：外壳调用点零改动；两个后端各自有独立实现文件；新增一个“空实现”后端只写一张表即可编译。
 
@@ -185,5 +188,5 @@ framebuffer 已有真实首帧（`fbPainted` + 尺寸），可以按“当前尺
 | T7 B5 快捷键表 | 完成（2026-11-15）：`src/ui_shortcut.h/.c`（`UiShortcut` + `uiShortcutFind`，精确掩码）、`main.c` 的 `kShellShortcuts` / `SC_*` / `handleShortcut(command,label)`。回归：`--ui-shot` 201/201（含 7 条 `shortcut-*`）、新增 `tools/shortcut-check.ps1`（ctrl+T / ctrl+shift+A / ctrl+A / ctrl+shift+T），其余功能脚本全绿 |
 | T7 B3a 输入路由（纯逻辑） | 完成（2026-11-15）：`src/ui_input.h/.c`——`UiInputEvent`（Win32 指针消息压平：按钮/双击/滚轮刻度/mods）+ `uiInputHitTest()` 命中链（surface 栈 → chrome → 页面 → 外壳条），模态挡页面。11 条 `--ui-shot` 断言（`input-route-*`、`input-event-*`）。**不接线，运行时行为零变化**；B3b 随 B7 落地，见 `docs/design-input-routing.md` |
 | T7 B7 P1 脏区重画 | 完成（2026-11-15）：`paintShell()` 用 `BeginPaint` 的 `rcPaint` 只重画该矩形（`uiPainterClipRect`）并只 `BitBlt` 那块；新分配的背板（首帧/resize）仍全幅。`--ui-shot` 新增 3 条不变量断言：脏区非空、脏区小于半屏、**只画脏区 == 全幅重画**（逐像素比对）。`AGB_TEST_PAINT_STATS=1` 时每次绘制记 `paint: WxH of WxH area=…`（隐藏窗口不产生 WM_PAINT，只有可见会话有数） |
-| T7 B7 P2–P4 | 进行中（2026-11-15）：**P2a 完成**——离线后端不再创建页面子窗口（`mbv_create_offline` 直接返回，无 `MiniShellOfflineView`），页面区域由外壳自己的表面覆盖；`offline-mode-check` 用 `EnumChildWindows` 断言离线 0 个页面窗口、引擎模式 1 个。**P2b 未开始**：页面 DIB 作为层 + 删 `MiniShellViewHost` + 输入/光标/IME 转交。P3 查找条/状态气泡/元素标记入窗；P4 popup 走 surface 栈。见 `docs/design-compositor.md` |
+| T7 B7 P2–P4 | 进行中（2026-11-15）：**P2a 完成**——null 引擎（`NullEngineOps`，`src/null_view.c`）不创建任何页面窗口，页面是外壳背板里的一层：`paintShell` 在 `tab->hwnd == NULL` 时调用 `agave_webview_paint_to` 把视图表面画进内容区，`repaintPage()` 在导航/重载/查找/缩放后同步刷新。表面是品牌面板 + 外壳调用视图 API 的记录（写下一个引擎的参考）。`null-engine-check` 断言 null 0 个页面窗口、引擎 1 个、表面 PNG 渲染成功。**P2b 未开始**：真引擎页面 DIB 作为层 + 删 `MiniShellViewHost` + 输入/光标/IME 转交。P3 查找条/状态气泡/元素标记入窗；P4 popup 走 surface 栈。见 `docs/design-compositor.md` |
 | T8 文档/基础设施 | 完成（2026-11-15）：`docs/test-timing.md`（12 个常用脚本实测 ~92 s）、`tools/INDEX.md`、`workflows/INDEX.md` + `wf-shell-headless-change.md` |

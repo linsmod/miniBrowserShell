@@ -66,7 +66,7 @@ var engineDD = document.getElementById('engineDD');
 var engineBefore = engineDD ? engineDD.getAttribute('data-value') : '';
 if (engineDD) {
     engineDD.querySelector('.dd-btn').click();
-    engineDD.querySelector('.dd-item[data-value=offline]').click();
+    engineDD.querySelector('.dd-item[data-value=null]').click();
 }
 var enginePick = engineDD ? engineDD.getAttribute('data-value') : '';
 
@@ -197,9 +197,9 @@ if ($fields['animFast'] -ne '10.0x') { $problems += "slider right reads '$($fiel
 if ($fields['animStable'] -ne '1') { $problems += 'the slider track shifts or resizes while dragging' }
 # Page engine: the page must show the host's value and send a pick back.
 if ($fields['engineBefore'] -ne 'engine') { $problems += "engine shown as '$($fields['engineBefore'])' instead of engine" }
-if ($fields['enginePick'] -ne 'offline') { $problems += 'the engine dropdown did not stick on offline' }
-if (@($newLog | Where-Object { $_ -match 'settings: engine -> offline' }).Count -eq 0) {
-    $problems += 'the host never stored the offline backend setting'
+if ($fields['enginePick'] -ne 'null') { $problems += 'the engine dropdown did not stick on the null engine' }
+if (@($newLog | Where-Object { $_ -match 'settings: engine -> null' }).Count -eq 0) {
+    $problems += 'the host never stored the null backend setting'
 }
 if (@($newLog | Where-Object { $_ -match 'settings: anim_speed -> 10$' }).Count -eq 0) {
     $problems += 'the host never applied the slowest speed'

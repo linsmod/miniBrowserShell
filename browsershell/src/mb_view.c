@@ -430,14 +430,9 @@ static void ensureSystemProxy(void)
         GlobalFree(config.lpszAutoConfigUrl);
 }
 
-/* AGB_SHELL_OFFLINE=1 (or the saved offline backend): create a plain child
- * window instead of a miniblink control. The shell's tab / chrome / focus / address-field path runs exactly as
- * in a real build, which is how the offscreen address bar is developed: the real
- * control's focus handover deadlocks with a hidden shell
- * (issues/ui-edit-focus-deadlock.md). Nothing loads - this is not for browsing.
- *
- * The decision is the shell's (view_backend.h): this adapter only asks whether
- * it is the backend in use. */
+/* The engine backend's window procedure: the host window the shell gives a tab,
+ * which owns the framebuffer DIB and translates Win32 input into mbFire* calls
+ * (docs/arch-mb-offscreen.md). */
 static LRESULT CALLBACK mbvViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 
 /* The engine runs without a control window and hands frames over as pixels
@@ -648,15 +643,9 @@ static void registerHostViewClass(void)
     registered = 1;
 }
 
-static int engineDisabled(void)
-{
-    return viewBackendIsOffline();
-}
 
 static void ensureMbInit(void)
 {
-    if (engineDisabled())
-        return;
 
     if (InterlockedCompareExchange(&g_mbInitOnce, 1, 0) != 0)
         return;
@@ -2321,13 +2310,11 @@ static void viewInit(MbView* v)
 }
 
 static AgaveWebView* viewCreate(void* parent, int x, int y, int width, int height,
-                                const AgaveWebViewCallback* callbacks, void* user,
-                                int offline)
+                                const AgaveWebViewCallback* callbacks, void* user)
 {
     MbView* v;
 
-    if (!offline)
-        ensureMbInit();
+    ensureMbInit();
 
     if (width < 1)  width = 1;
     if (height < 1) height = 1;
@@ -2358,24 +2345,6 @@ static AgaveWebView* viewCreate(void* parent, int x, int y, int width, int heigh
      * would be a hole straight through to the desktop.  Let the engine own the
      * placeholder: mbViewSettings.bgColor is what the view shows before any
      * document pixels exist, and it is also the page canvas afterwards. */
-    if (offline) {
-        /* The offline backend draws nothing, so it needs no window: the shell's
-         * own surface covers the page area (docs/design-compositor.md, P2a).
-         * A child window here would only hide that area and swallow its input. */
-        if (v->backdrop) {
-            DestroyWindow(v->backdrop);
-            v->backdrop = NULL;
-        }
-
-        v->rect.left = x;
-        v->rect.top = y;
-        v->rect.right = x + width;
-        v->rect.bottom = y + height;
-
-        agbLog(AGB_LOG_SHELL, "offline view (no window, pid=%lu)",
-               (unsigned long)GetCurrentProcessId());
-        return (AgaveWebView*)v;
-    }
 
     /* No engine window: the host window owns the pixels, the engine renders
      * into its internal surface and the paint callback copies the frames into
@@ -2481,14 +2450,7 @@ static AgaveWebView* viewCreate(void* parent, int x, int y, int width, int heigh
 AgaveWebView* mbv_create(void* parent, int x, int y, int width, int height,
                          const AgaveWebViewCallback* callbacks, void* user)
 {
-    return viewCreate(parent, x, y, width, height, callbacks, user, 0);
-}
-
-/* The offline backend's create: the same host window, no engine. */
-AgaveWebView* mbv_create_offline(void* parent, int x, int y, int width, int height,
-                                 const AgaveWebViewCallback* callbacks, void* user)
-{
-    return viewCreate(parent, x, y, width, height, callbacks, user, 1);
+    return viewCreate(parent, x, y, width, height, callbacks, user);
 }
 
 AgaveWebView* mbv_create_popup(AgaveWebView* from, const char* url)
@@ -2529,10 +2491,6 @@ static void viewFinishDestroy(MbView* v)
         mbStopLoading(v->wv);
         mbDestroyWebView(v->wv);
         v->wv = NULL;
-        v->hwnd = NULL;
-    } else if (v->hwnd) {
-        /* Offline view (no engine): no engine teardown, just the window. */
-        DestroyWindow(v->hwnd);
         v->hwnd = NULL;
     }
 
@@ -2834,7 +2792,7 @@ static const char kSettingsHtml[] =
 "<button type=\"button\" class=\"dd-btn\">Built-in engine</button>"
 "<div class=\"dd-menu\">"
 "<div class=\"dd-item\" data-value=\"engine\">Built-in engine</div>"
-"<div class=\"dd-item\" data-value=\"offline\">Offline (no pages)</div>"
+"<div class=\"dd-item\" data-value=\"null\">Null engine (no pages)</div>"
 "</div></div></div></section>"
 
 "<section><h2>Display</h2>"
@@ -3525,9 +3483,6 @@ int mbv_has_frame(AgaveWebView* view)
     if (!v)
         return 0;
 
-    /* Offline view: there is no engine and no frame to wait for. */
-    if (!v->wv)
-        return 1;
 
     /* The first paint after the last resize is the real signal. */
     return v->fbPainted;

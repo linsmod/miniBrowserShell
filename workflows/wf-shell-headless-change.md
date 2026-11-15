@@ -29,7 +29,7 @@
      `tab-close-slide-check.ps1`、`window-frame-check.ps1`
    - 标签搜索/设置/启动：`tabsearch-check.ps1`、`tabsearch-live-check.ps1`、`settings-check.ps1`、
      `startup-check.ps1`
-   - 文本字段/视图后端：`address-uiedit-check.ps1`、`offline-mode-check.ps1`、`newtab-check.ps1`
+   - 文本字段/视图后端：`address-uiedit-check.ps1`、`null-engine-check.ps1`、`newtab-check.ps1`
    - 页面像素/加载：`screenshot.ps1`、`probe.ps1`、`newtab-check.ps1`
 4. **视图后端改动的额外步骤**（`mb_view.c` / `view_ops` / `view_backend`）：
 

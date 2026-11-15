@@ -16,18 +16,18 @@
 | `tools/newtab-check.ps1` | 7.0 s | 新标签页主题 + 搜索归属 |
 | `tools/startup-check.ps1` | 9.1 s | 4 个 profile case |
 | `tools/tabsearch-check.ps1` | 11.5 s | 弹窗 + 键盘激活 |
-| `tools/offline-mode-check.ps1` | 13.5 s | 3 个启动 case（每 case 3 s 存活断言） |
+| `tools/null-engine-check.ps1` | 14.5 s | 4 个启动 case（每 case 2 s 存活断言）+ 表面 PNG 渲染 |
 | `tools/address-uiedit-check.ps1` | 21.8 s | 4 个 case（地址键入/点击/IME + 查找），每 case 4 s 等待 |
 | `tools/shortcut-check.ps1` | 15.5 s | 4 个 case（ctrl+T / ctrl+shift+A / ctrl+A / ctrl+shift+T），每个隐藏壳跑约 2 s |
 
-合计约 107 s（不含 `favicon-check` / `navguard-check` / `settings-restore-check` 等长用例）。
+合计约 108 s（不含 `favicon-check` / `navguard-check` / `settings-restore-check` 等长用例）。
 
 ## 备注
 
 - `address-uiedit-check.ps1` 最慢：四个 case 都是“启动隐藏壳 + 等 `WaitMs=4000`”。如果以后串到
   `test-all`，可以把它拆成并行（各 case 独立 profile/日志），或把 `WaitMs` 降到一个仍能稳定
   跑完 `ui-edit start` 的值（当前首次日志约 0.4 s，3 s 足够）。
-- `offline-mode-check.ps1` 的 3 s 存活断言是故意留的（要观察“不崩、不卡”），不要压到 1 s。
+- `null-engine-check.ps1` 的 2 s 存活断言是故意留的（要观察“不崩、不卡”），不要压到 1 s。
 - 所有用例都是 headless：隐藏壳 / probe / `--ui-shot`，不占用桌面输入。
 - 这些脚本都是幂等的，可以并行；共用 `build-msvc\Release\shell.log` 时按 `pid=` 过滤各自的
   进程（`newtab-slot-check` / `address-uiedit-check` 已经这么做了）。

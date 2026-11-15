@@ -3,8 +3,9 @@
 
 #include "agave_webview.h"
 
-/* One table per view backend: the engine (framebuffer) and the offline stub.
- * Each entry matches agave_webview_<name>() one for one. */
+/* One table per view backend: the engine (framebuffer, view_ops.c) and
+ * NullEngineOps (null_view.c). Each entry matches agave_webview_<name>() one
+ * for one. */
 typedef struct AgaveViewOps {
     AgaveWebView* (*create)(void* parent, int x, int y, int width, int height, const AgaveWebViewCallback* callbacks, void* user);
     void (*destroy)(AgaveWebView* view);
@@ -54,7 +55,8 @@ typedef struct AgaveViewOps {
 } AgaveViewOps;
 
 extern const AgaveViewOps agaveEngineViewOps;
-extern const AgaveViewOps agaveOfflineViewOps;
+/* NullEngineOps: the full view API with no engine behind it (null_view.c). */
+extern const AgaveViewOps agaveNullViewOps;
 
 const AgaveViewOps* agaveViewOps(void);
 

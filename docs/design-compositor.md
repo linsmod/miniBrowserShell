@@ -93,11 +93,14 @@ P2：
 - 输入：点击、滚轮、键盘、IME 在**离线模式**下全部通过 headless 脚本；
   真引擎下按键问题仍按 `issues/ui-edit-focus-deadlock.md` 单独跟踪。
 - 查找条窗口删除后，`address-uiedit-check` 的 find case 仍绿。
-- 实施结果 P2a（2026-11-15）：离线后端先走一步——`mbv_create_offline` 不再创建任何
-  窗口（`MiniShellOfflineView` 已删），页面区域就是外壳自己的表面；shell 里两处
-  未判空的 `tab->hwnd` 已加守卫。`offline-mode-check` 用 `EnumChildWindows` 断言
-  离线 0 个页面窗口、引擎模式 1 个。这验证了“没有页面窗口也能布局/绘制/输入”，
-  但**真引擎的 P2b（帧作为层、删 `MiniShellViewHost`、IME 转交）仍未开始**。
+- 实施结果 P2a（2026-11-15）：先在没有引擎的那一侧落地——`NullEngineOps`
+  （`src/null_view.c`，独立 45 项函数表）不建窗口、不联网，页面就是它自己的表面；
+  外壳在 `paintShell` 里用 `agave_webview_paint_to()` 把它画进内容区（`tab->hwnd == NULL`
+  时才画，真引擎有自己的子窗口），导航/重载/查找/缩放后由 `repaintPage()` 同步刷新。
+  表面是一块品牌面板，逐条列出外壳调用视图 API 的记录——写下一个引擎的参考。
+  `null-engine-check` 断言 null 0 个页面窗口、引擎 1 个，并 dump 该表面为 PNG。
+  这验证了“没有页面窗口也能布局/绘制/输入”，但**真引擎的 P2b（帧作为层、
+  删 `MiniShellViewHost`、IME 转交）仍未开始**。
 
 ## 6. 选项
 

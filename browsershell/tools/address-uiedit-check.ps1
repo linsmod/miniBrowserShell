@@ -41,7 +41,7 @@ function Run-Case([string]$name, [string]$typed, [switch]$click, [string]$compos
     $before = if (Test-Path $log) { (Get-Content $log).Count } else { 0 }
 
     $env:AGB_SHELL_HIDDEN = '1'
-    $env:AGB_SHELL_OFFLINE = '1'
+    $env:AGB_SHELL_NULL = '1'
     $env:AGB_SHELL_UI_EDIT = '1'
     if ($typed) { $env:AGB_TEST_UI_EDIT = $typed }
     if ($compose) { $env:AGB_TEST_UI_EDIT_COMPOSE = $compose }
@@ -78,7 +78,7 @@ function Run-Case([string]$name, [string]$typed, [switch]$click, [string]$compos
         }
     } finally {
         if (-not $shell.HasExited) { Stop-Process -Id $shell.Id -Force -ErrorAction SilentlyContinue }
-        Remove-Item Env:AGB_SHELL_HIDDEN, Env:AGB_SHELL_OFFLINE, Env:AGB_SHELL_UI_EDIT, Env:AGB_TEST_UI_EDIT, Env:AGB_TEST_UI_EDIT_CLICK, Env:AGB_TEST_UI_EDIT_COMPOSE -ErrorAction SilentlyContinue
+        Remove-Item Env:AGB_SHELL_HIDDEN, Env:AGB_SHELL_NULL, Env:AGB_SHELL_UI_EDIT, Env:AGB_TEST_UI_EDIT, Env:AGB_TEST_UI_EDIT_CLICK, Env:AGB_TEST_UI_EDIT_COMPOSE -ErrorAction SilentlyContinue
         Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
     }
 }
@@ -133,7 +133,7 @@ $findPage = Join-Path $findWork 'page.html'
 $findBefore = if (Test-Path $log) { (Get-Content $log).Count } else { 0 }
 
 $env:AGB_SHELL_HIDDEN = '1'
-$env:AGB_SHELL_OFFLINE = '1'
+$env:AGB_SHELL_NULL = '1'
 $env:AGB_SHELL_UI_EDIT = '1'
 $env:AGB_SHELL_FIND = '1'
 $env:AGB_TEST_FIND_TEXT = 'alpha'
@@ -155,7 +155,7 @@ try {
     "find:  $($searched.Count) search(es)"
 } finally {
     if (-not $findShell.HasExited) { Stop-Process -Id $findShell.Id -Force -ErrorAction SilentlyContinue }
-    Remove-Item Env:AGB_SHELL_HIDDEN, Env:AGB_SHELL_OFFLINE, Env:AGB_SHELL_UI_EDIT, Env:AGB_SHELL_FIND, Env:AGB_TEST_FIND_TEXT -ErrorAction SilentlyContinue
+    Remove-Item Env:AGB_SHELL_HIDDEN, Env:AGB_SHELL_NULL, Env:AGB_SHELL_UI_EDIT, Env:AGB_SHELL_FIND, Env:AGB_TEST_FIND_TEXT -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $findWork -ErrorAction SilentlyContinue
 }
 
