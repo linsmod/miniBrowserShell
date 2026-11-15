@@ -113,7 +113,8 @@ browsershell/
 | **B9 agave 内部页** | 完成（2026-11-15，agave 仓库）：按设计 §3.4，`minishell://` 由**视图**解析——适配器 `ae_navigate` 现在把 `minishell://newtab/settings/downloads` 映射到 `host->res("….html")`，取到内容后 `load_html`（base 用原始 URL），未知内部页给 not found 页面；适配器只镜像 `ShellHost` 到 `res` 为止的前缀，并用 `size` 字段判断能否读。`tools/agave-internal-page-check.ps1` 断言 `internal page … len=` + 页面脚本真的跑了（`__agb_newtab_get__`）+ 表面不是占位帧。**遗留**：`minishell://settings` 在 libagave 里必崩（`issues/agave-settings-page-av.md`，agave 自己的 host 也能复现，与外壳无关） |
 | **S4 第一切片** | 完成（2026-11-16）：页面→壳的**通用动作路由** `host:action:<name>|<json>`（`onPageMessage` 尾部，接到 `shellStateAction`，日志 `host action: … -> rc`）；`minishell://downloads` 每行有了 Cancel / Show 按钮（内联 `agbDownloadAction`，走该路由），HTML 由 `shellDownloadsHtml` 生成。**仍剩**：settings/newtab 的 `__agb_*` 字符串（下一刀）、favicon/find/inspect 的页面上报（适配器产生，最后收） |
 | **S4 第二切片** | 完成（2026-11-16）：settings 与 newtab 改走通用路由 `host:get/set:<id>:<target>`（回包 `host:<id>:<ok>:<json>`），壳侧 `settingsSendAll` 换成一次 JSON（`settingsJson/settingsReply`），旧的 `__agb_settings__*`、`__agb_newtab_*` 字符串与探针里的同名分支删除；页面共用一套 `hostCall/hostDispatch` helper，主题推送改为 `host:event:theme:<x>`，设置动作走 `host:action:<id>:settings.<action>`。**仍剩**：favicon / findcount / inspect / tab_end 的页面上报（由适配器注入脚本产生，最后收） |
-| S4 | 未开始：删 `__agb_*` 兼容层与 scheme handler |
+| **S4 第三切片 / 结项** | 完成（2026-11-16）：页面上报也统一为 `host:report:<name>\|<payload>`——`favicon`（只读，按发问的标签回答）、`find`（`3/12`）、`inspect`（原有矩形/标签/选择器载荷）、`tab-end`（`shift` / `end`）。生产者（prelude、find 脚本、`assets/inspect.js`、favicon eval）与两个消费者（壳、probe）同步改；`__agb_settings_*` / `__agb_newtab_*` / `__agb_favicon__` / `__agb_findcount__` / `__agb_inspect__` / `__agb_tab_end__` 全部删除。**不在范围内**：崩溃页的 `__agb_crash_copy__` 与 probe 的 `__agb_exit__/loaded/dcl/evaldone/sanity`——它们是诊断/测试通道，不是页面数据协议 |
+| S4 | ~~未开始：删 `__agb_*` 兼容层与 scheme handler~~（`minishell://` scheme handler 已在 S2 删除；页面协议在三个切片里收口） |
 
 ### S1/S2 的偏差（记录在案）
 

@@ -785,7 +785,7 @@ static const char kPreludeJs[] =
     "     var last = i === list.length - 1;"
     "     var first = i <= 0;"
     "     if ((!e.shiftKey && (list.length === 0 || last)) || (e.shiftKey && first))"
-    "       window.agavePostMessage('__agb_tab_end__' + (e.shiftKey ? 'shift' : ''));"
+    "       window.agavePostMessage('host:report:tab-end|' + (e.shiftKey ? 'shift' : 'end'));"
     "   } catch (err) {}"
     " }, true);"
     "})();";
@@ -3258,7 +3258,7 @@ static const char kFindJs[] =
     "  st.marks=[];st.index=-1;st.text='';"
     " }"
     " if(!st)st=window.__mbFindState={text:'',cs:-1,marks:[],index:-1};"
-    " if(!q){clear();try{agavePostMessage('__agb_findcount__0/0');}catch(e){}return;}"
+    " if(!q){clear();try{agavePostMessage('host:report:find|0/0');}catch(e){}return;}"
     " if(st.text!==q||st.cs!==cs){clear();st.text=q;st.cs=cs;}"
     /* Marks can disappear behind our back: a SPA replaces the subtree, the page
      * re-renders, an infinite list recycles nodes. A detached mark has no
@@ -3295,7 +3295,7 @@ static const char kFindJs[] =
     "    if(from<text.length)frag.appendChild(document.createTextNode(text.slice(from)));"
     "    node.parentNode.replaceChild(frag,node);}}"
     " }"
-    " if(!st.marks.length){try{agavePostMessage('__agb_findcount__0/0');}catch(e){}return;}"
+    " if(!st.marks.length){try{agavePostMessage('host:report:find|0/0');}catch(e){}return;}"
     " st.index=st.index<0?(fwd?0:st.marks.length-1):(st.index+(fwd?1:-1)+st.marks.length)%%st.marks.length;"
     " for(var i=0;i<st.marks.length;i++)st.marks[i].style.outline=(i===st.index)?'2px solid #e8a000':'none';"
     /* Bring the hit into view. scrollIntoView() is the answer for anything that
@@ -3318,7 +3318,7 @@ static const char kFindJs[] =
     "   }"
     "  }"
     " }"
-    " try{agavePostMessage('__agb_findcount__'+(st.index+1)+'/'+st.marks.length);}catch(e){}"
+    " try{agavePostMessage('host:report:find|'+(st.index+1)+'/'+st.marks.length);}catch(e){}"
     "})();";
 
 int mbv_search(AgaveWebView* view, const char* text, int forward, int case_sensitive)

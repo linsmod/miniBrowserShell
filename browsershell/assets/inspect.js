@@ -4,7 +4,7 @@
  * It never inserts a node: an injected highlight can stretch the document,
  * create scrollbars, or be captured by an ancestor's transform. The shell owns
  * the overlay window; this script only reports the target's rect and a label
- * over agavePostMessage('__agb_inspect__<device rect>|<css rect>|<label>|<sel>').
+ * over agavePostMessage('host:report:inspect|<device rect>|<css rect>|<label>|<sel>').
  *
  * The device rect is scaled here, with this window's own devicePixelRatio, not
  * with the shell's 125%/etc. guess: on the very first frames the engine still
@@ -102,7 +102,7 @@
 
         last = payload;
         try {
-            agavePostMessage("__agb_inspect__" + payload);
+            agavePostMessage("host:report:inspect|" + payload);
         } catch (e) {}
     }
 

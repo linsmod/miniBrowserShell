@@ -225,7 +225,7 @@ static int          g_shellWindows; /* used entries in g_windows */
 #define g_statusKind  (g_cur->statusKind)
 
 /* Find match counter, reported by the page's find script
- * ("__agb_findcount__3/12"). Process-wide: one find bar at a time. */
+ * ("host:report:find|3/12"). Process-wide: one find bar at a time. */
 static int  g_findIndex;
 static int  g_findTotal;
 static char g_findQuery[256];      /* text of the last searched query */
@@ -2111,12 +2111,46 @@ static void settingsReply(AgaveWebView* view, int id);
  * exactly the same path as the address bar. */
 static void navigateActive(const char* text, int newTab, const char* source);
 
+/* Parses "host:report:<name>|<payload>". Returns 1 when the message is one,
+ * with the name copied and `payload` pointing into the message. */
+static int pageReport(const char* message, char* name, int nameCap,
+                      const char** payload)
+{
+    const char* rest;
+    const char* bar;
+    size_t length;
+
+    if (!message || strncmp(message, "host:report:", 12) != 0)
+        return 0;
+
+    rest = message + 12;
+    bar = strchr(rest, '|');
+    length = bar ? (size_t)(bar - rest) : strlen(rest);
+
+    if (name && nameCap > 0) {
+        if (length >= (size_t)nameCap)
+            length = (size_t)nameCap - 1;
+        memcpy(name, rest, length);
+        name[length] = 0;
+    }
+
+    if (payload)
+        *payload = bar ? bar + 1 : "";
+
+    return 1;
+}
+
 static void onPageMessage(AgaveWebView* view, const char* message, void* user)
 {
     Tab* tab = (Tab*)user;
+    char reportName[32];
+    const char* reportPayload = "";
+    int isReport;
 
     if (!tab || !message || !tab->used)
         return;
+
+    isReport = pageReport(message, reportName, sizeof(reportName), &reportPayload);
 
     /* Generic host route (S4): "host:get:<id>:<target>" asks for a JSON blob and
      * is answered for the tab that asked - a restored background settings page
@@ -2148,10 +2182,11 @@ static void onPageMessage(AgaveWebView* view, const char* message, void* user)
         return;
     }
 
-    /* The page reported its <link rel=icon> URLs after the load finished (see
-     * requestFavicon). Read-only and answered for the tab that asked. */
-    if (!strncmp(message, "__agb_favicon__", 15)) {
-        startFaviconFetch(tab, message + 15);
+    /* Page reports: "host:report:<name>|<payload>". The favicon URLs are
+     * read-only and answered for the tab that asked; the rest are actions on
+     * what the user is looking at and are handled after the gate below. */
+    if (isReport && !strcmp(reportName, "favicon")) {
+        startFaviconFetch(tab, reportPayload);
         return;
     }
 
@@ -2193,11 +2228,11 @@ static void onPageMessage(AgaveWebView* view, const char* message, void* user)
 
     /* Find counter from the page's find script: "3/12", or "0/0" when nothing
      * matched. Only the overlay is repainted, so typing is not disturbed. */
-    if (!strncmp(message, "__agb_findcount__", 17) && g_findVisible) {
+    if (isReport && !strcmp(reportName, "find") && g_findVisible) {
         int index = 0;
         int total = 0;
 
-        if (sscanf(message + 17, "%d/%d", &index, &total) == 2) {
+        if (sscanf(reportPayload, "%d/%d", &index, &total) == 2) {
             agbLog(AGB_LOG_SHELL, "find count %d/%d (query='%s')", index, total,
                    g_findQuery);
             g_findIndex = index;
@@ -2213,8 +2248,8 @@ static void onPageMessage(AgaveWebView* view, const char* message, void* user)
      * with its own devicePixelRatio: the shell's 125% guess is wrong on the first
      * frames (the engine reports a 1.0 ratio until the first resize), which put
      * the frame at 0.8x of the right place until the window was resized. */
-    if (!strncmp(message, "__agb_inspect__", 15) && g_inspectOn) {
-        const char* payload = message + 15;
+    if (isReport && !strcmp(reportName, "inspect") && g_inspectOn) {
+        const char* payload = reportPayload;
         const char* p1 = strchr(payload, '|');
         const char* p2 = p1 ? strchr(p1 + 1, '|') : NULL;
         const char* p3 = p2 ? strchr(p2 + 1, '|') : NULL;
@@ -2277,9 +2312,8 @@ static void onPageMessage(AgaveWebView* view, const char* message, void* user)
         return;
     }
 
-    /* Generic host route (the first slice of S4): the page asks the shell to run
-     * a ShellHost action, "host:action:<name>|<json>". The downloads page uses
-     * it for Cancel/Show; settings/newtab still speak their __agb_* strings. */
+    /* Generic host route (S4): the page asks the shell to run a ShellHost
+     * action, "host:action:<id>:<name>|<json>". */
     if (!strncmp(message, "host:action:", 12)) {
         const char* p = message + 12;
         const char* colon = strchr(p, ':');
@@ -2309,11 +2343,11 @@ static void onPageMessage(AgaveWebView* view, const char* message, void* user)
         return;
     }
 
-    if (strncmp(message, "__agb_tab_end__", 15) != 0)
+    if (!isReport || strcmp(reportName, "tab-end") != 0)
         return;
 
     agbLog(AGB_LOG_SHELL, "page handed the keyboard back (tab end%s)",
-           strstr(message, "shift") ? ", shift" : "");
+           strstr(reportPayload, "shift") ? ", shift" : "");
 
     /* The page is one node of the focus cycle that owns its own tab stops; when
      * its traversal runs out it hands the keyboard back to the next node: the
@@ -2322,7 +2356,7 @@ static void onPageMessage(AgaveWebView* view, const char* message, void* user)
     g_focusOwner = FOCUS_CHROME;
     SetFocus(g_hwnd);
 
-    if (strstr(message, "shift"))
+    if (strstr(reportPayload, "shift"))
         uiChromeFocusStepFrom(CHROME, UI_PART_NONE, 0);
     else
         uiChromeFocusStepFrom(CHROME, UI_PART_NONE, 1);
@@ -2385,7 +2419,7 @@ static const char kFaviconProbeJs[] =
     "if(!h||h.indexOf('data:')===0||/\\.svg(\\?|$)/i.test(h))continue;"
     "out.push(h);"
     "}"
-    "try{agavePostMessage('__agb_favicon__'+out.join('\\n'));}catch(e){}"
+    "try{agavePostMessage('host:report:favicon|'+out.join('\\n'));}catch(e){}"
     "})();";
 
 /* "https://host/path?x" -> "https://host/favicon.ico" */
@@ -5505,7 +5539,7 @@ static void doFind(int forward)
     g_findQuery[sizeof(g_findQuery) - 1] = 0;
 
     /* The engine gives no "hits" back; the page's find script reports the
-     * counter over "__agb_findcount__" once it has counted the matches. */
+     * counter over "host:report:find|" once it has counted the matches. */
     agbLog(AGB_LOG_SHELL, "find text='%s' forward=%d (pid=%lu)", text, forward,
            (unsigned long)GetCurrentProcessId());
     agave_webview_search(tab->view, text, forward, 0);
@@ -9355,9 +9389,15 @@ static void probeOnMessage(AgaveWebView* view, const char* message, void* user)
 
     /* Host-marker reports (inspect.js, embedded). Headless runs use this line as
      * the regression signal: the page half is provable without any window. */
-    if (message && !strncmp(message, "__agb_inspect__", 15)) {
-        probePrint("[inspect]", message + 15);
-        return;
+    {
+        char name[32];
+        const char* payload = "";
+
+        if (pageReport(message, name, sizeof(name), &payload) &&
+            !strcmp(name, "inspect")) {
+            probePrint("[inspect]", payload);
+            return;
+        }
     }
 
     /* Empty-document sanity failure: report and leave with the SANITY code. */
