@@ -415,7 +415,6 @@ static int platformPointerEvent(UINT message, unsigned keys, int x, int y,
     /* Raw delta, not notches: a precision touchpad reports 30 and the page has
      * to see the same number the message carried. */
     out->wheel = (kind == UI_POINTER_WHEEL) ? wheelDelta : 0;
-    out->nonclient = 0;
     out->mods = platformModifiers(keys);
 
     /* "Which buttons are still down" is input *state*, not this event: it is
@@ -612,9 +611,11 @@ static int platformMouseMessage(ShellPlatform* p, HWND hwnd, UINT message,
             point.y = y;
             ScreenToClient(hwnd, &point);
 
+            /* A plain client press: the caption buttons sit inside the client
+             * area, so the hit chain sees UI_PART_WINDOW_* and the shell can
+             * tell "window control" from "content" without a flag. */
             platformPointerFill(&event, UI_POINTER_DOWN, point.x, point.y);
             event.button = 1;
-            event.nonclient = 1;
             platformDeliverPointer(p, hwnd, &event);
 
             SetCapture(hwnd);

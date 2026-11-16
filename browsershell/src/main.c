@@ -5604,21 +5604,16 @@ static void doFind(int forward)
 }
 
 /* Mouse over the find field: place the caret (the same nested-pump reason as
- * addressFieldMouse). */
-static int findFieldMouse(ShellWindow* win, const UiPointerEvent* event)
+ * addressFieldMouse). `on_field` is the hit chain's answer for the point. */
+static int findFieldMouse(ShellWindow* win, const UiPointerEvent* event,
+                          int on_field)
 {
-    UiRect field;
     UiRect box;
 
     if (!win || !win->findActive || !g_findVisible || !event)
         return 0;
 
-    if (event->kind != UI_POINTER_DOWN || event->button != 1)
-        return 0;
-
-    field = CHROME->findbar.field;
-
-    if (!uiRectContains(field, event->x, event->y))
+    if (event->kind != UI_POINTER_DOWN || event->button != 1 || !on_field)
         return 0;
 
     box = CHROME->findbar.edit;
@@ -6767,27 +6762,6 @@ static int pageInputActive(void)
     return forced;
 }
 
-/* Client point -> page-local, when it is inside the content rect. */
-static int pageInputPoint(int x, int y, int* px, int* py)
-{
-    UiRect content = CHROME->content;
-
-    if (content.w < 1 || content.h < 1)
-        return 0;
-
-    if (x < content.x || y < content.y ||
-        x >= content.x + content.w || y >= content.y + content.h)
-        return 0;
-
-    if (px)
-        *px = x - content.x;
-    if (py)
-        *py = y - content.y;
-
-    return 1;
-}
-
-
 
 /* Business mods (UiPointerEvent/UiKeyEvent) -> the view ABI's mod bits. The
  * view is an engine adapter and speaks its own dialect; this is the only place
@@ -6808,29 +6782,31 @@ static unsigned pageMods(unsigned ui_mods)
  * window there is no window capture to provide that. */
 static int g_pagePointer;
 
-/* Returns 1 when the page consumed the event. The decision is business ("is
- * this inside the page, or a drag that started there"); the shape the view API
- * needs comes from the platform (platformPointerToView). */
-static int pageForwardPointer(const UiPointerEvent* event)
+/* Returns 1 when the page consumed the event. The hit chain already answered
+ * "the page" (hit->target), or a press it routed there is still down
+ * (g_pagePointer); the shape the view API needs comes from the platform
+ * (platformPointerToView). */
+static int pageForwardPointer(const UiPointerEvent* event,
+                              const UiInputHit* hit)
 {
     Tab* tab = &g_tabs[g_activeTab];
     PlatformViewPointer view;
     int px = 0;
     int py = 0;
-    int inside;
 
-    if (!g_cur || !pageInputActive() || !event)
+    if (!g_cur || !pageInputActive() || !event || !hit)
+        return 0;
+
+    if (hit->target != UI_INPUT_TARGET_PAGE && !g_pagePointer)
         return 0;
 
     if (!platformPointerToView(event, &view))
         return 0;
 
-    inside = pageInputPoint(event->x, event->y, &px, &py);
-
-    if (!inside) {
-        if (!g_pagePointer)
-            return 0;
-
+    if (hit->target == UI_INPUT_TARGET_PAGE) {
+        px = hit->page_x;
+        py = hit->page_y;
+    } else {
         /* Keep page-local coordinates (they can be negative): the engine's own
          * window did the same while a button was down. */
         px = event->x - CHROME->content.x;
@@ -7233,8 +7209,14 @@ static void addressFieldRepaint(ShellWindow* win)
  * the other chrome geometry - but the engine runs nested pumps that dispatch
  * straight to this window proc (issues/ui-edit-focus-deadlock.md), so a click
  * during a load never placed the caret and dragging never selected. Returns 1
- * when the message was consumed by the field. */
-static int addressFieldMouse(ShellWindow* win, const UiPointerEvent* event)
+ * when the field took the event.
+ *
+ * `on_field` is the hit chain's answer for this point (UI_PART_ADDRESS, and the
+ * Go button counts too: it sits inside the pill). A press anywhere else drops
+ * the field, but that is the caller's decision now - this function only owns
+ * the field's own state (caret press, drag, release). */
+static int addressFieldMouse(ShellWindow* win, const UiPointerEvent* event,
+                            int on_field)
 {
     UiRect box;
 
@@ -7242,22 +7224,18 @@ static int addressFieldMouse(ShellWindow* win, const UiPointerEvent* event)
         return 0;
 
     if (event->kind == UI_POINTER_DOWN && event->button == 1) {
+        if (!on_field)
+            return 0;
+
         box = CHROME->toolbar.edit;
-
-        if (uiRectContains(CHROME->toolbar.address, event->x, event->y)) {
-            uiTextEditClick(&win->addressEdit, &CHROME->theme,
-                            CHROME->theme.font_address,
-                            event->x - box.x + win->addressEdit.scroll_x,
-                            (event->mods & UI_MOD_SHIFT) != 0);
-            win->addressDragging = 1;
-            platformWindowCapture(win->hwnd, 1);
-            InvalidateRect(win->hwnd, &CHROME->toolbar.address, FALSE);
-            return 1;
-        }
-
-        /* A click outside drops the field and goes on to the chrome/page. */
-        closeAddressField(win);
-        return 0;
+        uiTextEditClick(&win->addressEdit, &CHROME->theme,
+                        CHROME->theme.font_address,
+                        event->x - box.x + win->addressEdit.scroll_x,
+                        (event->mods & UI_MOD_SHIFT) != 0);
+        win->addressDragging = 1;
+        platformWindowCapture(win->hwnd, 1);
+        InvalidateRect(win->hwnd, &CHROME->toolbar.address, FALSE);
+        return 1;
     }
 
     if (event->kind == UI_POINTER_MOVE && win->addressDragging) {
@@ -7730,8 +7708,8 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
     }
 
     /* Pointer input does not arrive here any more: the platform translates it
-     * into UiPointerEvent and calls shellPointer (P3a). The order it runs in
-     * (address field, find field, page, chrome) is documented there. */
+     * into UiPointerEvent and calls shellPointer (P3a). What gets the point is
+     * the hit chain (P3c), documented in ui_input.c and shellPointer. */
 
     if (g_cur && (message == WM_KEYDOWN || message == WM_KEYUP ||
                   message == WM_SYSKEYDOWN || message == WM_SYSKEYUP ||
@@ -8336,11 +8314,32 @@ static void shellMove(void* user, HWND hwnd)
     g_cur = previous;
 }
 
+/* The address pill's field, as the hit chain names it. The Go button is
+ * painted inside the pill, so an open field keeps a press on it too (that is
+ * what the old rectangle test did). */
+static int partIsAddressField(int part)
+{
+    return part == UI_PART_ADDRESS || part == UI_PART_GO;
+}
+
+/* The caption buttons are window controls, not content: a press there does not
+ * end the address edit. Before P3a they never went through the client press
+ * path at all, which is the behaviour kept here. */
+static int partIsCaptionButton(int part)
+{
+    return part == UI_PART_WINDOW_MIN || part == UI_PART_WINDOW_MAX ||
+           part == UI_PART_WINDOW_CLOSE;
+}
+
 /* Pointer input (platform_win32.h, P3a): the platform has already turned the
- * message into a UiPointerEvent, this decides where it goes, in the order the
- * separate windows used to produce it:
+ * message into a UiPointerEvent, and the hit chain (ui_input.c, P3c) answers
+ * who owns the point - a surface above the chrome, then the chrome's own parts,
+ * then the page. Nothing below re-tests a rectangle; the order the windows
+ * used to produce is now the order of the chain.
  *
- *   address field -> find field -> page -> chrome
+ * Two things outlive the rect they started in and are state rather than
+ * routing: a drag in the address pill and a drag on the page. The platform
+ * holds the real capture for both; these are the business mirrors of it.
  *
  * Returns 1 when the shell consumed it (the platform then skips
  * DefWindowProc, exactly like the old window procedure did). */
@@ -8348,7 +8347,9 @@ static int shellPointer(void* user, HWND hwnd, const UiPointerEvent* event)
 {
     ShellWindow* previous = g_cur;
     ShellWindow* win = (ShellWindow*)user;
+    UiInputHit hit;
     UiMouseEvent chromeEvent;
+    int onAddressField;
     int consumed = 0;
 
     if (win) {
@@ -8361,30 +8362,39 @@ static int shellPointer(void* user, HWND hwnd, const UiPointerEvent* event)
         return 0;
     }
 
-    /* A caption-button press (the platform marks non-client presses) is a click
-     * in the chrome and nowhere else: the address field must not close and the
-     * page must not see it. */
-    if (!event->nonclient) {
-        /* The offscreen address/find fields take their *mouse* here for the
-         * same reason as their keys: the engine's nested pumps dispatch
-         * straight to this window procedure, so the WinMain loop never sees
-         * them and a click during a load never placed the caret. */
-        if (addressFieldMouse(g_cur, event)) {
-            g_cur = previous;
-            return 1;
-        }
+    uiInputHitTest(CHROME, CHROME->content, event->x, event->y, &hit);
+    onAddressField = hit.target == UI_INPUT_TARGET_CHROME &&
+                     partIsAddressField(hit.part);
 
-        if (findFieldMouse(g_cur, event)) {
-            g_cur = previous;
-            return 1;
-        }
+    /* A press anywhere but the pill ends the address edit before the press
+     * reaches anyone; the caption buttons are window controls and keep the
+     * edit alive. */
+    if (event->kind == UI_POINTER_DOWN && event->button == 1 &&
+        g_cur->addressActive && !onAddressField &&
+        !partIsCaptionButton(hit.part))
+        closeAddressField(g_cur);
 
-        /* B7 P2: the page is a layer, so its region's input is forwarded to the
-         * view (the chrome keeps the paths below; the regions do not overlap). */
-        if (pageForwardPointer(event)) {
-            g_cur = previous;
-            return 1;
-        }
+    /* The offscreen address/find fields take their *mouse* here for the same
+     * reason as their keys: the engine's nested pumps dispatch straight to this
+     * window procedure, so the WinMain loop never sees them and a click during
+     * a load never placed the caret. The page comes last of the three because
+     * the find card floats inside the page rect and belongs to the chrome. */
+    if (addressFieldMouse(g_cur, event, onAddressField) ||
+        findFieldMouse(g_cur, event,
+                       hit.target == UI_INPUT_TARGET_CHROME &&
+                           hit.part == UI_PART_FIND_FIELD) ||
+        pageForwardPointer(event, &hit)) {
+        g_cur = previous;
+        return 1;
+    }
+
+    /* A popup surface owns the point: it has a window and its own capture, so a
+     * press that still reaches this window belongs to nobody below it. (P4
+     * merges the window away; the rule does not change.) */
+    if (hit.target == UI_INPUT_TARGET_SURFACE ||
+        hit.target == UI_INPUT_TARGET_BLOCKED) {
+        g_cur = previous;
+        return 1;
     }
 
     switch (event->kind) {
@@ -12568,10 +12578,10 @@ static int uiShotMain(void)
                 uiCheck("focus-token-roundtrip", uiFocusCurrent(&probe) == UI_PART_MENU);
             }
 
-            /* Input routing (docs/design-input-routing.md, B3a): the chain is
-             * surface stack -> chrome -> page, as pure logic. The real pointer
-             * is never moved; these assertions lock the order the single-window
-             * compositor will rely on. */
+            /* Input routing (docs/design-input-routing.md, B3a + P3c): the
+             * chain is surface stack -> chrome -> page, and since P3c it is
+             * what shellPointer dispatches on. The real pointer is never
+             * moved; these assertions lock the wire, not a plan. */
             {
                 UiInputHit hit;
                 UiRect page = chrome.content;
@@ -12598,6 +12608,39 @@ static int uiShotMain(void)
                 uiCheck("input-route-findbar",
                         hit.target == UI_INPUT_TARGET_CHROME &&
                         isFindRingPart(hit.part));
+
+                /* The card's buttons are the chrome's too: the page under the
+                 * card must not get them. Before P3c it did. */
+                uiInputHitTest(&chrome, page, chrome.findbar.close.rect.x + 2,
+                               chrome.findbar.close.rect.y + 2, &hit);
+                uiCheck("input-route-find-close",
+                        hit.target == UI_INPUT_TARGET_CHROME &&
+                        hit.part == UI_PART_FIND_CLOSE);
+
+                /* A caption button is chrome, and the part says which: that is
+                 * what replaced the old "this press is non-client" flag. */
+                uiInputHitTest(&chrome, page,
+                               chrome.windowctrl.close.rect.x +
+                                   chrome.windowctrl.close.rect.w / 2,
+                               chrome.windowctrl.close.rect.y +
+                                   chrome.windowctrl.close.rect.h / 2,
+                               &hit);
+                uiCheck("input-route-caption",
+                        hit.target == UI_INPUT_TARGET_CHROME &&
+                        hit.part == UI_PART_WINDOW_CLOSE);
+
+                /* The status bubble is a HUD painted over the page, not a
+                 * control: the page keeps the point under it. */
+                uiInputHitTest(&chrome, page,
+                               chrome.statusbar.rect.x +
+                                   chrome.statusbar.rect.w / 2,
+                               chrome.statusbar.rect.y +
+                                   chrome.statusbar.rect.h / 2,
+                               &hit);
+                uiCheck("input-route-status-hud",
+                        chrome.statusbar.rect.w > 0 &&
+                        chrome.statusbar.rect.h > 0 &&
+                        hit.target == UI_INPUT_TARGET_PAGE);
 
                 /* Outside the window entirely: nothing claims it. */
                 uiInputHitTest(&chrome, page, chrome.width + 40,

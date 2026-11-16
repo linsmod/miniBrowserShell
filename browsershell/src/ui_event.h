@@ -9,6 +9,8 @@
  * A platform message becomes at most one of:
  *
  *   UiPointerEvent   mouse and wheel, shell client coordinates
+ *                    (no "which area" field: the hit chain in ui_input.c answers
+ *                    that from the coordinates, docs/task-platform-boundary.md P3c)
  *   UiKeyEvent       one key, physical key identity (`UiKey`) plus modifiers
  *   UiImeEvent       composition text the platform already resolved
  *
@@ -46,10 +48,6 @@ typedef struct {
                     * 120 are one notch, positive is away from the user. Kept
                     * in platform units (a precision touchpad reports 30) so
                     * the page sees exactly what the OS sent. */
-    int nonclient; /* the press landed on a caption button: a chrome click and
-                    * nothing else. Transitional: it disappears when the hit
-                    * chain becomes the router (docs/task-platform-boundary.md,
-                    * P3c). */
 } UiPointerEvent;
 
 /* The physical key space: one entry per key the platform can report, modelled

@@ -10,18 +10,18 @@
 输入用业务事件（`UiPointerEvent` / `UiKeyEvent` / `UiImeEvent` / `UiCommand`），
 不再让 `ui/` 或业务代码读 `WM_*`。
 
-## 现状（2026-11-16，P3b 之后核对）
+## 现状（2026-11-16，P3c 之后核对）
 
 | 文件 | 行数 | 含 `WM_` 的行 | 创建/捕获/显示窗口的调用 |
 |---|---|---|---|
-| `src/main.c` | 13,877 | 149 | 5（挂起提示框、探针窗口、handoff 窗口：P4/P5） |
-| `src/platform_win32.c` | 1,081 | 81 | 0（唯一持有 `BeginPaint`/`BitBlt`，也是唯一的消息翻译点 + 唯一的键表） |
+| `src/main.c` | 13,924 | 151 | 5（挂起提示框、探针窗口、handoff 窗口：P4/P5） |
+| `src/platform_win32.c` | 1,082 | 81 | 0（唯一持有 `BeginPaint`/`BitBlt`，也是唯一的消息翻译点 + 唯一的键表） |
 | `src/platform_win32.h` | 136 | 11 | 0 |
 | `src/ui_tabsearch.c` | 1,311 | 14 | 4（键已改走事件，剩下的 `WM_*` 是它自己的窗口过程） |
 | `src/ui_menu_host.c` | 633 | 13 | 5 |
 | `src/ui_dialog.c` | 544 | 10 | 5 |
 | `src/ui_textedit.c` | 481 | 0 | 0（键事件按 `UiKey`，不再 include `<windows.h>`） |
-| `src/ui_input.c` | 70 | 0 | 0（不再 include `<windows.h>`） |
+| `src/ui_input.c` | 90 | 0 | 0（不再 include `<windows.h>`，命中链就是线上路由） |
 | `src/ui_chrome.c` | 1,019 | 0 | 1 |
 | `src/ui_inspect.c` | 227 | 1（注释） | 0 |
 
@@ -101,7 +101,7 @@ P3 拆成两段，理由同 P2：鼠标和键盘共用的一条接缝（谁翻�
     `platformWindowCapture(hwnd, on)`（`SetCapture`/`ReleaseCapture` 的唯一调用点）。
   - 业务把 `UiPointerEvent` 交给 `uiMouseEventFromPointer`（`ui_input.c`，纯逻辑）转成
     chrome 认的 `UiMouseEvent`。`UiPointerEvent` 新增 `nonclient`（标题栏按钮那次按下，
-    P3c 合并路由时删除；`held` 一度加过，P3b 按“状态不进事件”撤掉了——见下）。
+    P3c 合并路由时已删除；`held` 一度加过，P3b 按“状态不进事件”撤掉了——见下）。
   - 页面转发：view 的 ABI 仍然说 Win32（`agave_webview.h` ABI 3 明写如此），所以
     "事件→view 参数"的映射归平台：`platformPointerToView()`。业务只判断"这次该不该给
     页面"。
@@ -136,10 +136,26 @@ P3 拆成两段，理由同 P2：鼠标和键盘共用的一条接缝（谁翻�
   - 结果：`main.c` 13,796 → 13,877 行（删键盘分支，但平台表/翻译进来的是 `platform_win32.c`
     848 → 1,081）；`main.c` 的 `WM_*` 行 164 → 149；`ui_textedit.c` 的边界符号 10 → 0；
     `ui_tabsearch.c` 32 → 15；`--ui-shot` 215 → 220 checks；全套 30/30 绿。
-- **P3c（未开始）**：把 `uiInputHitTest` 接成线上唯一路由（现在它只有 `--ui-shot` 的
-  断言，线上仍是 `shellPointer` 里的 if 链，两套规则）。接上之后 `UiPointerEvent::nonclient`
-  可以删除——“这次按下归谁”由命中链回答，而不是事件自己带标签；`uiMouseEventFromPointer`
-  也随之改由命中结果驱动。
+- **P3c（已完成，2026-11-16）**：路由合并。
+  - `shellPointer` 每次事件先问一次 `uiInputHitTest`（surface → chrome → page → 边框条），
+    再按答案分派：`SURFACE`/`BLOCKED` 吞掉（popup 有自己的窗口与 capture），`CHROME` 交给
+    地址栏/查找栏的状态机或 `uiChromeMouse`，`PAGE` 交给 `pageForwardPointer`，`NONE` 落到
+    chrome（清 hover）或 `DefWindowProc`。业务里的矩形判断删掉了：`pageInputPoint` 删除，
+    `findFieldMouse`/`addressFieldMouse` 的命中条件改用 `hit.part`，`pageForwardPointer` 的
+    页面坐标改用 `hit.page_x/page_y`。只剩两处“状态”在命中链之外：地址栏拖拽与页面拖拽
+    （平台持有真实 capture，业务侧是它的镜像）。
+  - `UiPointerEvent::nonclient` 删除。标题栏按钮的按下在平台侧只是普通客户区 press，
+    命中链给出 `UI_PART_WINDOW_MIN/MAX/CLOSE`，业务用 `partIsCaptionButton()` 回答
+    “这是窗口控制，不是内容区点击”，所以地址栏不会因为点窗口按钮而关闭。
+  - `uiInputHitTest` 补一条语义：`UI_PART_STATUS` 是画在页面上的 HUD，不拥有指针，点继续
+    落给页面（原先靠“先转发页面”的顺序偶然成立）。
+  - 顺带修掉一个真缺陷：查找卡浮在页面矩形内，`uiChromeHitTest` 认得它，但旧 if 链先问
+    页面，所以查找卡的 prev/next/× 按钮点击被页面吃掉。现在命中链先给 chrome。
+    这条是行为变化（`input-route-find-close` 钉住）。
+  - `--ui-shot` 220 → 223 checks：新增 `input-route-find-close`、`input-route-caption`、
+    `input-route-status-hud`。全套 30/30 绿（41 s）。
+  - 行数：`main.c` 13,877 → 13,924（净 +47：路由改写 + 三个断言）；`main.c` 的 `WM_` 行
+    101 不变（boundary 棘轮不动）；`ui_input.c` 70 → 90；`platform_win32.c` 1,081 → 1,082。
 
 ### 测试能力归属
 
@@ -238,7 +254,7 @@ pwsh -File tools\platform-split.ps1 -Source temp\funcmap\main-pre-pX.c
 | P2b 消息分支 | 未开始：输入/IME/定时器/WinMain 循环，被 P3/P4/P5 吃掉（见 P2 节） |
 | P3a 鼠标 | 完成（2026-11-16）：`platformMouseMessage`（`platform_win32.c`）把鼠标/非客户区/滚轮消息翻成 `UiPointerEvent`，新增 `ShellPlatformOps::pointer` 与 `captureLost`、`platformWindowCapture`、`platformPointerToView`、`platformWindowPostPointer`、`platformCursorInClient/Window`。`UiPointerEvent` 加 `nonclient`（`held` 在 P3b 撤销）。`main.c` 交出新回调 `shellPointer`（地址栏 → 查找栏 → 页面 → chrome 的顺序不变），删掉 11 个鼠标分支与 `cursorInClient/Window`；`ui_input.c` 删 `uiInputEventFromMouse`（不再 include `<windows.h>`），只留 `uiHitTest` + `uiMouseEventFromPointer`。`--ui-shot` 的 `input-event-*`（断言 WM→事件）删除，换成 `input-pointer-*` 事件级断言，215 checks 不变。新增 `tools/boundary-check.ps1` 棘轮并进 `test-all`。全套 30/30 绿（40.1 s） |
 | P3b 键盘 | 完成（2026-11-16）：`UiKey` 改为完整物理键空间（对齐 `KeyboardEvent.code`，小键盘/24 个功能键/多媒体键都在）；`UiKeyEvent { key, text, mods, down, typed }`；平台一张 `kPlatformKeys` 表双向查（`platformKeyFromVk`/`platformVkFromKey`）+ `platformKeyModelOk()` 自检；`platformKeyEvent`/`platformKeyToView`/`platformWindowPostKey`/`platformModifiersForce`。消费方全部换事件：字段、页面转发、`uiTextEditKey`、`uiShortcutFind`、`uiTabSearchKey`、`WinMain` pre-dispatch、`ui_dialog` 的按键。业务里 `GetKeyState` 归零；`held` 撤销（平台 `g_pointerKeys`）。顺带修好 Alt+键：`WM_SYSKEYDOWN` 之前不查快捷键表，`alt+left/right` 从未生效。`--ui-shot` 220 checks；`ui_textedit.c` 边界符号 10 → 0，`ui_tabsearch.c` 32 → 15；全套 30/30 绿 |
-| P3c 路由合并 | 未开始：把 `uiInputHitTest` 接成线上唯一路由，删 `UiPointerEvent::nonclient` |
+| P3c 路由合并 | 完成（2026-11-16）：`shellPointer` 每次事件问一次 `uiInputHitTest` 并按其答案分派，删掉业务里的矩形判断（`pageInputPoint` 删除）；`UiPointerEvent::nonclient` 删除，标题栏按钮改由 `UI_PART_WINDOW_*` 回答；`UI_PART_STATUS` 明确为穿透页面的 HUD；顺带修好查找卡按钮点击被页面吃掉。`--ui-shot` 223 checks；全套 30/30 绿（41 s） |
 | P4 IME/剪贴板/DPI/光标 + popup 窗口收口 | 未开始 |
 | P5 定时器/探针/handoff | 未开始 |
 

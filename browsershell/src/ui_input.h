@@ -1,16 +1,21 @@
 /*
  * ui_input.h - where an input event goes, as data.
  *
- * Today six windows receive input and the Win32 z-order decides the winner (see
- * docs/design-input-routing.md): the shell window (chrome), the framebuffer page
- * host, the find bar, the tab search popup, the app menu popup and the status
- * bubble. This module is the decision those windows should be asking instead:
+ * One point, one answer. The shell window holds the page, the chrome, the find
+ * card and the status bubble (B7 P2/P3), so most of what used to be decided by
+ * the Win32 z-order between six windows is a question about rectangles now.
+ * The two popups that still have windows of their own (menu, tab search, P4) do
+ * not take part: their capture delivers their clicks to themselves first. This
+ * module is the decision the shell must ask instead:
  *
  *   surface stack -> chrome hit test -> page -> nothing
- *
- * It is pure logic (no window calls), so the order can be asserted headlessly
- * while the windows are still separate; wiring lands with the single-window
- * compositor (B3b in that document).
+
+ * It is pure logic (no window calls), so the order can be asserted headlessly.
+ * Since P3c (docs/task-platform-boundary.md) this chain *is* the router: the
+ * shell's pointer callback asks it once per event and dispatches on the answer,
+ * so there is no second set of rectangle tests on the wire. The popup windows
+ * still exist (P4 merges them), and their capture is what keeps a click on them
+ * from reaching the shell at all.
  */
 
 #ifndef AGAVE_UI_INPUT_H
@@ -22,7 +27,8 @@
 /* UiPointerEvent -> UiMouseEvent, the shape ui_chrome and the widgets take
  * (ui_widgets.h). Two business types, so nothing about the platform leaks;
  * the mapping is here because this module already is the input adapter.
- * Wheel and leave have no chrome meaning (returns 0). */
+ * Move, press, release and leave have a chrome shape; a double click or the
+ * wheel does not (returns 0) - the route decides who gets those, not this. */
 int uiMouseEventFromPointer(const UiPointerEvent* in, UiMouseEvent* out);
 
 /* Where the event goes. */

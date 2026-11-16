@@ -66,6 +66,11 @@ void uiInputHitTest(UiChrome* chrome, UiRect page, int x, int y,
      * inside the page rect but belongs to the chrome (uiFindBarHit). */
     part = uiChromeHitTest(chrome, x, y);
 
+    /* The status bubble is a HUD the chrome paints over the page, not a
+     * control: it never took the pointer, so the point stays the page's. */
+    if (part == UI_PART_STATUS)
+        part = UI_PART_NONE;
+
     if (part != UI_PART_NONE) {
         out->target = UI_INPUT_TARGET_CHROME;
         out->part = part;
