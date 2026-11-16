@@ -348,6 +348,38 @@ static LRESULT platformNcHitTest(ShellPlatform* p, HWND hwnd, LPARAM lp)
 /* pointer input (P3a)                                                       */
 /* ------------------------------------------------------------------------- */
 
+/* MK_* bits of the pointer message being translated. State, not event: see
+ * platformPointerEvent. */
+static unsigned g_pointerKeys;
+
+/* Test hook (docs/task-platform-boundary.md): what the keyboard state should
+ * report instead of GetKeyState. Inert until a test turns it on. */
+static unsigned g_forcedMods;
+static int      g_forceMods;
+
+static unsigned platformModifiers(unsigned keys)
+{
+    unsigned mods = 0;
+
+    if (g_forceMods)
+        return g_forcedMods;
+
+    if (keys & MK_CONTROL)
+        mods |= UI_MOD_CTRL;
+    if (keys & MK_SHIFT)
+        mods |= UI_MOD_SHIFT;
+    if (GetKeyState(VK_MENU) & 0x8000)     /* there is no MK_ALT */
+        mods |= UI_MOD_ALT;
+
+    return mods;
+}
+
+void platformModifiersForce(unsigned mods, int on)
+{
+    g_forcedMods = on ? mods : 0;
+    g_forceMods = on ? 1 : 0;
+}
+
 /* Message -> event. This is the one place in the tree that reads WM_MOUSE* and
  * MK_*: above it (the shell, ui/) only UiPointerEvent exists. */
 static int platformPointerEvent(UINT message, unsigned keys, int x, int y,
@@ -378,27 +410,18 @@ static int platformPointerEvent(UINT message, unsigned keys, int x, int y,
     out->kind = kind;
     out->button = button;
     out->mods = 0;
-    out->held = 0;
     out->x = x;
     out->y = y;
     /* Raw delta, not notches: a precision touchpad reports 30 and the page has
      * to see the same number the message carried. */
     out->wheel = (kind == UI_POINTER_WHEEL) ? wheelDelta : 0;
     out->nonclient = 0;
+    out->mods = platformModifiers(keys);
 
-    if (keys & MK_CONTROL)
-        out->mods |= UI_MOD_CTRL;
-    if (keys & MK_SHIFT)
-        out->mods |= UI_MOD_SHIFT;
-    if (GetKeyState(VK_MENU) & 0x8000)     /* there is no MK_ALT */
-        out->mods |= UI_MOD_ALT;
-
-    if (keys & MK_LBUTTON)
-        out->held |= UI_BUTTON_LEFT;
-    if (keys & MK_RBUTTON)
-        out->held |= UI_BUTTON_RIGHT;
-    if (keys & MK_MBUTTON)
-        out->held |= UI_BUTTON_MIDDLE;
+    /* "Which buttons are still down" is input *state*, not this event: it is
+     * born in the message's wParam, the view ABI is the only consumer, and it
+     * never enters the business event (the shell has no use for it). */
+    g_pointerKeys = keys & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON);
 
     return 1;
 }
@@ -654,12 +677,7 @@ int platformPointerToView(const UiPointerEvent* event, PlatformViewPointer* out)
         return 0;   /* a leave is not something the view takes */
     }
 
-    if (event->held & UI_BUTTON_LEFT)
-        keys |= MK_LBUTTON;
-    if (event->held & UI_BUTTON_RIGHT)
-        keys |= MK_RBUTTON;
-    if (event->held & UI_BUTTON_MIDDLE)
-        keys |= MK_MBUTTON;
+    keys |= g_pointerKeys;
     if (event->mods & UI_MOD_CTRL)
         keys |= MK_CONTROL;
     if (event->mods & UI_MOD_SHIFT)
@@ -686,15 +704,40 @@ void platformClientToScreen(HWND hwnd, int* x, int* y)
     }
 }
 
+/* MK_* bit for one business button number (0 none, 1 left, 2 right, 3 middle). */
+static unsigned platformButtonKey(int button)
+{
+    return button == 2 ? MK_RBUTTON : button == 3 ? MK_MBUTTON : MK_LBUTTON;
+}
+
 /* Test capability, not test policy: posts the messages the OS would post, so a
- * headless run exercises the same translation a real click does. */
+ * headless run exercises the same translation a real click does. It also keeps
+ * the button state a real wParam would carry, which is why a test never has to
+ * declare "the left button is down". */
 void platformWindowPostPointer(HWND hwnd, const UiPointerEvent* event)
 {
     PlatformViewPointer view;
     LPARAM at;
     WPARAM wp;
 
-    if (!hwnd || !platformPointerToView(event, &view))
+    if (!hwnd || !event)
+        return;
+
+    switch (event->kind) {
+    case UI_POINTER_DOWN:
+    case UI_POINTER_DBLCLK:
+        g_pointerKeys |= platformButtonKey(event->button);
+        break;
+
+    case UI_POINTER_UP:
+        g_pointerKeys &= ~platformButtonKey(event->button);
+        break;
+
+    default:
+        break;
+    }
+
+    if (!platformPointerToView(event, &view))
         return;
 
     at = MAKELPARAM((short)event->x, (short)event->y);
@@ -714,6 +757,246 @@ void platformWindowPostPointer(HWND hwnd, const UiPointerEvent* event)
     }
 
     PostMessageA(hwnd, view.msg, wp, at);
+}
+
+/* ------------------------------------------------------------------------- */
+/* keyboard input (P3b)                                                      */
+/* ------------------------------------------------------------------------- */
+
+/* The one key table: UiKey <-> virtual key. Both directions scan this array, so
+ * a row cannot drift from its reverse. Rows are *positions* (VK_OEM_* name a
+ * key, not a character), which is what keeps NumpadAdd and Equal apart even
+ * though both produce '+'. */
+static const struct {
+    int      key;   /* UiKey */
+    unsigned vk;
+} kPlatformKeys[] = {
+    /* Letters have no VK_* macro: their virtual key *is* the ASCII code. */
+    { UI_KEY_A, 'A' }, { UI_KEY_B, 'B' }, { UI_KEY_C, 'C' }, { UI_KEY_D, 'D' },
+    { UI_KEY_E, 'E' }, { UI_KEY_F, 'F' }, { UI_KEY_G, 'G' }, { UI_KEY_H, 'H' },
+    { UI_KEY_I, 'I' }, { UI_KEY_J, 'J' }, { UI_KEY_K, 'K' }, { UI_KEY_L, 'L' },
+    { UI_KEY_M, 'M' }, { UI_KEY_N, 'N' }, { UI_KEY_O, 'O' }, { UI_KEY_P, 'P' },
+    { UI_KEY_Q, 'Q' }, { UI_KEY_R, 'R' }, { UI_KEY_S, 'S' }, { UI_KEY_T, 'T' },
+    { UI_KEY_U, 'U' }, { UI_KEY_V, 'V' }, { UI_KEY_W, 'W' }, { UI_KEY_X, 'X' },
+    { UI_KEY_Y, 'Y' }, { UI_KEY_Z, 'Z' },
+
+    { UI_KEY_0, '0' }, { UI_KEY_1, '1' }, { UI_KEY_2, '2' }, { UI_KEY_3, '3' },
+    { UI_KEY_4, '4' }, { UI_KEY_5, '5' }, { UI_KEY_6, '6' }, { UI_KEY_7, '7' },
+    { UI_KEY_8, '8' }, { UI_KEY_9, '9' },
+
+    { UI_KEY_BACKQUOTE, VK_OEM_3 },      { UI_KEY_MINUS, VK_OEM_MINUS },
+    { UI_KEY_EQUAL, VK_OEM_PLUS },       { UI_KEY_BRACKET_LEFT, VK_OEM_4 },
+    { UI_KEY_BRACKET_RIGHT, VK_OEM_6 },  { UI_KEY_BACKSLASH, VK_OEM_5 },
+    { UI_KEY_SEMICOLON, VK_OEM_1 },      { UI_KEY_QUOTE, VK_OEM_7 },
+    { UI_KEY_COMMA, VK_OEM_COMMA },      { UI_KEY_PERIOD, VK_OEM_PERIOD },
+    { UI_KEY_SLASH, VK_OEM_2 },          { UI_KEY_INTL_BACKSLASH, VK_OEM_102 },
+    { UI_KEY_OEM_8, VK_OEM_8 },          { UI_KEY_OEM_AX, VK_OEM_AX },
+
+    { UI_KEY_NUMPAD_0, VK_NUMPAD0 },     { UI_KEY_NUMPAD_1, VK_NUMPAD1 },
+    { UI_KEY_NUMPAD_2, VK_NUMPAD2 },     { UI_KEY_NUMPAD_3, VK_NUMPAD3 },
+    { UI_KEY_NUMPAD_4, VK_NUMPAD4 },     { UI_KEY_NUMPAD_5, VK_NUMPAD5 },
+    { UI_KEY_NUMPAD_6, VK_NUMPAD6 },     { UI_KEY_NUMPAD_7, VK_NUMPAD7 },
+    { UI_KEY_NUMPAD_8, VK_NUMPAD8 },     { UI_KEY_NUMPAD_9, VK_NUMPAD9 },
+    { UI_KEY_NUMPAD_MULTIPLY, VK_MULTIPLY },
+    { UI_KEY_NUMPAD_ADD, VK_ADD },
+    { UI_KEY_NUMPAD_SEPARATOR, VK_SEPARATOR },
+    { UI_KEY_NUMPAD_SUBTRACT, VK_SUBTRACT },
+    { UI_KEY_NUMPAD_DECIMAL, VK_DECIMAL },
+    { UI_KEY_NUMPAD_DIVIDE, VK_DIVIDE },
+
+    { UI_KEY_BACKSPACE, VK_BACK },       { UI_KEY_TAB, VK_TAB },
+    { UI_KEY_ENTER, VK_RETURN },         { UI_KEY_ESCAPE, VK_ESCAPE },
+    { UI_KEY_SPACE, VK_SPACE },          { UI_KEY_LEFT, VK_LEFT },
+    { UI_KEY_RIGHT, VK_RIGHT },          { UI_KEY_UP, VK_UP },
+    { UI_KEY_DOWN, VK_DOWN },            { UI_KEY_HOME, VK_HOME },
+    { UI_KEY_END, VK_END },              { UI_KEY_PAGE_UP, VK_PRIOR },
+    { UI_KEY_PAGE_DOWN, VK_NEXT },       { UI_KEY_INSERT, VK_INSERT },
+    { UI_KEY_DELETE, VK_DELETE },        { UI_KEY_CLEAR, VK_CLEAR },
+
+    { UI_KEY_CAPS_LOCK, VK_CAPITAL },    { UI_KEY_NUM_LOCK, VK_NUMLOCK },
+    { UI_KEY_SCROLL_LOCK, VK_SCROLL },   { UI_KEY_PRINT_SCREEN, VK_SNAPSHOT },
+    { UI_KEY_PAUSE, VK_PAUSE },          { UI_KEY_CONTEXT_MENU, VK_APPS },
+    { UI_KEY_SLEEP, VK_SLEEP },          { UI_KEY_HELP, VK_HELP },
+    { UI_KEY_SELECT, VK_SELECT },        { UI_KEY_EXECUTE, VK_EXECUTE },
+
+    { UI_KEY_F1, VK_F1 }, { UI_KEY_F2, VK_F2 }, { UI_KEY_F3, VK_F3 },
+    { UI_KEY_F4, VK_F4 }, { UI_KEY_F5, VK_F5 }, { UI_KEY_F6, VK_F6 },
+    { UI_KEY_F7, VK_F7 }, { UI_KEY_F8, VK_F8 }, { UI_KEY_F9, VK_F9 },
+    { UI_KEY_F10, VK_F10 }, { UI_KEY_F11, VK_F11 }, { UI_KEY_F12, VK_F12 },
+    { UI_KEY_F13, VK_F13 }, { UI_KEY_F14, VK_F14 }, { UI_KEY_F15, VK_F15 },
+    { UI_KEY_F16, VK_F16 }, { UI_KEY_F17, VK_F17 }, { UI_KEY_F18, VK_F18 },
+    { UI_KEY_F19, VK_F19 }, { UI_KEY_F20, VK_F20 }, { UI_KEY_F21, VK_F21 },
+    { UI_KEY_F22, VK_F22 }, { UI_KEY_F23, VK_F23 }, { UI_KEY_F24, VK_F24 },
+
+    { UI_KEY_SHIFT_LEFT, VK_LSHIFT },    { UI_KEY_SHIFT_RIGHT, VK_RSHIFT },
+    { UI_KEY_CONTROL_LEFT, VK_LCONTROL },{ UI_KEY_CONTROL_RIGHT, VK_RCONTROL },
+    { UI_KEY_ALT_LEFT, VK_LMENU },       { UI_KEY_ALT_RIGHT, VK_RMENU },
+    { UI_KEY_META_LEFT, VK_LWIN },       { UI_KEY_META_RIGHT, VK_RWIN },
+
+    { UI_KEY_BROWSER_BACK, VK_BROWSER_BACK },
+    { UI_KEY_BROWSER_FORWARD, VK_BROWSER_FORWARD },
+    { UI_KEY_BROWSER_REFRESH, VK_BROWSER_REFRESH },
+    { UI_KEY_BROWSER_STOP, VK_BROWSER_STOP },
+    { UI_KEY_BROWSER_SEARCH, VK_BROWSER_SEARCH },
+    { UI_KEY_BROWSER_FAVORITES, VK_BROWSER_FAVORITES },
+    { UI_KEY_BROWSER_HOME, VK_BROWSER_HOME },
+    { UI_KEY_MEDIA_NEXT, VK_MEDIA_NEXT_TRACK },
+    { UI_KEY_MEDIA_PREV, VK_MEDIA_PREV_TRACK },
+    { UI_KEY_MEDIA_STOP, VK_MEDIA_STOP },
+    { UI_KEY_MEDIA_PLAY_PAUSE, VK_MEDIA_PLAY_PAUSE },
+    { UI_KEY_VOLUME_MUTE, VK_VOLUME_MUTE },
+    { UI_KEY_VOLUME_DOWN, VK_VOLUME_DOWN },
+    { UI_KEY_VOLUME_UP, VK_VOLUME_UP },
+    { UI_KEY_LAUNCH_MAIL, VK_LAUNCH_MAIL },
+    { UI_KEY_LAUNCH_MEDIA, VK_LAUNCH_MEDIA_SELECT },
+    { UI_KEY_LAUNCH_APP1, VK_LAUNCH_APP1 },
+    { UI_KEY_LAUNCH_APP2, VK_LAUNCH_APP2 },
+
+    /* the IME's own keys: forwarded untouched, never interpreted by us */
+    { UI_KEY_PROCESS, VK_PROCESSKEY },   { UI_KEY_PACKET, VK_PACKET },
+    { UI_KEY_IME_KANA, VK_KANA },        { UI_KEY_IME_JUNJA, VK_JUNJA },
+    { UI_KEY_IME_FINAL, VK_FINAL },      { UI_KEY_IME_HANJA, VK_KANJI },
+    { UI_KEY_IME_CONVERT, VK_CONVERT },  { UI_KEY_IME_NONCONVERT, VK_NONCONVERT },
+    { UI_KEY_IME_ACCEPT, VK_ACCEPT },    { UI_KEY_IME_MODECHANGE, VK_MODECHANGE },
+};
+
+#define PLATFORM_KEY_COUNT (int)(sizeof(kPlatformKeys) / sizeof(kPlatformKeys[0]))
+
+static int platformKeyFromVk(unsigned vk, UiKey* out)
+{
+    int i;
+
+    for (i = 0; i < PLATFORM_KEY_COUNT; ++i) {
+        if (kPlatformKeys[i].vk == vk) {
+            if (out)
+                *out = (UiKey)kPlatformKeys[i].key;
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+static unsigned platformVkFromKey(UiKey key)
+{
+    int i;
+
+    for (i = 0; i < PLATFORM_KEY_COUNT; ++i) {
+        if (kPlatformKeys[i].key == (int)key)
+            return kPlatformKeys[i].vk;
+    }
+
+    return 0;
+}
+
+int platformKeyModelOk(void)
+{
+    int seen[UI_KEY__COUNT];
+    int i;
+    int j;
+
+    memset(seen, 0, sizeof(seen));
+
+    for (i = 0; i < PLATFORM_KEY_COUNT; ++i) {
+        int key = kPlatformKeys[i].key;
+
+        if (key <= UI_KEY_NONE || key >= UI_KEY__COUNT)
+            return 0;                       /* row outside the enum */
+        if (seen[key])
+            return 0;                       /* the same key twice */
+        seen[key] = 1;
+
+        for (j = i + 1; j < PLATFORM_KEY_COUNT; ++j) {
+            if (kPlatformKeys[j].vk == kPlatformKeys[i].vk)
+                return 0;                   /* two keys, one virtual key */
+        }
+    }
+
+    for (i = 1; i < UI_KEY__COUNT; ++i) {
+        if (!seen[i])
+            return 0;                       /* enum entry with no row */
+    }
+
+    return 1;
+}
+
+/* Key message -> business event. Answers 1 for every key message, so nothing a
+ * page should see gets dropped here. */
+int platformKeyEvent(UINT message, WPARAM wp, LPARAM lp, UiKeyEvent* out)
+{
+    (void)lp;
+
+    if (!out)
+        return 0;
+
+    memset(out, 0, sizeof(*out));
+    out->mods = platformModifiers(0);
+
+    switch (message) {
+    case WM_KEYDOWN:
+    case WM_SYSKEYDOWN:
+        out->down = 1;
+        break;
+
+    case WM_KEYUP:
+    case WM_SYSKEYUP:
+        out->down = 0;
+        break;
+
+    case WM_CHAR:
+    case WM_SYSCHAR:
+    case WM_IME_CHAR:
+        /* The OS already resolved layout, shift and dead keys: this is text,
+         * not a key, and `key` stays UI_KEY_NONE. */
+        out->typed = 1;
+        out->down = 1;
+        out->text = (unsigned)(wp & 0xFFFF);
+        return 1;
+
+    default:
+        return 0;
+    }
+
+    if (!platformKeyFromVk((unsigned)(wp & 0xFFFF), &out->key)) {
+        /* A virtual key the model has no name for. It still becomes an event
+         * (the page must keep getting it) but the view gets key 0, and the log
+         * says which one to add to the table. */
+        agbLog(AGB_LOG_SHELL,
+               "key: unmodelled virtual key 0x%02X (pid=%lu)",
+               (unsigned)(wp & 0xFFFF), (unsigned long)GetCurrentProcessId());
+        out->key = UI_KEY_NONE;
+    }
+
+    return 1;
+}
+
+int platformKeyToView(const UiKeyEvent* event, PlatformViewKey* out)
+{
+    if (!event || !out)
+        return 0;
+
+    if (event->typed) {
+        out->msg = (event->mods & UI_MOD_ALT) ? WM_SYSCHAR : WM_CHAR;
+        out->vk = event->text & 0xFFFF;
+        return 1;
+    }
+
+    out->msg = (event->mods & UI_MOD_ALT)
+                   ? (event->down ? WM_SYSKEYDOWN : WM_SYSKEYUP)
+                   : (event->down ? WM_KEYDOWN : WM_KEYUP);
+    out->vk = platformVkFromKey(event->key);
+
+    return out->vk != 0;
+}
+
+void platformWindowPostKey(HWND hwnd, const UiKeyEvent* event)
+{
+    PlatformViewKey view;
+
+    if (!hwnd || !platformKeyToView(event, &view))
+        return;
+
+    PostMessageA(hwnd, view.msg, (WPARAM)view.vk, 0);
 }
 
 void platformWindowApplyFrame(HWND hwnd)

@@ -1541,76 +1541,73 @@ void uiTabSearchIme(UINT message, LPARAM flags)
     ImmReleaseContext(g_ts.owner ? g_ts.owner : g_ts.hwnd, context);
 }
 
-void uiTabSearchKey(UINT message, WPARAM wParam, LPARAM lParam)
+void uiTabSearchKey(const UiKeyEvent* event)
 {
-    if (!g_ts.hwnd || !uiTabSearchIsOpen())
+    if (!g_ts.hwnd || !uiTabSearchIsOpen() || !event)
         return;
-
-    (void)lParam;
 
     g_ts.caret_on = 1;
 
-    if (message == WM_KEYDOWN) {
-        int ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-        int shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-
-        switch (wParam) {
-        case VK_UP:    tsMoveSelection(-1); return;
-        case VK_DOWN:  tsMoveSelection(1); return;
-        case VK_PRIOR: tsMoveSelectionPage(-1); return;
-        case VK_NEXT:  tsMoveSelectionPage(1); return;
-        case VK_HOME:
-        case VK_END:
-            /* The caret in the field, the list edge everywhere else (the same
-             * split the address/find fields use). */
-            if (g_ts.focus_kind != TS_FOCUS_SEARCH) {
-                tsSelectEdge(wParam == VK_HOME);
-                return;
-            }
-            tsAfterEdit(uiTextEditKey(&g_ts.query, (int)wParam, 0, ctrl, shift));
-            return;
-        case VK_TAB:   tsTabFocus(shift); return;
-        case VK_RETURN:
-            if (g_ts.focus_kind == TS_FOCUS_SEARCH) {
-                int first = tsFirstItemRow();
-
-                if (first >= 0)
-                    tsActivate(first);
-            } else if (g_ts.focus_kind == TS_FOCUS_CLOSE) {
-                if (tsRowItemIsOpen(g_ts.selected)) {
-                    int item = g_ts.rows[g_ts.selected].item;
-
-                    uiTabSearchClose();
-                    if (g_ts.cb.close)
-                        g_ts.cb.close(g_ts.cb.user, item);
-                }
-            } else {
-                tsActivate(g_ts.selected);
-            }
-            return;
-        case VK_ESCAPE:
-            uiTabSearchClose();
-            return;
-        default:
-            break;
-        }
-
-        /* Editing keys (Backspace/Delete/Left/Right/Ctrl+A/C/X/V) go to the
-         * field; anything else is not a command. */
-        g_ts.focus_kind = TS_FOCUS_SEARCH;
-        tsAfterEdit(uiTextEditKey(&g_ts.query, (int)wParam, 0, ctrl, shift));
-        return;
-    }
-
-    if (message == WM_CHAR) {
-        unsigned int ch = (unsigned int)wParam;
-
-        if (ch < 0x20 || ch == 0x7F)
-            return;     /* Backspace/Delete arrive as WM_KEYDOWN */
+    if (event->typed) {
+        if (event->text < 0x20 || event->text == 0x7F)
+            return;     /* Backspace/Delete arrive as key presses */
 
         /* Typing always belongs to the filter: return the tab stop to the
          * search field even when Tab had moved it to an item or its close. */
         g_ts.focus_kind = TS_FOCUS_SEARCH;
-        tsAfterEdit(uiTextEditKey(&g_ts.query, 0, ch, 0, 0));
+        tsAfterEdit(uiTextEditKey(&g_ts.query, UI_KEY_NONE, event->text,
+                                  event->mods));
+        return;
     }
+
+    if (!event->down)
+        return;
+
+    switch (event->key) {
+    case UI_KEY_UP:        tsMoveSelection(-1); return;
+    case UI_KEY_DOWN:      tsMoveSelection(1); return;
+    case UI_KEY_PAGE_UP:   tsMoveSelectionPage(-1); return;
+    case UI_KEY_PAGE_DOWN: tsMoveSelectionPage(1); return;
+    case UI_KEY_HOME:
+    case UI_KEY_END:
+        /* The caret in the field, the list edge everywhere else (the same
+         * split the address/find fields use). */
+        if (g_ts.focus_kind != TS_FOCUS_SEARCH) {
+            tsSelectEdge(event->key == UI_KEY_HOME);
+            return;
+        }
+        tsAfterEdit(uiTextEditKey(&g_ts.query, event->key, 0, event->mods));
+        return;
+    case UI_KEY_TAB:
+        tsTabFocus((event->mods & UI_MOD_SHIFT) != 0);
+        return;
+    case UI_KEY_ENTER:
+        if (g_ts.focus_kind == TS_FOCUS_SEARCH) {
+            int first = tsFirstItemRow();
+
+            if (first >= 0)
+                tsActivate(first);
+        } else if (g_ts.focus_kind == TS_FOCUS_CLOSE) {
+            if (tsRowItemIsOpen(g_ts.selected)) {
+                int item = g_ts.rows[g_ts.selected].item;
+
+                uiTabSearchClose();
+                if (g_ts.cb.close)
+                    g_ts.cb.close(g_ts.cb.user, item);
+            }
+        } else {
+            tsActivate(g_ts.selected);
+        }
+        return;
+    case UI_KEY_ESCAPE:
+        uiTabSearchClose();
+        return;
+    default:
+        break;
+    }
+
+    /* Editing keys (Backspace/Delete/Left/Right/Ctrl+A/C/X/V) go to the field;
+     * anything else is not a command. */
+    g_ts.focus_kind = TS_FOCUS_SEARCH;
+    tsAfterEdit(uiTextEditKey(&g_ts.query, event->key, 0, event->mods));
 }

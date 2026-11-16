@@ -1652,9 +1652,9 @@ static int shellCursorClient(HWND hwnd, POINT* point)
 
 /* Headless input for the AGB_TEST_* hooks (test capability, not test policy):
  * the platform posts the messages the OS would post, so the same translation a
- * real click goes through runs, and this file names no WM_*. */
-static void shellTestPointer(HWND hwnd, int kind, int button, unsigned held,
-                             int x, int y)
+ * real click goes through runs, and this file names no WM_*. The platform keeps
+ * the button state a real wParam would carry, so a drag is just a sequence. */
+static void shellTestPointer(HWND hwnd, int kind, int button, int x, int y)
 {
     UiPointerEvent event;
 
@@ -1664,7 +1664,6 @@ static void shellTestPointer(HWND hwnd, int kind, int button, unsigned held,
     memset(&event, 0, sizeof(event));
     event.kind = kind;
     event.button = button;
-    event.held = held;
     event.x = x;
     event.y = y;
     platformWindowPostPointer(hwnd, &event);
@@ -1673,9 +1672,9 @@ static void shellTestPointer(HWND hwnd, int kind, int button, unsigned held,
 /* What a click is on the wire: move, press, release. */
 static void shellTestClick(HWND hwnd, int x, int y)
 {
-    shellTestPointer(hwnd, UI_POINTER_MOVE, 0, 0, x, y);
-    shellTestPointer(hwnd, UI_POINTER_DOWN, 1, UI_BUTTON_LEFT, x, y);
-    shellTestPointer(hwnd, UI_POINTER_UP, 1, 0, x, y);
+    shellTestPointer(hwnd, UI_POINTER_MOVE, 0, x, y);
+    shellTestPointer(hwnd, UI_POINTER_DOWN, 1, x, y);
+    shellTestPointer(hwnd, UI_POINTER_UP, 1, x, y);
 }
 
 /* 1 when the pointer is over a tab's close chip right now. The close slide is
@@ -3924,9 +3923,8 @@ static void pageMenuDone(void* ctx, int choice)
         ScreenToClient(target, &reopen);
 
         agbLog(AGB_LOG_SHELL, "context menu re-open at %d,%d", reopen.x, reopen.y);
-        shellTestPointer(target, UI_POINTER_DOWN, 2, UI_BUTTON_RIGHT, reopen.x,
-                         reopen.y);
-        shellTestPointer(target, UI_POINTER_UP, 2, 0, reopen.x, reopen.y);
+        shellTestPointer(target, UI_POINTER_DOWN, 2, reopen.x, reopen.y);
+        shellTestPointer(target, UI_POINTER_UP, 2, reopen.x, reopen.y);
         return;
     }
 
@@ -4837,11 +4835,9 @@ static char g_testPageKeys[64];
 
 /* Headless shortcut hook (AGB_TEST_KEY / AGB_TEST_MODS). Posted keys carry no
  * modifier state: GetKeyState reports the real keyboard, which a hidden test run
- * must not touch. These let a test replace the mask for one posted key; empty
- * means "use the real keyboard". */
-static int      g_testModsForced;
-static unsigned g_testMods;
-static int      g_testShortcutVk;
+ * must not touch. The modifier half lives in the platform (it owns the keyboard
+ * state, see platformModifiersForce); this file only names the key. */
+static UiKey g_testKey;
 
 static unsigned testParseMods(const char* text)
 {
@@ -4873,17 +4869,30 @@ static unsigned testParseMods(const char* text)
     return mods;
 }
 
-static int testParseVk(const char* text)
+/* AGB_TEST_KEY: one key name -> UiKey, in the shell's own vocabulary (a test
+ * says "tab" or "T", not a virtual key). Business test policy: the platform
+ * turns the key into a message when it posts it. */
+static int testParseKey(const char* text, UiKey* out)
 {
     static const struct {
         const char* name;
-        int         vk;
+        UiKey       key;
     } names[] = {
-        { "tab", VK_TAB }, { "left", VK_LEFT }, { "right", VK_RIGHT },
-        { "f5", VK_F5 },   { "f6", VK_F6 },     { "f12", VK_F12 },
-        { "add", VK_ADD }, { "subtract", VK_SUBTRACT },
+        { "tab", UI_KEY_TAB },       { "enter", UI_KEY_ENTER },
+        { "escape", UI_KEY_ESCAPE }, { "space", UI_KEY_SPACE },
+        { "left", UI_KEY_LEFT },     { "right", UI_KEY_RIGHT },
+        { "up", UI_KEY_UP },         { "down", UI_KEY_DOWN },
+        { "home", UI_KEY_HOME },     { "end", UI_KEY_END },
+        { "pageup", UI_KEY_PAGE_UP }, { "pagedown", UI_KEY_PAGE_DOWN },
+        { "back", UI_KEY_BACKSPACE }, { "delete", UI_KEY_DELETE },
+        { "f5", UI_KEY_F5 },         { "f6", UI_KEY_F6 },
+        { "f12", UI_KEY_F12 },
+        { "add", UI_KEY_NUMPAD_ADD }, { "subtract", UI_KEY_NUMPAD_SUBTRACT },
+        { "numpad_add", UI_KEY_NUMPAD_ADD },
+        { "numpad_subtract", UI_KEY_NUMPAD_SUBTRACT },
+        { "equal", UI_KEY_EQUAL },   { "minus", UI_KEY_MINUS },
     };
-    char word[10];
+    char word[16];
     int i;
     int n = 0;
 
@@ -4895,15 +4904,31 @@ static int testParseVk(const char* text)
 
     word[n] = 0;
 
-    if (!n)
+    if (!n || !out)
         return 0;
 
-    for (i = 0; i < (int)(sizeof(names) / sizeof(names[0])); ++i)
-        if (!strcmp(word, names[i].name))
-            return names[i].vk;
+    for (i = 0; i < (int)(sizeof(names) / sizeof(names[0])); ++i) {
+        if (!strcmp(word, names[i].name)) {
+            *out = names[i].key;
+            return 1;
+        }
+    }
 
-    if (n == 1)
-        return toupper((unsigned char)word[0]);
+    /* A single character names the key that types it. The letter and digit runs
+     * are contiguous in ui_event.h (--ui-shot locks that). */
+    if (n == 1) {
+        char c = (char)toupper((unsigned char)word[0]);
+
+        if (c >= 'A' && c <= 'Z') {
+            *out = (UiKey)(UI_KEY_A + (c - 'A'));
+            return 1;
+        }
+
+        if (c >= '0' && c <= '9') {
+            *out = (UiKey)(UI_KEY_0 + (c - '0'));
+            return 1;
+        }
+    }
 
     return 0;
 }
@@ -5604,28 +5629,24 @@ static int findFieldMouse(ShellWindow* win, const UiPointerEvent* event)
     return 1;
 }
 
-/* One key press for the offscreen find field: typing searches as you type,
+/* One key event for the offscreen find field: typing searches as you type,
  * Enter steps forward/backward, Esc closes the bar, Tab leaves the field. */
-static void findFieldKey(ShellWindow* win, UINT message, WPARAM key)
+static void findFieldKey(ShellWindow* win, const UiKeyEvent* event)
 {
     UiTextEditAction action;
-    int ctrl;
     int shift;
 
-    if (!win || !win->findActive)
+    if (!win || !win->findActive || !event || !event->down)
         return;
 
-    if (message == WM_CHAR) {
+    if (event->typed) {
         if (win->findSwallow) {
             win->findSwallow = 0;
             return;
         }
 
-        if (key < 32 || key == 127)
-            return;
-
-        if (uiTextEditKey(&win->findField, 0, (unsigned)key, 0, 0) ==
-            UI_TEXTEDIT_ACTION_CHANGED) {
+        if (uiTextEditKey(&win->findField, UI_KEY_NONE, event->text,
+                          event->mods) == UI_TEXTEDIT_ACTION_CHANGED) {
             findQueryChanged();
             invalidateFindOverlay();
         }
@@ -5633,13 +5654,13 @@ static void findFieldKey(ShellWindow* win, UINT message, WPARAM key)
         return;
     }
 
-    if (key == VK_TAB) {
+    if (event->key == UI_KEY_TAB) {
         closeFindField(win);
         focusPage();
         return;
     }
 
-    if (key == VK_ESCAPE) {
+    if (event->key == UI_KEY_ESCAPE) {
         win->findSwallow = 1;
         closeFindField(win);
 
@@ -5649,10 +5670,8 @@ static void findFieldKey(ShellWindow* win, UINT message, WPARAM key)
         return;
     }
 
-    ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-    shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-
-    action = uiTextEditKey(&win->findField, (int)key, 0, ctrl, shift);
+    shift = (event->mods & UI_MOD_SHIFT) != 0;
+    action = uiTextEditKey(&win->findField, event->key, 0, event->mods);
 
     switch (action) {
     case UI_TEXTEDIT_ACTION_CHANGED:
@@ -6768,18 +6787,7 @@ static int pageInputPoint(int x, int y, int* px, int* py)
     return 1;
 }
 
-/* The modifiers the shell sees right now (a page event carries them; the
- * engine's own window procedure used to read GetKeyState itself). */
-static unsigned shellModifiers(void)
-{
-    unsigned mods = 0;
 
-    if (GetKeyState(VK_SHIFT) & 0x8000) mods |= AGW_MOD_SHIFT;
-    if (GetKeyState(VK_CONTROL) & 0x8000) mods |= AGW_MOD_CTRL;
-    if (GetKeyState(VK_MENU) & 0x8000) mods |= AGW_MOD_ALT;
-
-    return mods;
-}
 
 /* Business mods (UiPointerEvent/UiKeyEvent) -> the view ABI's mod bits. The
  * view is an engine adapter and speaks its own dialect; this is the only place
@@ -6857,19 +6865,26 @@ static int pageForwardPointer(const UiPointerEvent* event)
     return 1;
 }
 
-static int pageForwardKey(UINT message, WPARAM wp)
+/* Returns 1 when the page consumed the key. Same split as the pointer: the
+ * business decides *whether* the page gets it, the platform supplies the shape
+ * the view ABI takes (lossless: UiKey is the physical key). */
+static int pageForwardKey(const UiKeyEvent* event)
 {
     Tab* tab = &g_tabs[g_activeTab];
+    PlatformViewKey view;
 
-    if (!g_cur || !pageInputActive() || g_focusOwner != FOCUS_PAGE)
+    if (!g_cur || !pageInputActive() || g_focusOwner != FOCUS_PAGE || !event)
         return 0;
 
-    agave_webview_input_key(tab->view, message, (unsigned)wp, shellModifiers());
+    if (!platformKeyToView(event, &view))
+        return 0;
+
+    agave_webview_input_key(tab->view, view.msg, view.vk,
+                            pageMods(event->mods));
 
     if (getenv("AGB_TEST_PAGE_INPUT")) {
         agbLog(AGB_LOG_SHELL, "page input: key msg=0x%x vk=0x%x (pid=%lu)",
-               (unsigned)message, (unsigned)wp,
-               (unsigned long)GetCurrentProcessId());
+               view.msg, view.vk, (unsigned long)GetCurrentProcessId());
     }
 
     return 1;
@@ -7531,40 +7546,32 @@ static void addressFieldIme(ShellWindow* win, UINT message, LPARAM flags)
     ImmReleaseContext(win->hwnd, context);
 }
 
-static void addressFieldKey(ShellWindow* win, UINT message, WPARAM key)
+static void addressFieldKey(ShellWindow* win, const UiKeyEvent* event)
 {
     UiTextEditAction action;
-    int ctrl;
-    int shift;
 
-    if (!win || !win->addressActive)
+    if (!win || !win->addressActive || !event || !event->down)
         return;
 
-    if (message == WM_CHAR) {
+    if (event->typed) {
         if (win->addressSwallow) {
             win->addressSwallow = 0;
             return;
         }
 
-        if (key < 32 || key == 127)
-            return;
-
-        if (uiTextEditKey(&win->addressEdit, 0, (unsigned)key, 0, 0) ==
-            UI_TEXTEDIT_ACTION_CHANGED)
+        if (uiTextEditKey(&win->addressEdit, UI_KEY_NONE, event->text,
+                          event->mods) == UI_TEXTEDIT_ACTION_CHANGED)
             addressFieldRepaint(win);
 
         return;
     }
 
-    if (key == VK_TAB) {
+    if (event->key == UI_KEY_TAB) {
         closeAddressField(win);
         return;
     }
 
-    ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-    shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-
-    action = uiTextEditKey(&win->addressEdit, (int)key, 0, ctrl, shift);
+    action = uiTextEditKey(&win->addressEdit, event->key, 0, event->mods);
 
     switch (action) {
     case UI_TEXTEDIT_ACTION_CHANGED:
@@ -7676,13 +7683,17 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
      * were gone). The fields are pure state, so handling a key here is safe from
      * any pump. */
     if (g_cur && (message == WM_CHAR || message == WM_KEYDOWN)) {
+        UiKeyEvent key;
+
+        platformKeyEvent(message, wParam, lParam, &key);
+
         if (g_cur->addressActive) {
-            addressFieldKey(g_cur, message, wParam);
+            addressFieldKey(g_cur, &key);
             return 0;
         }
 
         if (g_cur->findActive && g_findVisible) {
-            findFieldKey(g_cur, message, wParam);
+            findFieldKey(g_cur, &key);
             return 0;
         }
     }
@@ -7725,7 +7736,11 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
     if (g_cur && (message == WM_KEYDOWN || message == WM_KEYUP ||
                   message == WM_SYSKEYDOWN || message == WM_SYSKEYUP ||
                   message == WM_CHAR || message == WM_SYSCHAR)) {
-        if (pageForwardKey(message, wParam))
+        UiKeyEvent key;
+
+        platformKeyEvent(message, wParam, lParam, &key);
+
+        if (pageForwardKey(&key))
             return 0;
     }
 
@@ -8015,16 +8030,21 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
         }
 
         if (wParam == TEST_SHORTCUT_TIMER) {
+            UiKeyEvent key;
+
             KillTimer(hwnd, TEST_SHORTCUT_TIMER);
 
-            if (!g_testShortcutVk)
+            if (g_testKey == UI_KEY_NONE)
                 return 0;
 
+            memset(&key, 0, sizeof(key));
+            key.key = g_testKey;
+            key.down = 1;
+
             agbLog(AGB_LOG_SHELL,
-                   "test: posting key vk=0x%02X mods=0x%X (forced=%d pid=%lu)",
-                   g_testShortcutVk, g_testMods, g_testModsForced,
+                   "test: posting key %d (pid=%lu)", (int)g_testKey,
                    (unsigned long)GetCurrentProcessId());
-            PostMessageA(hwnd, WM_KEYDOWN, (WPARAM)g_testShortcutVk, 0);
+            platformWindowPostKey(hwnd, &key);
             return 0;
         }
 
@@ -8119,16 +8139,16 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
                 int x1 = pill.x + pill.w - 20;
                 int step;
 
-                shellTestPointer(hwnd, UI_POINTER_MOVE, 0, 0, x0, y);
-                shellTestPointer(hwnd, UI_POINTER_DOWN, 1, UI_BUTTON_LEFT, x0, y);
+                shellTestPointer(hwnd, UI_POINTER_MOVE, 0, x0, y);
+                shellTestPointer(hwnd, UI_POINTER_DOWN, 1, x0, y);
 
                 for (step = 1; step <= 12; ++step) {
                     int x = x0 + (x1 - x0) * step / 12;
 
-                    shellTestPointer(hwnd, UI_POINTER_MOVE, 0, UI_BUTTON_LEFT, x, y);
+                    shellTestPointer(hwnd, UI_POINTER_MOVE, 0, x, y);
                 }
 
-                shellTestPointer(hwnd, UI_POINTER_UP, 1, 0, x1, y);
+                shellTestPointer(hwnd, UI_POINTER_UP, 1, x1, y);
                 agbLog(AGB_LOG_SHELL, "test: address drag %d->%d (pid=%lu)", x0, x1,
                        (unsigned long)GetCurrentProcessId());
             }
@@ -8154,7 +8174,7 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
             g_testCursor.y = host.y + host.h + 30;
             agbLog(AGB_LOG_SHELL, "test: fake cursor leaves the tab strip %d,%d",
                    g_testCursor.x, g_testCursor.y);
-            shellTestPointer(hwnd, UI_POINTER_MOVE, 0, 0, g_testCursor.x,
+            shellTestPointer(hwnd, UI_POINTER_MOVE, 0, g_testCursor.x,
                              g_testCursor.y);
             return 0;
         }
@@ -11408,67 +11428,133 @@ static int uiShotMain(void)
                                      chrome.theme.font_address) == measure_w - 5);
         }
 
-        /* --- keyboard shortcut matcher ------------------------------------- */        {
+        /* --- keyboard: the key model --------------------------------------- */
+        {
+            /* The platform's table is what lets an event round-trip to the view
+             * ABI. Its self-check catches a missing or duplicated row without
+             * this file naming a single virtual key. */
+            UiKeyEvent key;
+
+            uiCheck("key-model-complete", platformKeyModelOk() == 1);
+
+            /* testParseKey relies on these runs being contiguous. */
+            uiCheck("key-alphabet-runs",
+                    (int)UI_KEY_Z - (int)UI_KEY_A == 25 &&
+                    (int)UI_KEY_9 - (int)UI_KEY_0 == 9);
+
+            memset(&key, 0, sizeof(key));
+            key.key = UI_KEY_T;
+            key.mods = UI_MOD_CTRL;
+            key.down = 1;
+            uiCheck("key-event-shape", key.typed == 0 && key.text == 0);
+        }
+
+        /* --- keyboard shortcut matcher ------------------------------------- */
+        {
             static const UiShortcut table[] = {
-                { 'T', UI_MOD_CTRL, 1, "ctrl+t" },
-                { 'T', UI_MOD_CTRL | UI_MOD_SHIFT, 2, "ctrl+shift+t" },
-                { VK_F5, 0, 3, "F5" },
-                { VK_LEFT, UI_MOD_ALT, 4, "alt+left" },
+                { UI_KEY_T, UI_MOD_CTRL, 1, "ctrl+t" },
+                { UI_KEY_T, UI_MOD_CTRL | UI_MOD_SHIFT, 2, "ctrl+shift+t" },
+                { UI_KEY_F5, 0, 3, "F5" },
+                { UI_KEY_LEFT, UI_MOD_ALT, 4, "alt+left" },
+                { UI_KEY_NUMPAD_ADD, UI_MOD_CTRL, 5, "ctrl+plus" },
             };
             int count = (int)(sizeof(table) / sizeof(table[0]));
+            UiKeyEvent key;
             const UiShortcut* hit;
 
-            hit = uiShortcutFind(table, count, 'T', UI_MOD_CTRL);
+            memset(&key, 0, sizeof(key));
+            key.down = 1;
+            key.key = UI_KEY_T;
+            key.mods = UI_MOD_CTRL;
+            hit = uiShortcutFind(table, count, &key);
             uiCheck("shortcut-exact", hit && hit->command == 1 &&
                                           !strcmp(hit->label, "ctrl+t"));
-            hit = uiShortcutFind(table, count, 'T',
-                                 UI_MOD_CTRL | UI_MOD_SHIFT);
+
+            key.mods = UI_MOD_CTRL | UI_MOD_SHIFT;
+            hit = uiShortcutFind(table, count, &key);
             uiCheck("shortcut-shift-is-separate", hit && hit->command == 2);
-            hit = uiShortcutFind(table, count, VK_F5, 0);
+
+            key.key = UI_KEY_F5;
+            key.mods = 0;
+            hit = uiShortcutFind(table, count, &key);
             uiCheck("shortcut-no-modifier", hit && hit->command == 3);
-            hit = uiShortcutFind(table, count, VK_LEFT, UI_MOD_ALT);
+
+            key.key = UI_KEY_LEFT;
+            key.mods = UI_MOD_ALT;
+            hit = uiShortcutFind(table, count, &key);
             uiCheck("shortcut-alt", hit && hit->command == 4);
-            uiCheck("shortcut-wrong-mods",
-                    uiShortcutFind(table, count, 'T', 0) == NULL);
-            uiCheck("shortcut-extra-mod",
-                    uiShortcutFind(table, count, VK_F5, UI_MOD_CTRL) == NULL);
-            uiCheck("shortcut-unmapped",
-                    uiShortcutFind(table, count, 'Q', UI_MOD_CTRL) == NULL);
+
+            key.key = UI_KEY_T;
+            key.mods = 0;
+            uiCheck("shortcut-wrong-mods", uiShortcutFind(table, count, &key) == NULL);
+
+            key.key = UI_KEY_F5;
+            key.mods = UI_MOD_CTRL;
+            uiCheck("shortcut-extra-mod", uiShortcutFind(table, count, &key) == NULL);
+
+            key.key = UI_KEY_Q;
+            key.mods = UI_MOD_CTRL;
+            uiCheck("shortcut-unmapped", uiShortcutFind(table, count, &key) == NULL);
+
+            /* The keypad '+' is its own key, so it can be bound separately from
+             * the row's '+': that is what UiKey being physical buys us. */
+            key.key = UI_KEY_NUMPAD_ADD;
+            key.mods = UI_MOD_CTRL;
+            hit = uiShortcutFind(table, count, &key);
+            uiCheck("shortcut-numpad-is-its-own-key", hit && hit->command == 5);
+
+            /* Typed text never runs a command, even with the same character. */
+            key.key = UI_KEY_T;
+            key.mods = UI_MOD_CTRL;
+            key.typed = 1;
+            key.text = 't';
+            uiCheck("shortcut-typed-is-not-a-command",
+                    uiShortcutFind(table, count, &key) == NULL);
         }
 
 
         uiTextEditSetText(&edit, "alpha beta");
         uiCheck("textedit-key-left",
-                uiTextEditKey(&edit, VK_LEFT, 0, 0, 0) == UI_TEXTEDIT_ACTION_CARET &&
+                uiTextEditKey(&edit, UI_KEY_LEFT, 0, 0) == UI_TEXTEDIT_ACTION_CARET &&
                 edit.caret == 9);
         uiCheck("textedit-key-shift-left",
-                uiTextEditKey(&edit, VK_LEFT, 0, 0, 1) == UI_TEXTEDIT_ACTION_CARET &&
+                uiTextEditKey(&edit, UI_KEY_LEFT, 0, UI_MOD_SHIFT) ==
+                    UI_TEXTEDIT_ACTION_CARET &&
                 uiTextEditHasSelection(&edit));
         uiCheck("textedit-key-backspace-selection",
-                uiTextEditKey(&edit, VK_BACK, 0, 0, 0) == UI_TEXTEDIT_ACTION_CHANGED &&
+                uiTextEditKey(&edit, UI_KEY_BACKSPACE, 0, 0) ==
+                    UI_TEXTEDIT_ACTION_CHANGED &&
                 strcmp(edit.text, "alpha bea") == 0 && edit.caret == 8);
         uiTextEditSetText(&edit, "alpha beta");
         uiCheck("textedit-key-ctrl-left",
-                uiTextEditKey(&edit, VK_LEFT, 0, 1, 0) == UI_TEXTEDIT_ACTION_CARET &&
+                uiTextEditKey(&edit, UI_KEY_LEFT, 0, UI_MOD_CTRL) ==
+                    UI_TEXTEDIT_ACTION_CARET &&
                 edit.caret == 6);
         uiCheck("textedit-key-home",
-                uiTextEditKey(&edit, VK_HOME, 0, 0, 0) == UI_TEXTEDIT_ACTION_CARET &&
+                uiTextEditKey(&edit, UI_KEY_HOME, 0, 0) == UI_TEXTEDIT_ACTION_CARET &&
                 edit.caret == 0);
         uiCheck("textedit-key-ctrl-a",
-                uiTextEditKey(&edit, 'A', 0, 1, 0) == UI_TEXTEDIT_ACTION_CARET &&
+                uiTextEditKey(&edit, UI_KEY_A, 0, UI_MOD_CTRL) ==
+                    UI_TEXTEDIT_ACTION_CARET &&
                 edit.anchor == 0 && edit.caret == edit.len);
         uiTextEditSetText(&edit, "");
         uiCheck("textedit-key-char",
-                uiTextEditKey(&edit, 0, 0x4E2D, 0, 0) == UI_TEXTEDIT_ACTION_CHANGED &&
+                uiTextEditKey(&edit, UI_KEY_NONE, 0x4E2D, 0) ==
+                    UI_TEXTEDIT_ACTION_CHANGED &&
                 edit.len == 3 && strcmp(edit.text, "\xE4\xB8\xAD") == 0);
         uiCheck("textedit-key-enter",
-                uiTextEditKey(&edit, VK_RETURN, 0, 0, 0) == UI_TEXTEDIT_ACTION_SUBMIT);
+                uiTextEditKey(&edit, UI_KEY_ENTER, 0, 0) ==
+                    UI_TEXTEDIT_ACTION_SUBMIT);
         uiCheck("textedit-key-escape",
-                uiTextEditKey(&edit, VK_ESCAPE, 0, 0, 0) == UI_TEXTEDIT_ACTION_CANCEL);
+                uiTextEditKey(&edit, UI_KEY_ESCAPE, 0, 0) ==
+                    UI_TEXTEDIT_ACTION_CANCEL);
         uiCheck("textedit-key-clipboard",
-                uiTextEditKey(&edit, 'C', 0, 1, 0) == UI_TEXTEDIT_ACTION_COPY &&
-                uiTextEditKey(&edit, 'V', 0, 1, 0) == UI_TEXTEDIT_ACTION_PASTE &&
-                uiTextEditKey(&edit, 'X', 0, 1, 0) == UI_TEXTEDIT_ACTION_CUT);
+                uiTextEditKey(&edit, UI_KEY_C, 0, UI_MOD_CTRL) ==
+                    UI_TEXTEDIT_ACTION_COPY &&
+                uiTextEditKey(&edit, UI_KEY_V, 0, UI_MOD_CTRL) ==
+                    UI_TEXTEDIT_ACTION_PASTE &&
+                uiTextEditKey(&edit, UI_KEY_X, 0, UI_MOD_CTRL) ==
+                    UI_TEXTEDIT_ACTION_CUT);
 
         before = edit.len;
         uiTextEditInit(&edit);
@@ -15234,30 +15320,32 @@ enum {
  * the shortcut table say the binding is, so Ctrl+R and F5 stay distinguishable
  * even though both run SC_RELOAD. */
 static const UiShortcut kShellShortcuts[] = {
-    { 'T', UI_MOD_CTRL, SC_NEW_TAB, "ctrl+t" },
-    { 'T', UI_MOD_CTRL | UI_MOD_SHIFT, SC_REOPEN_TAB, "ctrl+shift+t" },
-    { 'W', UI_MOD_CTRL, SC_CLOSE_TAB, "ctrl+w" },
-    { 'F', UI_MOD_CTRL, SC_FIND, "ctrl+f" },
-    { 'J', UI_MOD_CTRL, SC_DOWNLOADS, "ctrl+j" },
-    { 'D', UI_MOD_CTRL, SC_BOOKMARK, "ctrl+d" },
-    { 'A', UI_MOD_CTRL | UI_MOD_SHIFT, SC_TAB_SEARCH, "ctrl+shift+a" },
-    { 'R', UI_MOD_CTRL, SC_RELOAD, "ctrl+r" },
-    { 'R', UI_MOD_CTRL | UI_MOD_SHIFT, SC_RELOAD_HARD, "ctrl+shift+r" },
-    { 'I', UI_MOD_CTRL | UI_MOD_SHIFT, SC_INSPECT, "ctrl+shift+i" },
-    { 'L', UI_MOD_CTRL, SC_ADDRESS, "ctrl+l" },
-    { '0', UI_MOD_CTRL, SC_ZOOM_RESET, "ctrl+0" },
-    { VK_ADD, UI_MOD_CTRL, SC_ZOOM_IN, "ctrl+plus" },
-    { 0xBB, UI_MOD_CTRL, SC_ZOOM_IN, "ctrl+plus" },     /* "=" without shift */
-    { VK_SUBTRACT, UI_MOD_CTRL, SC_ZOOM_OUT, "ctrl+minus" },
-    { 0xBD, UI_MOD_CTRL, SC_ZOOM_OUT, "ctrl+minus" },   /* "-" without shift */
-    { VK_TAB, UI_MOD_CTRL, SC_NEXT_TAB, "ctrl+tab" },
-    { VK_TAB, UI_MOD_CTRL | UI_MOD_SHIFT, SC_PREV_TAB, "ctrl+shift+tab" },
-    { VK_F5, 0, SC_RELOAD, "F5" },
-    { VK_F5, UI_MOD_CTRL, SC_RELOAD_HARD, "ctrl+F5" },
-    { VK_F6, 0, SC_FOCUS_TOGGLE, "F6" },
-    { VK_F12, 0, SC_INSPECT, "F12" },
-    { VK_LEFT, UI_MOD_ALT, SC_BACK, "alt+left" },
-    { VK_RIGHT, UI_MOD_ALT, SC_FORWARD, "alt+right" },
+    { UI_KEY_T, UI_MOD_CTRL, SC_NEW_TAB, "ctrl+t" },
+    { UI_KEY_T, UI_MOD_CTRL | UI_MOD_SHIFT, SC_REOPEN_TAB, "ctrl+shift+t" },
+    { UI_KEY_W, UI_MOD_CTRL, SC_CLOSE_TAB, "ctrl+w" },
+    { UI_KEY_F, UI_MOD_CTRL, SC_FIND, "ctrl+f" },
+    { UI_KEY_J, UI_MOD_CTRL, SC_DOWNLOADS, "ctrl+j" },
+    { UI_KEY_D, UI_MOD_CTRL, SC_BOOKMARK, "ctrl+d" },
+    { UI_KEY_A, UI_MOD_CTRL | UI_MOD_SHIFT, SC_TAB_SEARCH, "ctrl+shift+a" },
+    { UI_KEY_R, UI_MOD_CTRL, SC_RELOAD, "ctrl+r" },
+    { UI_KEY_R, UI_MOD_CTRL | UI_MOD_SHIFT, SC_RELOAD_HARD, "ctrl+shift+r" },
+    { UI_KEY_I, UI_MOD_CTRL | UI_MOD_SHIFT, SC_INSPECT, "ctrl+shift+i" },
+    { UI_KEY_L, UI_MOD_CTRL, SC_ADDRESS, "ctrl+l" },
+    { UI_KEY_0, UI_MOD_CTRL, SC_ZOOM_RESET, "ctrl+0" },
+    /* Two keys produce '+', and both are bound: the keypad one is its own key
+     * (that is why UiKey is the physical key, not a character). */
+    { UI_KEY_NUMPAD_ADD, UI_MOD_CTRL, SC_ZOOM_IN, "ctrl+plus" },
+    { UI_KEY_EQUAL, UI_MOD_CTRL, SC_ZOOM_IN, "ctrl+plus" },
+    { UI_KEY_NUMPAD_SUBTRACT, UI_MOD_CTRL, SC_ZOOM_OUT, "ctrl+minus" },
+    { UI_KEY_MINUS, UI_MOD_CTRL, SC_ZOOM_OUT, "ctrl+minus" },
+    { UI_KEY_TAB, UI_MOD_CTRL, SC_NEXT_TAB, "ctrl+tab" },
+    { UI_KEY_TAB, UI_MOD_CTRL | UI_MOD_SHIFT, SC_PREV_TAB, "ctrl+shift+tab" },
+    { UI_KEY_F5, 0, SC_RELOAD, "F5" },
+    { UI_KEY_F5, UI_MOD_CTRL, SC_RELOAD_HARD, "ctrl+F5" },
+    { UI_KEY_F6, 0, SC_FOCUS_TOGGLE, "F6" },
+    { UI_KEY_F12, 0, SC_INSPECT, "F12" },
+    { UI_KEY_LEFT, UI_MOD_ALT, SC_BACK, "alt+left" },
+    { UI_KEY_RIGHT, UI_MOD_ALT, SC_FORWARD, "alt+right" },
 };
 
 static void handleShortcut(int command, const char* label)
@@ -16271,19 +16359,31 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
                 uiTabSearchInsertText(typed);
             }
 
-            /* WM_CHAR path: what a keyboard (and the shell loop) delivers. */
+            /* Typed characters: what a keyboard (and the shell loop) delivers. */
             if (keys && keys[0]) {
                 const char* p;
+                UiKeyEvent key;
 
-                for (p = keys; *p; ++p)
-                    uiTabSearchKey(WM_CHAR, (WPARAM)(unsigned char)*p, 0);
+                memset(&key, 0, sizeof(key));
+                key.typed = 1;
+                key.down = 1;
+
+                for (p = keys; *p; ++p) {
+                    key.text = (unsigned char)*p;
+                    uiTabSearchKey(&key);
+                }
             }
 
             if (back && back[0] && atoi(back) > 0) {
+                UiKeyEvent key;
                 int i;
 
+                memset(&key, 0, sizeof(key));
+                key.key = UI_KEY_BACKSPACE;
+                key.down = 1;
+
                 for (i = 0; i < atoi(back); ++i)
-                    uiTabSearchKey(WM_KEYDOWN, VK_BACK, 0);
+                    uiTabSearchKey(&key);
             }
 
             if (compose && compose[0]) {
@@ -16298,13 +16398,19 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
          * path (Down to the item, Enter) so activation can be tested headlessly. */
         target = getenv("AGB_TEST_TABSEARCH_ACTIVATE");
         if (target && target[0]) {
+            UiKeyEvent key;
             int n = atoi(target);
             int i;
 
-            for (i = 0; i <= n; ++i)
-                uiTabSearchKey(WM_KEYDOWN, VK_DOWN, 0);
+            memset(&key, 0, sizeof(key));
+            key.down = 1;
 
-            uiTabSearchKey(WM_KEYDOWN, VK_RETURN, 0);
+            key.key = UI_KEY_DOWN;
+            for (i = 0; i <= n; ++i)
+                uiTabSearchKey(&key);
+
+            key.key = UI_KEY_ENTER;
+            uiTabSearchKey(&key);
         }
 
         /* AGB_TEST_TABSEARCH_SHOT=<png>: dump the popup's own surface, so the
@@ -16384,22 +16490,21 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
         const char* key = getenv("AGB_TEST_KEY");
         const char* mods = getenv("AGB_TEST_MODS");
 
-        g_testShortcutVk = testParseVk(key);
-
-        if (g_testShortcutVk) {
+        if (testParseKey(key, &g_testKey)) {
             const char* msEnv = getenv("AGB_TEST_KEY_MS");
             int ms = msEnv && msEnv[0] ? atoi(msEnv) : 700;
+            unsigned mask = testParseMods(mods);
 
-            g_testMods = testParseMods(mods);
-            g_testModsForced = 1;
+            /* A posted message carries no modifier state, so the platform
+             * reports what the test says instead of the real keyboard. */
+            platformModifiersForce(mask, 1);
 
             if (ms < 50)
                 ms = 50;
 
             agbLog(AGB_LOG_SHELL,
-                   "test: shortcut key vk=0x%02X mods=0x%X in %d ms (pid=%lu)",
-                   g_testShortcutVk, g_testMods, ms,
-                   (unsigned long)GetCurrentProcessId());
+                   "test: shortcut key %s mods=0x%X in %d ms (pid=%lu)",
+                   key, mask, ms, (unsigned long)GetCurrentProcessId());
             SetTimer(g_hwnd, TEST_SHORTCUT_TIMER, (UINT)ms, NULL);
         }
     }
@@ -16482,6 +16587,8 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
 
     while (GetMessageW(&msg, NULL, 0, 0)) {
         ShellWindow* win = windowForHwnd(msg.hwnd);
+        UiKeyEvent key;
+        int hasKey;
 
         /* Keyboard shortcuts below read the window's tab strip; every message
          * must select the window that owns the focused control. */
@@ -16493,16 +16600,19 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
          * dispatch to the window without passing through this loop
          * (issues/ui-edit-focus-deadlock.md). */
 
-        /* A click into the find field places the caret there too. */
+        /* Every key message becomes one event here, before anything looks at
+         * it: the tab-search popup, the focus ring, the shortcut table and the
+         * page all speak UiKeyEvent (P3b). */
+        hasKey = platformKeyEvent(msg.message, msg.wParam, msg.lParam, &key);
 
         /* The tab-search popup owns the keyboard and the wheel while it is
-         * open. A printable keydown is handled by the popup and then goes
-         * through TranslateMessage, so the WM_CHAR produced for the focused
-         * control is picked up on the next iteration and appended to the query
-         * (the popup itself is never focused). */
+         * open. A printable key press is handled by the popup and then goes
+         * through TranslateMessage, so the typed character produced for the
+         * focused control is picked up on the next iteration and appended to
+         * the query (the popup itself is never focused). */
         if (uiTabSearchIsOpen()) {
-            if (msg.message == WM_CHAR || msg.message == WM_IME_CHAR) {
-                uiTabSearchKey(WM_CHAR, msg.wParam, msg.lParam);
+            if (hasKey && key.typed) {
+                uiTabSearchKey(&key);
                 continue;
             }
 
@@ -16511,17 +16621,17 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
                 continue;
             }
 
-            if (msg.message == WM_KEYDOWN &&
-                (!(GetKeyState(VK_CONTROL) & 0x8000) ||
-                 msg.wParam == VK_UP || msg.wParam == VK_DOWN ||
-                 msg.wParam == VK_PRIOR || msg.wParam == VK_NEXT ||
-                 msg.wParam == VK_HOME || msg.wParam == VK_END)) {
-                uiTabSearchKey(WM_KEYDOWN, msg.wParam, msg.lParam);
+            if (hasKey && key.down &&
+                (!(key.mods & UI_MOD_CTRL) ||
+                 key.key == UI_KEY_UP || key.key == UI_KEY_DOWN ||
+                 key.key == UI_KEY_PAGE_UP || key.key == UI_KEY_PAGE_DOWN ||
+                 key.key == UI_KEY_HOME || key.key == UI_KEY_END)) {
+                uiTabSearchKey(&key);
 
-                /* Enter/Esc/Tab end or consume the popup: no stray WM_CHAR
+                /* Enter/Esc/Tab end or consume the popup: no stray character
                  * for the page afterwards. */
-                if (msg.wParam != VK_RETURN && msg.wParam != VK_ESCAPE &&
-                    msg.wParam != VK_TAB)
+                if (key.key != UI_KEY_ENTER && key.key != UI_KEY_ESCAPE &&
+                    key.key != UI_KEY_TAB)
                     TranslateMessage(&msg);
                 continue;
             }
@@ -16552,11 +16662,11 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
             g_zoomWheelAccum = 0;
         }
 
-        if (msg.message == WM_KEYDOWN) {
+        if (hasKey && key.down && !key.typed) {
             /* Escape takes the find bar away from anywhere - the field, the page
              * or the chrome - and otherwise stops a load in progress, like
              * Chrome. */
-            if (msg.wParam == VK_ESCAPE && g_cur) {
+            if (key.key == UI_KEY_ESCAPE && g_cur) {
                 if (g_inspectOn) {
                     inspectStop("esc");
                     continue;
@@ -16578,10 +16688,10 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
              * active the shell itself has the focus, so these keys arrive here
              * and the chrome owns them until Tab leaves the ring again. */
             if (uiChromeFocusPart(CHROME) != UI_PART_NONE) {
-                int ringCtrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-                int ringShift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                int ringCtrl = (key.mods & UI_MOD_CTRL) != 0;
+                int ringShift = (key.mods & UI_MOD_SHIFT) != 0;
 
-                if (!ringCtrl && msg.wParam == VK_TAB) {
+                if (!ringCtrl && key.key == UI_KEY_TAB) {
                     int next;
 
                     /* Two rings: while a find-bar button has the ring, Tab stays
@@ -16614,14 +16724,14 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
                     continue;
                 }
 
-                if (msg.wParam == VK_RETURN || msg.wParam == VK_SPACE) {
+                if (key.key == UI_KEY_ENTER || key.key == UI_KEY_SPACE) {
                     if (uiChromeActivateFocus(CHROME)) {
                         invalidateChromeDirty(g_hwnd);
                         continue;
                     }
                 }
 
-                if (msg.wParam == VK_ESCAPE) {
+                if (key.key == UI_KEY_ESCAPE) {
                     uiChromeFocusClear(CHROME);
                     invalidateChromeDirty(g_hwnd);
                     focusPage();
@@ -16631,7 +16741,7 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
 
             /* F6: the browser-wide "move between the address bar and the page"
              * key, which is also the way back out of the chrome ring. */
-            if (msg.wParam == VK_F6 && g_cur) {
+            if (key.key == UI_KEY_F6 && g_cur) {
                 if (g_cur->addressActive) {
                     closeAddressField(g_cur);
                 } else {
@@ -16645,24 +16755,12 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
             {
                 /* Shortcuts are data (ui_shortcut.h): exact modifier masks, so
                  * Ctrl+T and Ctrl+Shift+T stay separate. */
-                unsigned mods = 0;
                 const UiShortcut* hit;
-
-                if (g_testModsForced) {
-                    mods = g_testMods;
-                } else {
-                    if (GetKeyState(VK_CONTROL) & 0x8000)
-                        mods |= UI_MOD_CTRL;
-                    if (GetKeyState(VK_SHIFT) & 0x8000)
-                        mods |= UI_MOD_SHIFT;
-                    if (GetKeyState(VK_MENU) & 0x8000)
-                        mods |= UI_MOD_ALT;
-                }
 
                 hit = uiShortcutFind(kShellShortcuts,
                                      (int)(sizeof(kShellShortcuts) /
                                            sizeof(kShellShortcuts[0])),
-                                     (int)msg.wParam, mods);
+                                     &key);
 
                 if (hit) {
                     handleShortcut(hit->command, hit->label);

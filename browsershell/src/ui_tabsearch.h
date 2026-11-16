@@ -19,6 +19,7 @@
 
 #include <windows.h>
 
+#include "ui_event.h"     /* UiKeyEvent */
 #include "ui_theme.h"
 #include "ui_widgets.h"   /* UI_MAX_TABS */
 
@@ -66,8 +67,9 @@ int  uiTabSearchIsOpen(void);
  * ARGB) from the last paint. Returns 0 before the first render. */
 int  uiTabSearchSurface(const unsigned char** bits, int* width, int* height);
 
-/* Keyboard from the shell's loop: WM_KEYDOWN and WM_CHAR. */
-void uiTabSearchKey(UINT message, WPARAM wParam, LPARAM lParam);
+/* Keyboard from the shell's loop: a key press or typed text (ui_event.h). The
+ * popup is never focused, so the shell forwards what it translated. */
+void uiTabSearchKey(const UiKeyEvent* event);
 
 /* IME from the shell's loop: WM_IME_STARTCOMPOSITION / _COMPOSITION /
  * _ENDCOMPOSITION. The popup is never focused, so the candidate window is

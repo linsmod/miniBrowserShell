@@ -139,4 +139,30 @@ int  platformPointerToView(const UiPointerEvent* event, PlatformViewPointer* out
  * calls it; it never reads business state. */
 void platformWindowPostPointer(HWND hwnd, const UiPointerEvent* event);
 
+/* The same shape for a key: message id plus virtual key (or the code unit of a
+ * typed message). */
+typedef struct {
+    unsigned msg;   /* WM_KEYDOWN / WM_KEYUP / WM_CHAR (+ the SYS variants) */
+    unsigned vk;
+} PlatformViewKey;
+
+/* Keyboard (P3b). `platformKeyEvent` answers 1 for every key message and fills
+ * the business event; `platformKeyToView` maps it back for the view ABI. The
+ * mapping is lossless both ways because UiKey is the *physical* key: NumpadAdd
+ * stays NumpadAdd, and a key with no business use (F13, media) still has one. */
+int  platformKeyEvent(UINT msg, WPARAM wp, LPARAM lp, UiKeyEvent* out);
+int  platformKeyToView(const UiKeyEvent* event, PlatformViewKey* out);
+
+/* Headless keys: `key == UI_KEY_NONE` with `typed` posts the character. */
+void platformWindowPostKey(HWND hwnd, const UiKeyEvent* event);
+
+/* Test hook: report `mods` instead of the real keyboard state for the events
+ * that follow (`on` = 0 restores GetKeyState). Inert until called. */
+void platformModifiersForce(unsigned mods, int on);
+
+/* 1 when the key table is complete and unambiguous: every UiKey below
+ * UI_KEY__COUNT has exactly one virtual key and no two share one. Locked by
+ * --ui-shot so a missing row cannot ship silently. */
+int  platformKeyModelOk(void);
+
 #endif /* AGAVE_PLATFORM_WIN32_H */

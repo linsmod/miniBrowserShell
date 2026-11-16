@@ -29,7 +29,7 @@
 合计约 147 s（不含 `favicon-check` / `navguard-check` / `settings-restore-check` 等长用例）。
 完整清单与并行结果见下面的“全套”。
 
-## 全套：tools/test-all.ps1（2026-11-16，P3a 之后）
+## 全套：tools/test-all.ps1（2026-11-16，P3b 之后）
 
 ```powershell
 pwsh -File tools\test-all.ps1 -Jobs 6      # 30/30 PASS，墙钟 38–51 s（取决于机器负载）
@@ -41,21 +41,21 @@ pwsh -File tools\test-all.ps1 -Jobs 6      # 30/30 PASS，墙钟 38–51 s（取
 
 | 脚本 | 实测 | 脚本 | 实测 |
 |---|---|---|---|
-| `zoom-check` | 27.3 s | `address-uiedit-check` | 21.3 s |
-| `navguard-check` | 13.5 s | `null-engine-check` | 11.6 s |
-| `shortcut-check` | 10.2 s | `shell-api-check` | 9.1 s |
-| `favicon-check` | 8.6 s | `newtab-check` | 8.3 s |
-| `scale-check` | 6.6 s | `backend-abi-check` | 6.6 s |
-| `find-layer-check` | 5.8 s | `newtab-open-check` | 5.4 s |
-| `newtab-slot-check` | 5.2 s | `crash-report-check` | 4.9 s |
-| `agave-internal-page-check` | 4.9 s | `window-leak-check` | 4.1 s |
+| `zoom-check` | 28.0 s | `address-uiedit-check` | 21.3 s |
+| `navguard-check` | 13.5 s | `null-engine-check` | 12.2 s |
+| `shortcut-check` | 10.3 s | `shell-api-check` | 9.0 s |
+| `favicon-check` | 8.6 s | `newtab-check` | 7.6 s |
+| `backend-abi-check` | 6.5 s | `find-layer-check` | 6.0 s |
+| `newtab-open-check` | 5.4 s | `newtab-slot-check` | 5.3 s |
+| `agave-internal-page-check` | 4.9 s | `scale-check` | 4.8 s |
+| `crash-report-check` | 4.7 s | `window-leak-check` | 4.4 s |
 | `tab-close-slide-check` | 3.0 s | `startup-check` | 2.7 s |
-| `window-frame-check` | 2.7 s | `context-menu-check` | 2.5 s |
-| `page-input-check` | 2.4 s | `tabsearch-check` | 2.3 s |
-| `tabsearch-live-check` | 2.1 s | `settings-restore-check` | 2.1 s |
-| `settings-check` | 1.9 s | `inspect-check` | 1.9 s |
-| `page-layer-check` | 1.9 s | `boundary-check` | 1.8 s（静态，只起一次 pwsh） |
-| `last-tab-close-check` | 1.6 s | `layered-dib-check` | 1.2 s |
+| `window-frame-check` | 2.7 s | `context-menu-check` | 2.6 s |
+| `settings-check` | 2.5 s | `tabsearch-check` | 2.4 s |
+| `page-input-check` | 2.3 s | `tabsearch-live-check` | 2.1 s |
+| `settings-restore-check` | 2.0 s | `inspect-check` | 2.0 s |
+| `page-layer-check` | 2.0 s | `boundary-check` | 1.8 s（静态，只起一次 pwsh） |
+| `last-tab-close-check` | 1.7 s | `layered-dib-check` | 1.2 s |
 
 ## 备注
 

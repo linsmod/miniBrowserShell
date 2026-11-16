@@ -10,29 +10,30 @@
 输入用业务事件（`UiPointerEvent` / `UiKeyEvent` / `UiImeEvent` / `UiCommand`），
 不再让 `ui/` 或业务代码读 `WM_*`。
 
-## 现状（2026-11-16，P3a 之后核对）
+## 现状（2026-11-16，P3b 之后核对）
 
 | 文件 | 行数 | 含 `WM_` 的行 | 创建/捕获/显示窗口的调用 |
 |---|---|---|---|
-| `src/main.c` | 13,796 | 164 | 5（挂起提示框、探针窗口、handoff 窗口：P4/P5） |
-| `src/platform_win32.c` | 848 | 71 | 0（唯一持有 `BeginPaint`/`BitBlt`，也是唯一的鼠标翻译点） |
-| `src/platform_win32.h` | 115 | 10 | 0 |
-| `src/ui_tabsearch.c` | 1,616 | 17 | 4 |
+| `src/main.c` | 13,877 | 149 | 5（挂起提示框、探针窗口、handoff 窗口：P4/P5） |
+| `src/platform_win32.c` | 1,081 | 81 | 0（唯一持有 `BeginPaint`/`BitBlt`，也是唯一的消息翻译点 + 唯一的键表） |
+| `src/platform_win32.h` | 136 | 11 | 0 |
+| `src/ui_tabsearch.c` | 1,311 | 14 | 4（键已改走事件，剩下的 `WM_*` 是它自己的窗口过程） |
 | `src/ui_menu_host.c` | 633 | 13 | 5 |
 | `src/ui_dialog.c` | 544 | 10 | 5 |
+| `src/ui_textedit.c` | 481 | 0 | 0（键事件按 `UiKey`，不再 include `<windows.h>`） |
 | `src/ui_input.c` | 70 | 0 | 0（不再 include `<windows.h>`） |
 | `src/ui_chrome.c` | 1,019 | 0 | 1 |
 | `src/ui_inspect.c` | 227 | 1（注释） | 0 |
 
 已经干净的部分：`ui_paint.*`（命令录制）、`ui_chrome` / `ui_tabstrip` / `ui_toolbar` /
 `ui_findbar` / `ui_statusbar` / `ui_widgets`（收 `UiMouseEvent` + 时间戳参数）、
-`ui_surface` / `ui_focus` / `ui_ring` / `ui_shortcut` / `ui_anim`（纯数据）、
-`ui_input.*`（P3a 之后只有 `uiInputHitTest` 与 `uiMouseEventFromPointer`，零 Win32）。
+`ui_surface` / `ui_focus` / `ui_ring` / `ui_shortcut` / `ui_anim` / `ui_textedit`（纯数据 /
+纯模型）、`ui_input.*`（只有 `uiInputHitTest` 与 `uiMouseEventFromPointer`，零 Win32）。
 `ui_chrome.c` 剩下的那一处窗口调用在 `--ui-shot` 的离屏路径里，属于执行器，可留。
 
-已知的 `ui/` 残留（P3b/P4 消化，`tools/boundary-check.ps1` 记着上限）：`ui_textedit.c`
-的键处理仍然按 `VK_*` 分支（10 处），popup 三件套（tabsearch/menu/dialog）仍然有窗口与
-`WM_*`。
+已知的 `ui/` 残留（P4 消化，`tools/boundary-check.ps1` 记着上限）：popup 三件套
+（tabsearch/menu/menu_host/dialog）仍然有窗口过程、`SetCapture`/`SetFocus`/`WM_*`。
+`ui_dialog.c` 的按键已经借平台翻译（`platformKeyEvent`），这是 P4 把它搬进平台之前的过渡。
 
 `main.c` 里平台相关的大块（按搬迁顺序）：
 
@@ -99,8 +100,8 @@ P3 拆成两段，理由同 P2：鼠标和键盘共用的一条接缝（谁翻�
   - capture 策略留在业务（谁该在按下后继续收 move），机制是平台函数：
     `platformWindowCapture(hwnd, on)`（`SetCapture`/`ReleaseCapture` 的唯一调用点）。
   - 业务把 `UiPointerEvent` 交给 `uiMouseEventFromPointer`（`ui_input.c`，纯逻辑）转成
-    chrome 认的 `UiMouseEvent`；`UiPointerEvent` 新增 `held`（`UI_BUTTON_*`，按下期间
-    一直按住的键）与 `nonclient`（标题栏按钮那次按下），mods 与坐标不变量不变。
+    chrome 认的 `UiMouseEvent`。`UiPointerEvent` 新增 `nonclient`（标题栏按钮那次按下，
+    P3c 合并路由时删除；`held` 一度加过，P3b 按“状态不进事件”撤掉了——见下）。
   - 页面转发：view 的 ABI 仍然说 Win32（`agave_webview.h` ABI 3 明写如此），所以
     "事件→view 参数"的映射归平台：`platformPointerToView()`。业务只判断"这次该不该给
     页面"。
@@ -111,12 +112,34 @@ P3 拆成两段，理由同 P2：鼠标和键盘共用的一条接缝（谁翻�
     归零；`ui_input.c` 110 → 70 行、不再 include `<windows.h>`；`--ui-shot`
     `input-event-*` 换成 `input-pointer-*`（215 checks 不变）；全套 30/30 绿（40.1 s，
     新增 `boundary-check`）。
-- **P3b（未开始，键盘）**：`WM_KEYDOWN`/`WM_KEYUP`/`WM_CHAR` → `UiKeyEvent`（VK→`UiKey`
-  表在平台层）；字段编辑、快捷键表、页面转发、`WinMain` 的 pre-dispatch 全收 `UiKeyEvent`；
-  业务里的 `GetKeyState(VK_*)` 换成 `event.mods`。注意 `ui_textedit.c` 的键处理现在按
-  `VK_*` 分支（10 处），P3b 也要把它换成 `UiKey`，否则 `ui/` 仍在说虚拟键。
-  验收：`shortcut-check`、`address-uiedit-check`、`page-input-check` 绿；
-  `boundary-check` 的 `ui_textedit.c` 上限降到 0。
+- **P3b（已完成，2026-11-16）**：键盘。
+  - `UiKey` 从“命令键 + `UI_KEY_CHAR`”改成**完整物理键空间**（字母/数字/标点位/小键盘/
+    24 个功能键/修饰键/浏览器与多媒体键/IME 键，对齐标准的 `KeyboardEvent.code`）。
+    字符是 `UiKeyEvent::text`，`typed` 区分“文字输入”与“按键”。这样小键盘 `+` 与主键区
+    `=` 是两个键（快捷键表里两条绑定都在），F13/多媒体键也照旧到页面——抽象不再吃掉标准。
+  - 平台侧 `kPlatformKeys[]` 是**一张表两个方向**（`platformKeyFromVk`/`platformVkFromKey`），
+    所以不存在正反表漂移，也不需要把虚拟键塞进业务事件（曾考虑过的 `native` 字段与
+    “一次分发”的 scratch 都不必要）。`platformKeyModelOk()` 自检：每个 `UiKey` 恰好一行、
+    没有两个键共用一个 VK、没有枚举缺行；`--ui-shot` 只断言这个布尔值，断言里不出现 VK。
+  - `platformKeyEvent` 把 `WM_KEYDOWN/UP`、`WM_SYS*`、`WM_CHAR`、`WM_IME_CHAR` 翻成事件；
+    `platformKeyToView` 反向给出 view ABI 的 `(msg, vk)`，无损（小键盘保真）。
+  - 消费方全部换事件：`addressFieldKey`/`findFieldKey`/`pageForwardKey`/`uiTextEditKey`
+    （`ui_textedit.c` 不再有 `windows.h`）/`uiShortcutFind(list, count, &event)`/
+    `uiTabSearchKey(&event)`/`WinMain` 的 pre-dispatch。业务里的 `GetKeyState` 全部消失，
+    `mods` 来自事件。
+  - `held` 撤销：按钮状态是输入**状态**，平台在翻译时记 `g_pointerKeys`（来自消息的
+    `MK_*`），只给 `platformPointerToView` 用；测试注入原语自己维护假按钮状态。
+  - 注入：`platformWindowPostKey`；`AGB_TEST_KEY` 现在讲 `UiKey`（`tab`/`f5`/`T`），
+    `AGB_TEST_MODS` 走 `platformModifiersForce`（平台侧惰性开关）。
+  - 顺带修掉一个真缺陷：以前只有 `WM_KEYDOWN` 会查快捷键表，而 Alt+键在 Windows 上是
+    `WM_SYSKEYDOWN`，`alt+left`/`alt+right` 因此从来没触发过；现在任何按下都查。
+  - 结果：`main.c` 13,796 → 13,877 行（删键盘分支，但平台表/翻译进来的是 `platform_win32.c`
+    848 → 1,081）；`main.c` 的 `WM_*` 行 164 → 149；`ui_textedit.c` 的边界符号 10 → 0；
+    `ui_tabsearch.c` 32 → 15；`--ui-shot` 215 → 220 checks；全套 30/30 绿。
+- **P3c（未开始）**：把 `uiInputHitTest` 接成线上唯一路由（现在它只有 `--ui-shot` 的
+  断言，线上仍是 `shellPointer` 里的 if 链，两套规则）。接上之后 `UiPointerEvent::nonclient`
+  可以删除——“这次按下归谁”由命中链回答，而不是事件自己带标签；`uiMouseEventFromPointer`
+  也随之改由命中结果驱动。
 
 ### 测试能力归属
 
@@ -213,8 +236,9 @@ pwsh -File tools\platform-split.ps1 -Source temp\funcmap\main-pre-pX.c
 | P1 事件契约 | 完成（2026-11-16）：`src/ui_event.h`（`UiPointerKind/Event`、`UiKey/Event`、`UiImePhase/Event`、`UI_MOD_*` 唯一定义）；`ui_shortcut.h` 改为 include 它，`ui_input.h` 的 `UiInputEvent`/`UiInputKind` 删除，`uiInputEventFromMouse` 直接产出 `UiPointerEvent`；`--ui-shot` 的 `input-event-*` 断言改用新名。全套 29/29 绿 |
 | P2a 窗口类/过程/paint | 完成（2026-11-16）：新增 `src/platform_win32.{h,c}`（`ShellPlatformOps` 十个回调 + `platformClassRegister`/`platformWindowCreate`/`platformWindowDump`/`platformWindowApplyFrame`/`platformWindowUpdateRegion`/`platformFrameBorder`/`platformWindowUser`）；`main.c` 交回调、`GWLP_USERDATA` 归平台（`platformWindowUser` 用 HWND 表校验，不解析别人的窗口数据）。搬走 13 个函数 / 1,404 行，`main.c` 17,092 → 13,884。`WM_NCHITTEST` 拆成「边框（平台）+ 标题栏按钮/拖拽区（`shellHitTest`）」。全套 29/29 绿（43.7 s），`--ui-shot` 215 checks 不变 |
 | P2b 消息分支 | 未开始：输入/IME/定时器/WinMain 循环，被 P3/P4/P5 吃掉（见 P2 节） |
-| P3a 鼠标 | 完成（2026-11-16）：`platformMouseMessage`（`platform_win32.c`）把鼠标/非客户区/滚轮消息翻成 `UiPointerEvent`，新增 `ShellPlatformOps::pointer` 与 `captureLost`、`platformWindowCapture`、`platformPointerToView`、`platformWindowPostPointer`、`platformCursorInClient/Window`。`UiPointerEvent` 加 `held`/`nonclient`。`main.c` 交出新回调 `shellPointer`（地址栏 → 查找栏 → 页面 → chrome 的顺序不变），删掉 11 个鼠标分支与 `cursorInClient/Window`；`ui_input.c` 删 `uiInputEventFromMouse`（不再 include `<windows.h>`），只留 `uiHitTest` + `uiMouseEventFromPointer`。`--ui-shot` 的 `input-event-*`（断言 WM→事件）删除，换成 `input-pointer-*` 事件级断言，215 checks 不变。新增 `tools/boundary-check.ps1` 棘轮并进 `test-all`。全套 30/30 绿（40.1 s） |
-| P3b 键盘 | 未开始：`UiKeyEvent` + VK 表，`ui_textedit.c` 一起换 |
+| P3a 鼠标 | 完成（2026-11-16）：`platformMouseMessage`（`platform_win32.c`）把鼠标/非客户区/滚轮消息翻成 `UiPointerEvent`，新增 `ShellPlatformOps::pointer` 与 `captureLost`、`platformWindowCapture`、`platformPointerToView`、`platformWindowPostPointer`、`platformCursorInClient/Window`。`UiPointerEvent` 加 `nonclient`（`held` 在 P3b 撤销）。`main.c` 交出新回调 `shellPointer`（地址栏 → 查找栏 → 页面 → chrome 的顺序不变），删掉 11 个鼠标分支与 `cursorInClient/Window`；`ui_input.c` 删 `uiInputEventFromMouse`（不再 include `<windows.h>`），只留 `uiHitTest` + `uiMouseEventFromPointer`。`--ui-shot` 的 `input-event-*`（断言 WM→事件）删除，换成 `input-pointer-*` 事件级断言，215 checks 不变。新增 `tools/boundary-check.ps1` 棘轮并进 `test-all`。全套 30/30 绿（40.1 s） |
+| P3b 键盘 | 完成（2026-11-16）：`UiKey` 改为完整物理键空间（对齐 `KeyboardEvent.code`，小键盘/24 个功能键/多媒体键都在）；`UiKeyEvent { key, text, mods, down, typed }`；平台一张 `kPlatformKeys` 表双向查（`platformKeyFromVk`/`platformVkFromKey`）+ `platformKeyModelOk()` 自检；`platformKeyEvent`/`platformKeyToView`/`platformWindowPostKey`/`platformModifiersForce`。消费方全部换事件：字段、页面转发、`uiTextEditKey`、`uiShortcutFind`、`uiTabSearchKey`、`WinMain` pre-dispatch、`ui_dialog` 的按键。业务里 `GetKeyState` 归零；`held` 撤销（平台 `g_pointerKeys`）。顺带修好 Alt+键：`WM_SYSKEYDOWN` 之前不查快捷键表，`alt+left/right` 从未生效。`--ui-shot` 220 checks；`ui_textedit.c` 边界符号 10 → 0，`ui_tabsearch.c` 32 → 15；全套 30/30 绿 |
+| P3c 路由合并 | 未开始：把 `uiInputHitTest` 接成线上唯一路由，删 `UiPointerEvent::nonclient` |
 | P4 IME/剪贴板/DPI/光标 + popup 窗口收口 | 未开始 |
 | P5 定时器/探针/handoff | 未开始 |
 

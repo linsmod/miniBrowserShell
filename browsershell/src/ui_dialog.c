@@ -17,6 +17,10 @@
 #include "ui_paint_gdiplus.h"
 #include "ui_textedit.h"
 #include "agb_log.h"
+/* Transitional (P4): this popup's window procedure moves into the platform, and
+ * until then it borrows the platform's key translation instead of switching on
+ * virtual keys itself. */
+#include "platform_win32.h"
 
 #define UI_DIALOG_CLASS L"AgaveShellDialogPopup"
 /* Private: the popup closes itself from a message (never from a mouse handler). */
@@ -328,32 +332,40 @@ static LRESULT CALLBACK dialogProc(HWND hwnd, UINT message, WPARAM wParam,
     case WM_LBUTTONUP:
         return 0;
 
-    case WM_CHAR:
-        if (d->kind == 2 && wParam >= 32) {
-            if (uiTextEditKey(&d->edit, 0, (unsigned)wParam, 0, 0) ==
-                UI_TEXTEDIT_ACTION_CHANGED)
-                dialogRender(d);
-        }
-        return 0;
+    case WM_CHAR: {
+        /* The key contract is the platform's (ui_event.h): borrow its
+         * translation instead of switching on VK_* here. P4 moves this window
+         * procedure into platform_win32.c; until then the popup asks. */
+        UiKeyEvent key;
 
-    case WM_KEYDOWN:
-        if (wParam == VK_ESCAPE) {
+        platformKeyEvent(WM_CHAR, wParam, lParam, &key);
+
+        if (d->kind == 2 &&
+            uiTextEditKey(&d->edit, UI_KEY_NONE, key.text, key.mods) ==
+                UI_TEXTEDIT_ACTION_CHANGED)
+            dialogRender(d);
+        return 0;
+    }
+
+    case WM_KEYDOWN: {
+        UiKeyEvent key;
+
+        platformKeyEvent(WM_KEYDOWN, wParam, lParam, &key);
+
+        if (key.key == UI_KEY_ESCAPE) {
             dialogDismiss(d, 0);
             return 0;
         }
-        if (wParam == VK_RETURN) {
+        if (key.key == UI_KEY_ENTER) {
             dialogDismiss(d, 1);
             return 0;
         }
-        if (d->kind == 2) {
-            int ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-            int shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-
-            if (uiTextEditKey(&d->edit, (int)wParam, 0, ctrl, shift) !=
+        if (d->kind == 2 &&
+            uiTextEditKey(&d->edit, key.key, 0, key.mods) !=
                 UI_TEXTEDIT_ACTION_NONE)
-                dialogRender(d);
-        }
+            dialogRender(d);
         return 0;
+    }
 
     case WM_ACTIVATEAPP:
         if (!wParam)

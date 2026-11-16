@@ -15,6 +15,7 @@
 #define AGAVE_UI_TEXTEDIT_H
 
 #include "ui_widgets.h"
+#include "ui_event.h"     /* UiKey, UI_MOD_* */
 
 #define UI_TEXTEDIT_CAP 4096   /* bytes, NUL included */
 #define UI_TEXTEDIT_COMP 256   /* IME composition string, bytes */
@@ -89,11 +90,12 @@ typedef enum {
     UI_TEXTEDIT_ACTION_PASTE       /* Ctrl+V: caller inserts the clipboard */
 } UiTextEditAction;
 
-/* Maps one key press onto the model. `vk` is a Win32 virtual key for command
- * keys, or 0 with `codepoint` for text input (the shell decodes WM_CHAR).
- * Clipboard actions are reported, not performed: the shell owns the clipboard. */
-UiTextEditAction uiTextEditKey(UiTextEdit* edit, int vk, unsigned codepoint,
-                               int ctrl, int shift);
+/* Maps one key event onto the model. `key` is the physical key (ui_event.h);
+ * UI_KEY_NONE with `text` is characters to insert, which is what the shell
+ * passes for a typed message. `mods` is UI_MOD_*. Clipboard actions are
+ * reported, not performed: the shell owns the clipboard. */
+UiTextEditAction uiTextEditKey(UiTextEdit* edit, UiKey key, unsigned text,
+                               unsigned mods);
 
 /* Paints the field inside `box`: selection, text (or `placeholder` when empty),
  * then the caret when `caret_visible` (the caller owns the blink phase). The
