@@ -78,10 +78,14 @@ typedef struct ShellPlatformOps {
      * ScreenToClient stay on this side. DEFAULT leaves the cursor alone. */
     int (*cursor)(void* user, HWND hwnd, int x, int y);
 
-    /* Messages this layer does not own yet: WM_TIMER (P5 turns it into a tick
-     * callback), WM_COMMAND, posted app messages, the remaining activation/DPI
-     * branches. Returns 1 when the shell consumed the message (the platform
-     * then skips DefWindowProc). */
+    /* A timer armed with platformTimerStart on this window: the id is the one
+     * the shell passed. The platform translates WM_TIMER into this and never
+     * lets the message reach `message`; 1 = consumed. */
+    int (*tick)(void* user, HWND hwnd, unsigned id);
+
+    /* Messages this layer does not own yet: WM_COMMAND, posted app messages,
+     * the remaining activation/DPI branches. Returns 1 when the shell consumed
+     * the message (the platform then skips DefWindowProc). */
     int (*message)(void* user, HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
                    LRESULT* result);
 

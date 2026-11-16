@@ -2768,7 +2768,7 @@ static void closeTab(int index)
 
     /* Deferred close of the active tab: hand the selection to the neighbour
      * right away, let the strip paint this tab collapsing, and remove it when
-     * that animation ends (WM_TIMER below). The page keeps rendering during it,
+     * that animation ends (the timer tick below). The page keeps rendering during it,
      * and there is no ghost to bookkeep: the tab is still in the model. */
     if (wasActive && g_closePending < 0 &&
         index < UI_MAX_TABS && CHROME->tabstrip.tab[index].w > 0) {
@@ -5725,7 +5725,7 @@ static void createTab(const char* url)
  * answered. */
 #define NAV_GUARD_TIMER        2
 /* Headless regression hooks (AGB_TEST_CLOSE_TAB_MS / AGB_TEST_CLOSE_CHIP): the
- * timers are handled with the other WM_TIMER cases below. */
+ * timers are handled by shellWindowTick() below. */
 #define TEST_CLOSE_TAB_TIMER   3
 #define TEST_SLIDE_END_TIMER   4
 /* AGB_TEST_NEW_TAB_MS: opens a tab with createTab() (what Ctrl+T and "+" call)
@@ -8411,6 +8411,336 @@ static void onChromeFocusField(void* user, int field)
     }
 }
 
+/* Timer ticks: the platform (platform_win32.c) intercepts WM_TIMER and hands
+ * the shell the id it armed with platformTimerStart, so the message never
+ * reaches the message switch below. */
+static int shellWindowTick(void* user, HWND hwnd, unsigned id)
+{
+    (void)user;
+
+        if (id == TEST_TAB_SEARCH_TIMER) {
+            platformTimerStop(hwnd, TEST_TAB_SEARCH_TIMER);
+            tabSearchClickTest();
+            return 0;
+        }
+
+        if (id == TEST_CHROME_SHOT_TIMER) {
+            platformTimerStop(hwnd, TEST_CHROME_SHOT_TIMER);
+
+            /* Chrome only, or the whole composited surface (chrome, page,
+             * overlays): the platform owns the DIB the dump paints into. */
+            platformWindowDump(hwnd, g_testChromeShot, g_testShellSurface);
+
+            return 0;
+        }
+
+        if (id == TEST_HOST_ACTION_TIMER) {
+            Tab* tab = &g_tabs[g_activeTab];
+            char message[512];
+            ShellWindow* previous = g_cur;
+
+            platformTimerStop(hwnd, TEST_HOST_ACTION_TIMER);
+
+            _snprintf(message, sizeof(message), "host:action:0:%s", g_testHostAction);
+            message[sizeof(message) - 1] = 0;
+
+            if (tab->used && tab->view) {
+                agbLog(AGB_LOG_SHELL, "test: host action %s (pid=%lu)",
+                       g_testHostAction, (unsigned long)GetCurrentProcessId());
+                onPageMessage(tab->view, message, tab);
+            }
+
+            g_cur = previous;
+            return 0;
+        }
+
+        if (id == TEST_PAGE_INPUT_TIMER) {
+            UiRect content = CHROME->content;
+            int x = content.x + content.w / 2;
+            int y = content.y + content.h / 2;
+            const char* keys = g_testPageKeys;
+
+            platformTimerStop(hwnd, TEST_PAGE_INPUT_TIMER);
+
+            agbLog(AGB_LOG_SHELL, "test: page click at %d,%d (pid=%lu)", x, y,
+                   (unsigned long)GetCurrentProcessId());
+
+            shellTestClick(hwnd, x, y);
+
+            for (; keys && *keys; ++keys)
+                PostMessageA(hwnd, WM_CHAR, (WPARAM)(unsigned char)*keys, 1);
+
+            return 0;
+        }
+
+        if (id == TEST_MENU_OPEN_TIMER) {
+            platformTimerStop(hwnd, TEST_MENU_OPEN_TIMER);
+            menuTestOpen();
+            return 0;
+        }
+
+        if (id == STATUS_HIDE_TIMER) {
+            Tab* tab = &g_tabs[g_activeTab];
+
+            platformTimerStop(hwnd, STATUS_HIDE_TIMER);
+
+            /* Only clear the message this timer belongs to: the user may have
+             * hovered a link since, and that bubble has its own reason to live. */
+            if (tab->used && strcmp(tab->status, g_popupText) == 0) {
+                tab->status[0] = 0;
+                g_popupText[0] = 0;
+                g_popupKind = 0;
+                updateStatus();
+            }
+
+            return 0;
+        }
+
+        if (id == CHROME_ANIM_TIMER) {
+            if (!uiChromeTick(CHROME, (unsigned)GetTickCount64()))
+                platformTimerStop(hwnd, CHROME_ANIM_TIMER);
+
+            /* invalidateChromeDirty() consumes the dirty union itself. Calling
+             * uiChromeTakeDirty() here first would swallow the frame: the tick
+             * advanced, nothing repainted, and hover-in looked dead. */
+            invalidateChromeDirty(hwnd);
+
+            if (uiChromeCloseFinished(CHROME)) {
+                int pending = g_closePending;
+
+                g_closePending = -1;
+                uiChromeEndCloseTab(CHROME);
+
+                if (pending >= 0)
+                    closeTab(pending);
+            }
+
+            return 0;
+        }
+
+        /* A cold tab switch is waiting for its warm-up frame (see
+         * switchTabWarm): finish as soon as it lands, or give up after the
+         * timeout so a hung page cannot swallow the click. */
+        if (id == WARM_TAB_TIMER) {
+            int index = g_warmTab;
+
+            if (index < 0 || index >= MAX_TABS || !g_tabs[index].used) {
+                cancelWarmSwitch();
+                return 0;
+            }
+
+            if ((g_tabs[index].view &&
+                 agave_webview_has_frame(g_tabs[index].view)) ||
+                GetTickCount() - g_warmSince > WARM_TAB_TIMEOUT_MS)
+                finishWarmSwitch();
+
+            return 0;
+        }
+
+        /* A navigation the engine never picked up: rebuild the control. */
+        if (id == NAV_GUARD_TIMER) {
+            navGuardTick();
+            return 0;
+        }
+
+        if (id == TEST_CLOSE_TAB_TIMER) {
+            const char* chip = getenv("AGB_TEST_CLOSE_CHIP");
+
+            platformTimerStop(hwnd, TEST_CLOSE_TAB_TIMER);
+
+            if (chip && chip[0]) {
+                /* Synthetic "click on the active tab's X", repeatable: the slide
+                 * must survive several closes in a row. The real pointer is
+                 * never moved. */
+                int left = g_testCloseLeft > 0 ? g_testCloseLeft : atoi(chip);
+
+                if (left < 1)
+                    left = 1;
+
+                if (CHROME->tabstrip.close[g_activeTab].w > 0) {
+                    UiRect chipRect = CHROME->tabstrip.close[g_activeTab];
+
+                    g_testCursor.x = chipRect.x + chipRect.w / 2;
+                    g_testCursor.y = chipRect.y + chipRect.h / 2;
+                    g_testCursorSet = 1;
+                    agbLog(AGB_LOG_SHELL, "test: fake cursor on close chip %d,%d",
+                           g_testCursor.x, g_testCursor.y);
+                }
+
+                agbLog(AGB_LOG_SHELL, "test: closing tab %d from its X", g_activeTab);
+                closeTab(g_activeTab);
+
+                g_testCloseLeft = --left;
+
+                if (left > 0 && countUsedTabs() > 1)
+                    platformTimerStart(hwnd, TEST_CLOSE_TAB_TIMER, 400);
+                else
+                    platformTimerStart(hwnd, TEST_SLIDE_END_TIMER, 400);
+                return 0;
+            }
+
+            agbLog(AGB_LOG_SHELL, "test: closing the active tab (fetch may be in flight)");
+            closeTab(g_activeTab);
+
+            if (g_testCursorSet)
+                platformTimerStart(hwnd, TEST_SLIDE_END_TIMER, 400);
+            return 0;
+        }
+
+        if (id == TEST_SHORTCUT_TIMER) {
+            UiKeyEvent key;
+
+            platformTimerStop(hwnd, TEST_SHORTCUT_TIMER);
+
+            if (g_testKey == UI_KEY_NONE)
+                return 0;
+
+            memset(&key, 0, sizeof(key));
+            key.key = g_testKey;
+            key.down = 1;
+
+            agbLog(AGB_LOG_SHELL,
+                   "test: posting key %d (pid=%lu)", (int)g_testKey,
+                   (unsigned long)GetCurrentProcessId());
+            platformWindowPostKey(hwnd, &key);
+            return 0;
+        }
+
+        if (id == TEST_DIALOG_TIMER) {
+            platformTimerStop(hwnd, TEST_DIALOG_TIMER);
+            agbLog(AGB_LOG_SHELL, "test: cancelling the host dialog (pid=%lu)",
+                   (unsigned long)GetCurrentProcessId());
+            shellDialogCancel();
+            return 0;
+        }
+
+        if (id == TEST_MENU_TIMER) {
+            platformTimerStop(hwnd, TEST_MENU_TIMER);
+            agbLog(AGB_LOG_SHELL, "test: cancelling the host menu (pid=%lu)",
+                   (unsigned long)GetCurrentProcessId());
+            shellMenuCancel();
+            return 0;
+        }
+
+        if (id == TEST_NULL_DUMP_TIMER) {
+            const char* path = getenv("AGB_TEST_NULL_DUMP");
+
+            platformTimerStop(hwnd, TEST_NULL_DUMP_TIMER);
+
+            if (path && path[0])
+                dumpNullSurface(path);
+
+            return 0;
+        }
+
+        if (id == TEST_UI_EDIT_TIMER) {
+            ShellWindow* win = g_cur;
+            int i;
+
+            platformTimerStop(hwnd, TEST_UI_EDIT_TIMER);
+
+            if (!win)
+                return 0;
+
+            agbLog(AGB_LOG_SHELL, "test: ui-edit start (pid=%lu)",
+                   (unsigned long)GetCurrentProcessId());
+
+            /* Find-field run: open/focus that field only (the bar is opened by
+             * AGB_SHELL_FIND at startup), type, Enter. */
+            if (g_testFindText[0]) {
+                agbLog(AGB_LOG_SHELL, "test: find typing %s (pid=%lu)",
+                       g_testFindText, (unsigned long)GetCurrentProcessId());
+
+                focusFindField(win);
+
+                for (i = 0; g_testFindText[i]; ++i)
+                    PostMessageA(hwnd, WM_CHAR,
+                                 (WPARAM)(unsigned char)g_testFindText[i], 0);
+
+                PostMessageA(hwnd, WM_KEYDOWN, VK_RETURN, 0);
+                return 0;
+            }
+
+            focusAddressField(win);
+
+            /* AGB_TEST_UI_EDIT_CLICK=1: click the right end of the pill first,
+             * so the typed text is appended at the caret the click placed
+             * instead of replacing the selected URL. */
+            if (getenv("AGB_TEST_UI_EDIT_CLICK")) {
+                UiRect pill = CHROME->toolbar.address;
+
+                shellTestClick(hwnd, pill.x + pill.w - 60, pill.y + pill.h / 2);
+            }
+
+            /* AGB_TEST_UI_EDIT_COMPOSE=<ascii>: drive the composition path the
+             * WM_IME_* handler uses (no IME in a headless run). */
+            {
+                const char* compose = getenv("AGB_TEST_UI_EDIT_COMPOSE");
+
+                if (compose && compose[0]) {
+                    addressFieldComposition(win, compose, 0);
+                    addressFieldComposition(win, compose, 1);
+                }
+            }
+
+            for (i = 0; g_testUiEditText[i]; ++i)
+                PostMessageA(hwnd, WM_CHAR,
+                             (WPARAM)(unsigned char)g_testUiEditText[i], 0);
+
+            /* AGB_TEST_UI_EDIT_DRAG=1: press inside the pill and drag to its
+             * right end. This is the path that once crashed GDI+ in
+             * uiTextEditDrag -> measurePrefix (issues/INDEX.md). */
+            if (getenv("AGB_TEST_UI_EDIT_DRAG")) {
+                UiRect pill = CHROME->toolbar.address;
+                int y = pill.y + pill.h / 2;
+                int x0 = pill.x + 12;
+                int x1 = pill.x + pill.w - 20;
+                int step;
+
+                shellTestPointer(hwnd, UI_POINTER_MOVE, 0, x0, y);
+                shellTestPointer(hwnd, UI_POINTER_DOWN, 1, x0, y);
+
+                for (step = 1; step <= 12; ++step) {
+                    int x = x0 + (x1 - x0) * step / 12;
+
+                    shellTestPointer(hwnd, UI_POINTER_MOVE, 0, x, y);
+                }
+
+                shellTestPointer(hwnd, UI_POINTER_UP, 1, x1, y);
+                agbLog(AGB_LOG_SHELL, "test: address drag %d->%d (pid=%lu)", x0, x1,
+                       (unsigned long)GetCurrentProcessId());
+            }
+
+            if (!getenv("AGB_TEST_UI_EDIT_NO_SUBMIT"))
+                PostMessageA(hwnd, WM_KEYDOWN, VK_RETURN, 0);
+            return 0;
+        }
+
+        if (id == TEST_NEW_TAB_TIMER) {
+            platformTimerStop(hwnd, TEST_NEW_TAB_TIMER);
+            agbLog(AGB_LOG_SHELL,
+                   "test: opening a new tab (createTab path, Ctrl+T / +)");
+            createTab(NEW_TAB_URL);
+            return 0;
+        }
+
+        if (id == TEST_SLIDE_END_TIMER) {
+            UiRect host = CHROME->tabstrip.rect;
+
+            platformTimerStop(hwnd, TEST_SLIDE_END_TIMER);
+            g_testCursor.x = host.x + 20;
+            g_testCursor.y = host.y + host.h + 30;
+            agbLog(AGB_LOG_SHELL, "test: fake cursor leaves the tab strip %d,%d",
+                   g_testCursor.x, g_testCursor.y);
+            shellTestPointer(hwnd, UI_POINTER_MOVE, 0, g_testCursor.x,
+                             g_testCursor.y);
+            return 0;
+        }
+
+    return 0;
+}
+
+
 static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam,
                                        LPARAM lParam);
 static void    shellResize(void* user, HWND hwnd, int width, int height,
@@ -8426,7 +8756,8 @@ static int     shellDestroying(void* user);
  * Transitional shape: the body still ends in DefWindowProcA and reports
  * "consumed" on those paths, so this slice moves the window procedure and the
  * paint path without changing any message semantics. The remaining cases leave
- * one at a time (P3 input, P4 IME/DPI, P5 timers/probes). */
+ * one at a time (P3 input, P4 IME/DPI, P5 probes/handoff; timers left in
+ * P5b-1 and now arrive as ShellPlatformOps::tick). */
 static int shellWindowMessage(void* user, HWND hwnd, UINT message, WPARAM wParam,
                               LPARAM lParam, LRESULT* result)
 {
@@ -8630,327 +8961,6 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
         if (!wParam && shellTabSearchIsOpen() && !g_shellHidden) {
             agbLog(AGB_LOG_SHELL, "tab search closed: application deactivated");
             closeTabSearchPopup();
-        }
-        break;
-
-    case WM_TIMER:
-        if (wParam == TEST_TAB_SEARCH_TIMER) {
-            platformTimerStop(hwnd, TEST_TAB_SEARCH_TIMER);
-            tabSearchClickTest();
-            return 0;
-        }
-
-        if (wParam == TEST_CHROME_SHOT_TIMER) {
-            platformTimerStop(hwnd, TEST_CHROME_SHOT_TIMER);
-
-            /* Chrome only, or the whole composited surface (chrome, page,
-             * overlays): the platform owns the DIB the dump paints into. */
-            platformWindowDump(hwnd, g_testChromeShot, g_testShellSurface);
-
-            return 0;
-        }
-
-        if (wParam == TEST_HOST_ACTION_TIMER) {
-            Tab* tab = &g_tabs[g_activeTab];
-            char message[512];
-            ShellWindow* previous = g_cur;
-
-            platformTimerStop(hwnd, TEST_HOST_ACTION_TIMER);
-
-            _snprintf(message, sizeof(message), "host:action:0:%s", g_testHostAction);
-            message[sizeof(message) - 1] = 0;
-
-            if (tab->used && tab->view) {
-                agbLog(AGB_LOG_SHELL, "test: host action %s (pid=%lu)",
-                       g_testHostAction, (unsigned long)GetCurrentProcessId());
-                onPageMessage(tab->view, message, tab);
-            }
-
-            g_cur = previous;
-            return 0;
-        }
-
-        if (wParam == TEST_PAGE_INPUT_TIMER) {
-            UiRect content = CHROME->content;
-            int x = content.x + content.w / 2;
-            int y = content.y + content.h / 2;
-            const char* keys = g_testPageKeys;
-
-            platformTimerStop(hwnd, TEST_PAGE_INPUT_TIMER);
-
-            agbLog(AGB_LOG_SHELL, "test: page click at %d,%d (pid=%lu)", x, y,
-                   (unsigned long)GetCurrentProcessId());
-
-            shellTestClick(hwnd, x, y);
-
-            for (; keys && *keys; ++keys)
-                PostMessageA(hwnd, WM_CHAR, (WPARAM)(unsigned char)*keys, 1);
-
-            return 0;
-        }
-
-        if (wParam == TEST_MENU_OPEN_TIMER) {
-            platformTimerStop(hwnd, TEST_MENU_OPEN_TIMER);
-            menuTestOpen();
-            return 0;
-        }
-
-        if (wParam == STATUS_HIDE_TIMER) {
-            Tab* tab = &g_tabs[g_activeTab];
-
-            platformTimerStop(hwnd, STATUS_HIDE_TIMER);
-
-            /* Only clear the message this timer belongs to: the user may have
-             * hovered a link since, and that bubble has its own reason to live. */
-            if (tab->used && strcmp(tab->status, g_popupText) == 0) {
-                tab->status[0] = 0;
-                g_popupText[0] = 0;
-                g_popupKind = 0;
-                updateStatus();
-            }
-
-            return 0;
-        }
-
-        if (wParam == CHROME_ANIM_TIMER) {
-            if (!uiChromeTick(CHROME, (unsigned)GetTickCount64()))
-                platformTimerStop(hwnd, CHROME_ANIM_TIMER);
-
-            /* invalidateChromeDirty() consumes the dirty union itself. Calling
-             * uiChromeTakeDirty() here first would swallow the frame: the tick
-             * advanced, nothing repainted, and hover-in looked dead. */
-            invalidateChromeDirty(hwnd);
-
-            if (uiChromeCloseFinished(CHROME)) {
-                int pending = g_closePending;
-
-                g_closePending = -1;
-                uiChromeEndCloseTab(CHROME);
-
-                if (pending >= 0)
-                    closeTab(pending);
-            }
-
-            return 0;
-        }
-
-        /* A cold tab switch is waiting for its warm-up frame (see
-         * switchTabWarm): finish as soon as it lands, or give up after the
-         * timeout so a hung page cannot swallow the click. */
-        if (wParam == WARM_TAB_TIMER) {
-            int index = g_warmTab;
-
-            if (index < 0 || index >= MAX_TABS || !g_tabs[index].used) {
-                cancelWarmSwitch();
-                return 0;
-            }
-
-            if ((g_tabs[index].view &&
-                 agave_webview_has_frame(g_tabs[index].view)) ||
-                GetTickCount() - g_warmSince > WARM_TAB_TIMEOUT_MS)
-                finishWarmSwitch();
-
-            return 0;
-        }
-
-        /* A navigation the engine never picked up: rebuild the control. */
-        if (wParam == NAV_GUARD_TIMER) {
-            navGuardTick();
-            return 0;
-        }
-
-        if (wParam == TEST_CLOSE_TAB_TIMER) {
-            const char* chip = getenv("AGB_TEST_CLOSE_CHIP");
-
-            platformTimerStop(hwnd, TEST_CLOSE_TAB_TIMER);
-
-            if (chip && chip[0]) {
-                /* Synthetic "click on the active tab's X", repeatable: the slide
-                 * must survive several closes in a row. The real pointer is
-                 * never moved. */
-                int left = g_testCloseLeft > 0 ? g_testCloseLeft : atoi(chip);
-
-                if (left < 1)
-                    left = 1;
-
-                if (CHROME->tabstrip.close[g_activeTab].w > 0) {
-                    UiRect chipRect = CHROME->tabstrip.close[g_activeTab];
-
-                    g_testCursor.x = chipRect.x + chipRect.w / 2;
-                    g_testCursor.y = chipRect.y + chipRect.h / 2;
-                    g_testCursorSet = 1;
-                    agbLog(AGB_LOG_SHELL, "test: fake cursor on close chip %d,%d",
-                           g_testCursor.x, g_testCursor.y);
-                }
-
-                agbLog(AGB_LOG_SHELL, "test: closing tab %d from its X", g_activeTab);
-                closeTab(g_activeTab);
-
-                g_testCloseLeft = --left;
-
-                if (left > 0 && countUsedTabs() > 1)
-                    platformTimerStart(hwnd, TEST_CLOSE_TAB_TIMER, 400);
-                else
-                    platformTimerStart(hwnd, TEST_SLIDE_END_TIMER, 400);
-                return 0;
-            }
-
-            agbLog(AGB_LOG_SHELL, "test: closing the active tab (fetch may be in flight)");
-            closeTab(g_activeTab);
-
-            if (g_testCursorSet)
-                platformTimerStart(hwnd, TEST_SLIDE_END_TIMER, 400);
-            return 0;
-        }
-
-        if (wParam == TEST_SHORTCUT_TIMER) {
-            UiKeyEvent key;
-
-            platformTimerStop(hwnd, TEST_SHORTCUT_TIMER);
-
-            if (g_testKey == UI_KEY_NONE)
-                return 0;
-
-            memset(&key, 0, sizeof(key));
-            key.key = g_testKey;
-            key.down = 1;
-
-            agbLog(AGB_LOG_SHELL,
-                   "test: posting key %d (pid=%lu)", (int)g_testKey,
-                   (unsigned long)GetCurrentProcessId());
-            platformWindowPostKey(hwnd, &key);
-            return 0;
-        }
-
-        if (wParam == TEST_DIALOG_TIMER) {
-            platformTimerStop(hwnd, TEST_DIALOG_TIMER);
-            agbLog(AGB_LOG_SHELL, "test: cancelling the host dialog (pid=%lu)",
-                   (unsigned long)GetCurrentProcessId());
-            shellDialogCancel();
-            return 0;
-        }
-
-        if (wParam == TEST_MENU_TIMER) {
-            platformTimerStop(hwnd, TEST_MENU_TIMER);
-            agbLog(AGB_LOG_SHELL, "test: cancelling the host menu (pid=%lu)",
-                   (unsigned long)GetCurrentProcessId());
-            shellMenuCancel();
-            return 0;
-        }
-
-        if (wParam == TEST_NULL_DUMP_TIMER) {
-            const char* path = getenv("AGB_TEST_NULL_DUMP");
-
-            platformTimerStop(hwnd, TEST_NULL_DUMP_TIMER);
-
-            if (path && path[0])
-                dumpNullSurface(path);
-
-            return 0;
-        }
-
-        if (wParam == TEST_UI_EDIT_TIMER) {
-            ShellWindow* win = g_cur;
-            int i;
-
-            platformTimerStop(hwnd, TEST_UI_EDIT_TIMER);
-
-            if (!win)
-                return 0;
-
-            agbLog(AGB_LOG_SHELL, "test: ui-edit start (pid=%lu)",
-                   (unsigned long)GetCurrentProcessId());
-
-            /* Find-field run: open/focus that field only (the bar is opened by
-             * AGB_SHELL_FIND at startup), type, Enter. */
-            if (g_testFindText[0]) {
-                agbLog(AGB_LOG_SHELL, "test: find typing %s (pid=%lu)",
-                       g_testFindText, (unsigned long)GetCurrentProcessId());
-
-                focusFindField(win);
-
-                for (i = 0; g_testFindText[i]; ++i)
-                    PostMessageA(hwnd, WM_CHAR,
-                                 (WPARAM)(unsigned char)g_testFindText[i], 0);
-
-                PostMessageA(hwnd, WM_KEYDOWN, VK_RETURN, 0);
-                return 0;
-            }
-
-            focusAddressField(win);
-
-            /* AGB_TEST_UI_EDIT_CLICK=1: click the right end of the pill first,
-             * so the typed text is appended at the caret the click placed
-             * instead of replacing the selected URL. */
-            if (getenv("AGB_TEST_UI_EDIT_CLICK")) {
-                UiRect pill = CHROME->toolbar.address;
-
-                shellTestClick(hwnd, pill.x + pill.w - 60, pill.y + pill.h / 2);
-            }
-
-            /* AGB_TEST_UI_EDIT_COMPOSE=<ascii>: drive the composition path the
-             * WM_IME_* handler uses (no IME in a headless run). */
-            {
-                const char* compose = getenv("AGB_TEST_UI_EDIT_COMPOSE");
-
-                if (compose && compose[0]) {
-                    addressFieldComposition(win, compose, 0);
-                    addressFieldComposition(win, compose, 1);
-                }
-            }
-
-            for (i = 0; g_testUiEditText[i]; ++i)
-                PostMessageA(hwnd, WM_CHAR,
-                             (WPARAM)(unsigned char)g_testUiEditText[i], 0);
-
-            /* AGB_TEST_UI_EDIT_DRAG=1: press inside the pill and drag to its
-             * right end. This is the path that once crashed GDI+ in
-             * uiTextEditDrag -> measurePrefix (issues/INDEX.md). */
-            if (getenv("AGB_TEST_UI_EDIT_DRAG")) {
-                UiRect pill = CHROME->toolbar.address;
-                int y = pill.y + pill.h / 2;
-                int x0 = pill.x + 12;
-                int x1 = pill.x + pill.w - 20;
-                int step;
-
-                shellTestPointer(hwnd, UI_POINTER_MOVE, 0, x0, y);
-                shellTestPointer(hwnd, UI_POINTER_DOWN, 1, x0, y);
-
-                for (step = 1; step <= 12; ++step) {
-                    int x = x0 + (x1 - x0) * step / 12;
-
-                    shellTestPointer(hwnd, UI_POINTER_MOVE, 0, x, y);
-                }
-
-                shellTestPointer(hwnd, UI_POINTER_UP, 1, x1, y);
-                agbLog(AGB_LOG_SHELL, "test: address drag %d->%d (pid=%lu)", x0, x1,
-                       (unsigned long)GetCurrentProcessId());
-            }
-
-            if (!getenv("AGB_TEST_UI_EDIT_NO_SUBMIT"))
-                PostMessageA(hwnd, WM_KEYDOWN, VK_RETURN, 0);
-            return 0;
-        }
-
-        if (wParam == TEST_NEW_TAB_TIMER) {
-            platformTimerStop(hwnd, TEST_NEW_TAB_TIMER);
-            agbLog(AGB_LOG_SHELL,
-                   "test: opening a new tab (createTab path, Ctrl+T / +)");
-            createTab(NEW_TAB_URL);
-            return 0;
-        }
-
-        if (wParam == TEST_SLIDE_END_TIMER) {
-            UiRect host = CHROME->tabstrip.rect;
-
-            platformTimerStop(hwnd, TEST_SLIDE_END_TIMER);
-            g_testCursor.x = host.x + 20;
-            g_testCursor.y = host.y + host.h + 30;
-            agbLog(AGB_LOG_SHELL, "test: fake cursor leaves the tab strip %d,%d",
-                   g_testCursor.x, g_testCursor.y);
-            shellTestPointer(hwnd, UI_POINTER_MOVE, 0, g_testCursor.x,
-                             g_testCursor.y);
-            return 0;
         }
         break;
 
@@ -9388,6 +9398,7 @@ static const ShellPlatformOps kShellPlatformOps = {
     shellPointer,
     shellCaptureLost,
     shellCursor,
+    shellWindowTick,
     shellWindowMessage,
     shellResize,
     shellMove,
@@ -17657,7 +17668,6 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
 
     return 0;
 }
-
 
 
 

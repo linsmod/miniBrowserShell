@@ -35,7 +35,7 @@
 pwsh -File tools\test-all.ps1 -Jobs 6      # 30/30 PASS，墙钟 41–60 s（取决于机器负载）
 ```
 
-P4d-1/2/3 与 P5a 期间的三次全套：41.6 s、54.6 s、59.7 s；波动来自同批 `zoom-check`
+P4d 与 P5 期间的全套：41.6 s、42.5 s、54.6 s、59.7 s；波动来自同批 `zoom-check`
 （29–46 s）与整机负载，与这些片改动无关。同一批运行：每个脚本独立 profile，也独立日志
 （`build-msvc\Release\logs\<script>.log`，`test-all` 通过 `AGB_LOG_FILE` 设置），
 不再共用一个 `shell.log`。
@@ -76,6 +76,9 @@ P4d-1/2/3 与 P5a 期间的三次全套：41.6 s、54.6 s、59.7 s；波动来�
 - `newtab-slot-check.ps1`：2026-11-16 的 P5a 全套里失败过 1 次（`the new-tab hook never
   ran after the close`）。它读日志时壳还在写，`$lines` 可能只拿到前半段；单独跑 2/2 通过，
   下一次全套也通过。属于日志读取竞态，不是功能回归。
+- `startup-check.ps1` 的负载敏感在 P5b-1 又出现一次：那次跑了 18.8 s（正常 2.7–4.3 s），
+  `new-tab-default` 没等到 `tab create index=0 ... minishell://newtab` 那行；单独跑 2/2
+  通过、下一次全套 42.5 s 通过。根因同上是"按固定等待读数"，不是启动逻辑。
 - 所有用例都是 headless：隐藏壳 / probe / `--ui-shot`，不占用桌面输入。
 - 这些脚本都是幂等的，可以并行；共用 `build-msvc\Release\shell.log` 时按 `pid=` 过滤各自的
   进程（`newtab-slot-check` / `address-uiedit-check` 已经这么做了）。

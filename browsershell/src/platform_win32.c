@@ -1509,6 +1509,12 @@ static LRESULT CALLBACK platformProc(HWND hwnd, UINT message, WPARAM wParam,
         break;
     }
 
+    /* A timer the shell armed: the id is the shell's, so the translation stops
+     * here instead of reaching `message` (P5b). */
+    if (message == WM_TIMER && p->ops.tick && p->ops.user &&
+        p->ops.tick(p->ops.user, hwnd, (unsigned)wParam))
+        return 0;
+
     if (p->ops.message && p->ops.user &&
         p->ops.message(p->ops.user, hwnd, message, wParam, lParam, &result))
         return result;
