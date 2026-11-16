@@ -191,10 +191,15 @@ P4 是四件互不依赖的事，按这个顺序做（每片一次构建、一�
   “复制链接”都改成一行调用；标签搜索的过滤器不再自己开剪贴板，改由
   `UiTabSearchCallbacks::clipboard_get/clipboard_set` 由宿主（`main.c` → 平台）提供。
   行数：`main.c` −110 行左右，`ui_tabsearch.c` −45。
-- **P4b 光标 + DPI**：`WM_SETCURSOR` 的判定收进平台层（业务只回答“这个点是什么”，
-  平台选 `LoadCursor`）；`deviceScalePercent` 与 `GetDpiForWindow` 的读取进平台；
-  `WM_DPICHANGED` 的平台半边（`SetWindowPos` suggested rect、`platformWindowApplyFrame`）
-  由平台做，业务收 `dpiChanged(user, dpi)`。
+- **P4b 光标 + DPI（已完成，2026-11-16）**：光标形状成为数据——`ui_widgets.h` 新增
+  `UiCursor`（DEFAULT/ARROW/IBEAM/CROSS）与 `uiPartCursor(part)`（两个字段要 IBEAM，
+  其余 chrome 部件 ARROW，HUD/边框条 DEFAULT）；平台收走 `WM_SETCURSOR` 的全部判定
+  （HTCLIENT、`GetCursorPos`/`ScreenToClient`、`LoadCursor`/`SetCursor`），业务只剩
+  `ShellPlatformOps::cursor` 回调答形状；inspect 模式的十字光标改走
+  `platformCursorApply(UI_CURSOR_CROSS)`。DPI：`GetDpiForWindow`/awareness 本就在
+  `shell_ops`；`WM_DPICHANGED` 的 `SetWindowPos(suggested)` 换成
+  `platformWindowApplySuggestedRect(hwnd, lp)`，业务不再解 `RECT`。
+  棘轮：`main.c` 的 `WM_*` 行 101 → 100。
 - **P4c IME**：`Imm*` 全部进平台，业务收 `UiImeEvent`（phase + UTF-8 文本 + committed +
   caret 位置）；候选窗定位由业务给 caret、平台调 `ImmSetCompositionWindow`。
   消费方：地址栏、查找栏、标签搜索、页面转发。
@@ -270,7 +275,7 @@ pwsh -File tools\platform-split.ps1 -Source temp\funcmap\main-pre-pX.c
 | P3b 键盘 | 完成（2026-11-16）：`UiKey` 改为完整物理键空间（对齐 `KeyboardEvent.code`，小键盘/24 个功能键/多媒体键都在）；`UiKeyEvent { key, text, mods, down, typed }`；平台一张 `kPlatformKeys` 表双向查（`platformKeyFromVk`/`platformVkFromKey`）+ `platformKeyModelOk()` 自检；`platformKeyEvent`/`platformKeyToView`/`platformWindowPostKey`/`platformModifiersForce`。消费方全部换事件：字段、页面转发、`uiTextEditKey`、`uiShortcutFind`、`uiTabSearchKey`、`WinMain` pre-dispatch、`ui_dialog` 的按键。业务里 `GetKeyState` 归零；`held` 撤销（平台 `g_pointerKeys`）。顺带修好 Alt+键：`WM_SYSKEYDOWN` 之前不查快捷键表，`alt+left/right` 从未生效。`--ui-shot` 220 checks；`ui_textedit.c` 边界符号 10 → 0，`ui_tabsearch.c` 32 → 15；全套 30/30 绿 |
 | P3c 路由合并 | 完成（2026-11-16）：`shellPointer` 每次事件问一次 `uiInputHitTest` 并按其答案分派，删掉业务里的矩形判断（`pageInputPoint` 删除）；`UiPointerEvent::nonclient` 删除，标题栏按钮改由 `UI_PART_WINDOW_*` 回答；`UI_PART_STATUS` 明确为穿透页面的 HUD；顺带修好查找卡按钮点击被页面吃掉。`--ui-shot` 223 checks；全套 30/30 绿（41 s） |
 | P4a 剪贴板 | 完成（2026-11-16）：新增 `platformClipboardSet/Get`（CF_UNICODETEXT + 宽窄转换）；`main.c` 的三处复制与 shell host API 都改成一行；标签搜索的过滤器改走 `UiTabSearchCallbacks::clipboard_get/set`，`ui_tabsearch.c` 不再开剪贴板。`main.c` 13,924 → 13,853，`ui_tabsearch.c` 1,311 → 1,277；`--ui-shot` 223 checks；全套 30/30 绿（42.4 s） |
-| P4b 光标 + DPI | 未开始 |
+| P4b 光标 + DPI | 完成（2026-11-16）：`UiCursor` + `uiPartCursor`（ui_widgets/ui_chrome，纯数据）；`WM_SETCURSOR` 全部判定进平台（`ShellPlatformOps::cursor` 答形状），inspect 十字走 `platformCursorApply`；`WM_DPICHANGED` 的 suggested rect 由 `platformWindowApplySuggestedRect` 应用。`--ui-shot` 224 checks（新增 `cursor-shape-map`）；棘轮 101 → 100；全套 30/30 绿（37.1 s） |
 | P4c IME | 未开始 |
 | P4d popup 窗口收口 | 未开始 |
 | P5 定时器/探针/handoff | 未开始 |

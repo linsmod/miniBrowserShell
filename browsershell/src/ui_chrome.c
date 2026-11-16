@@ -709,6 +709,20 @@ int uiChromeTakeDirty(UiChrome* chrome, UiRect* dirty)
     return pending;
 }
 
+UiCursor uiPartCursor(int part)
+{
+    /* The two text fields want the caret; everything the chrome names keeps
+     * the arrow. The status bubble has no opinion (it is a HUD) and neither
+     * does the frame strip (UI_PART_NONE): the page decides there. */
+    if (part == UI_PART_ADDRESS || part == UI_PART_FIND_FIELD)
+        return UI_CURSOR_IBEAM;
+
+    if (part != UI_PART_NONE && part != UI_PART_STATUS)
+        return UI_CURSOR_ARROW;
+
+    return UI_CURSOR_DEFAULT;
+}
+
 UiPart uiChromeHitTest(UiChrome* chrome, int x, int y)
 {
     UiPart part;

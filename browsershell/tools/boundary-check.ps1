@@ -38,7 +38,7 @@ $uiBaseline = @{
 
 # main.c: lines naming a platform message. Counted as lines, not occurrences:
 # the point is how much of the file still speaks Win32.
-$mainBaseline = 101
+$mainBaseline = 100
 
 $pattern = 'WM_[A-Z]|VK_[A-Z0-9]|MK_[A-Z]|GetKeyState|CreateWindow|SetCapture|SetFocus'
 

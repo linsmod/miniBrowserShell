@@ -76,6 +76,22 @@ typedef enum {
     UI_MOUSE_LEAVE = 3
 } UiMouseType;
 
+/* What the pointer over a chrome part should look like. The shell answers this
+ * from the part the hit chain named; the platform layer picks the system
+ * cursor (LoadCursor/SetCursor live there, P4b). DEFAULT means the chrome has
+ * no opinion and the point keeps whatever cursor it had. */
+typedef enum {
+    UI_CURSOR_DEFAULT = 0,
+    UI_CURSOR_ARROW,
+    UI_CURSOR_IBEAM,
+    UI_CURSOR_CROSS     /* inspect mode: pick an element */
+} UiCursor;
+
+/* The chrome is not a web page: toolbar buttons and tabs keep the arrow, and
+ * only the two text fields ask for a caret (a hand cursor over an input read
+ * as a link). */
+UiCursor uiPartCursor(int part);
+
 typedef struct {
     int type;
     int x;

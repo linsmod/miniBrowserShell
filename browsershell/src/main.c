@@ -3831,7 +3831,7 @@ static void inspectStart(void)
 
         if (point.x >= 0 && point.y >= 0 &&
             point.x < content.w && point.y < content.h) {
-            SetCursor(LoadCursorW(NULL, IDC_CROSS));
+            platformCursorApply(UI_CURSOR_CROSS);
             g_inspectProbeTick = 0;
             inspectOnMove(NULL, point.x, point.y);
         }
@@ -8050,32 +8050,11 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
         }
         break;
 
-    case WM_SETCURSOR:
-        if (LOWORD(lParam) == HTCLIENT && g_cur) {            POINT point;
-            UiPart part;
-
-            GetCursorPos(&point);
-            ScreenToClient(hwnd, &point);
-            part = uiChromeHitTest(CHROME, point.x, point.y);
-
-            /* Chrome's chrome is not a web page: toolbar buttons and tabs keep
-             * the arrow. Only the two text fields ask for a caret - a hand
-             * cursor over an input read as a link. */
-            if (part == UI_PART_ADDRESS || part == UI_PART_FIND_FIELD) {
-                SetCursor(LoadCursorW(NULL, IDC_IBEAM));
-                return TRUE;
-            }
-
-            if (part != UI_PART_NONE) {
-                SetCursor(LoadCursorW(NULL, IDC_ARROW));
-                return TRUE;
-            }
-        }
-        break;
+    /* The cursor shape is the platform's (ShellPlatformOps::cursor, P4b): this
+     * side only answers what a part looks like. */
 
     case WM_DPICHANGED: {
         unsigned dpi = HIWORD(wParam) ? (unsigned)HIWORD(wParam) : (unsigned)LOWORD(wParam);
-        RECT* suggested = (RECT*)lParam;
 
         uiChromeEndCloseSlide(CHROME);
         uiChromeSetDpi(CHROME, dpi);
@@ -8091,12 +8070,8 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
             !strncmp(g_tabs[g_activeTab].url, "minishell://settings", 20))
             settingsReply(g_tabs[g_activeTab].view, 0);
 
-        if (suggested) {
-            SetWindowPos(hwnd, NULL, suggested->left, suggested->top,
-                         suggested->right - suggested->left,
-                         suggested->bottom - suggested->top,
-                         SWP_NOZORDER | SWP_NOACTIVATE);
-        }
+        /* The OS picked the position; the platform applies it. */
+        platformWindowApplySuggestedRect(hwnd, lParam);
 
         platformWindowApplyFrame(hwnd);
         layoutAll();
@@ -8401,6 +8376,25 @@ static void shellCaptureLost(void* user)
     g_pagePointer = 0;
 }
 
+/* The cursor over a client point (P4b): the hit chain names the part, this
+ * only answers what it should look like; the platform picks the system
+ * cursor. Runs on every WM_SETCURSOR, which is every mouse move. */
+static int shellCursor(void* user, HWND hwnd, int x, int y)
+{
+    ShellWindow* previous = g_cur;
+    ShellWindow* win = (ShellWindow*)user;
+    int shape;
+
+    if (win)
+        g_cur = win;
+
+    shape = (int)uiPartCursor(g_cur ? uiChromeHitTest(CHROME, x, y)
+                                    : UI_PART_NONE);
+
+    g_cur = previous;
+    return shape;
+}
+
 /* Client half of WM_NCHITTEST: the resize border is the platform's, the
  * caption buttons and the empty tab-strip drag area are the chrome's. */
 static LRESULT shellHitTest(void* user, int x, int y)
@@ -8489,6 +8483,7 @@ static const ShellPlatformOps kShellPlatformOps = {
     platformPaintOverlays,
     shellPointer,
     shellCaptureLost,
+    shellCursor,
     shellWindowMessage,
     shellResize,
     shellMove,
@@ -12293,8 +12288,9 @@ static int uiShotMain(void)
         paintChromeToDc(&chrome, memory, NULL);
         GdiFlush();
 
-        /* Cursor policy lives in WM_SETCURSOR (main.c); this is the part it
-         * keys off: the two text fields must be the only IBeam parts. */
+        /* Cursor policy lives in the platform (WM_SETCURSOR -> ops::cursor,
+         * P4b); this is the part it keys off: the two text fields must be the
+         * only IBeam parts. */
         uiCheck("cursor-ibeam-address",
                 uiChromeHitTest(&chrome, chrome.toolbar.address.x + 4,
                                 chrome.toolbar.address.y + 4) == UI_PART_ADDRESS);
@@ -12302,6 +12298,13 @@ static int uiShotMain(void)
                 chrome.model.find_visible &&
                 uiChromeHitTest(&chrome, chrome.findbar.field.x + 4,
                                 chrome.findbar.field.y + 4) == UI_PART_FIND_FIELD);
+        uiCheck("cursor-shape-map",
+                uiPartCursor(UI_PART_ADDRESS) == UI_CURSOR_IBEAM &&
+                uiPartCursor(UI_PART_FIND_FIELD) == UI_CURSOR_IBEAM &&
+                uiPartCursor(UI_PART_TAB) == UI_CURSOR_ARROW &&
+                uiPartCursor(UI_PART_WINDOW_CLOSE) == UI_CURSOR_ARROW &&
+                uiPartCursor(UI_PART_STATUS) == UI_CURSOR_DEFAULT &&
+                uiPartCursor(UI_PART_NONE) == UI_CURSOR_DEFAULT);
 
         /* --- find bar overlay (5.4) ---------------------------------------- */
         {

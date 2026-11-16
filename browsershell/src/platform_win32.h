@@ -26,6 +26,7 @@
 #include "ui_event.h"
 #include "ui_paint.h"
 #include "ui_theme.h"
+#include "ui_widgets.h"   /* UiCursor */
 
 /* Opaque per-window platform state (paint cache, callback table). */
 typedef struct ShellPlatform ShellPlatform;
@@ -71,6 +72,12 @@ typedef struct ShellPlatformOps {
      * someone else took it, so moves stop being a drag. */
     void (*captureLost)(void* user);
 
+    /* The cursor over a client point, already translated (P4b): the shell
+     * answers the shape (ui_widgets.h, UiCursor) from its chrome parts; this
+     * layer picks the system cursor. WM_SETCURSOR, GetCursorPos and the
+     * ScreenToClient stay on this side. DEFAULT leaves the cursor alone. */
+    int (*cursor)(void* user, HWND hwnd, int x, int y);
+
     /* Messages this layer does not own: WM_TIMER, IME, activation, cursor,
      * DPI, WM_COMMAND, posted app messages. Returns 1 when the shell
      * consumed the message (the platform then skips DefWindowProc). */
@@ -112,6 +119,16 @@ void  platformWindowCapture(HWND hwnd, int on);
  * triggers from its DPI/size handlers. */
 void  platformWindowApplyFrame(HWND hwnd);
 void  platformWindowUpdateRegion(HWND hwnd);
+
+/* WM_DPICHANGED's suggested rectangle: unpack the LPARAM and move/resize the
+ * window accordingly (the OS picked the position; the shell only re-lays out
+ * afterwards). */
+void  platformWindowApplySuggestedRect(HWND hwnd, LPARAM lp);
+
+/* Set the system cursor for a shape (UiCursor, ui_widgets.h) right now - for
+ * the rare case the cursor must change outside WM_SETCURSOR (inspect mode's
+ * cross). DEFAULT restores the class cursor. */
+void  platformCursorApply(int shape);
 
 /* Resize hit-test thickness for this window's DPI (WM_NCHITTEST decides with
  * it; the chrome keeps the same number for its own frame padding). */

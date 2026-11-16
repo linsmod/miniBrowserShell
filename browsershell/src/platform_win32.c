@@ -1116,6 +1116,36 @@ void platformWindowApplyFrame(HWND hwnd)
     agbLog(AGB_LOG_SHELL, "window frame extended=%d", extended);
 }
 
+void platformWindowApplySuggestedRect(HWND hwnd, LPARAM lp)
+{
+    const RECT* suggested = (const RECT*)lp;
+
+    if (!hwnd || !suggested)
+        return;
+
+    SetWindowPos(hwnd, NULL, suggested->left, suggested->top,
+                 suggested->right - suggested->left,
+                 suggested->bottom - suggested->top,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+static HCURSOR platformCursorForShape(int shape)
+{
+    switch (shape) {
+    case UI_CURSOR_IBEAM: return LoadCursorW(NULL, IDC_IBEAM);
+    case UI_CURSOR_ARROW: return LoadCursorW(NULL, IDC_ARROW);
+    case UI_CURSOR_CROSS: return LoadCursorW(NULL, IDC_CROSS);
+    default:              return NULL;   /* DEFAULT: the class cursor */
+    }
+}
+
+void platformCursorApply(int shape)
+{
+    HCURSOR cursor = platformCursorForShape(shape);
+
+    SetCursor(cursor ? cursor : LoadCursorW(NULL, IDC_ARROW));
+}
+
 /* Chromium's maximized custom frame also clips the window region to the
  * monitor work area (ResetWindowRegion). Maximized window rects overscan the
  * work area by the invisible frame thickness; the region keeps the DWM frame
@@ -1274,6 +1304,25 @@ static LRESULT CALLBACK platformProc(HWND hwnd, UINT message, WPARAM wParam,
 
     case WM_ERASEBKGND:
         return 1;
+
+    case WM_SETCURSOR:
+        /* Only a client point is the chrome's business: the border and the
+         * caption keep their own codes. The shell answers the shape (UiCursor),
+         * this layer picks the system cursor (P4b). DEFAULT falls through, so
+         * the page's own cursor survives under it. */
+        if (LOWORD(lParam) == HTCLIENT && p->ops.cursor && p->ops.user) {
+            POINT point;
+
+            if (GetCursorPos(&point) && ScreenToClient(hwnd, &point)) {
+                int shape = p->ops.cursor(p->ops.user, hwnd, point.x, point.y);
+
+                if (shape != UI_CURSOR_DEFAULT) {
+                    SetCursor(platformCursorForShape(shape));
+                    return TRUE;
+                }
+            }
+        }
+        break;
 
     /* Pointer input: translated here, the shell only sees UiPointerEvent
      * (docs/task-platform-boundary.md, P3a). */

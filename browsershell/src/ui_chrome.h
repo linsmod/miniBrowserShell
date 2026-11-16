@@ -178,6 +178,7 @@ int uiChromeTakeDirty(UiChrome* chrome, UiRect* dirty);
 
 /* For tests: which part is at (x,y), and which tab (model index, -1 if none). */
 UiPart uiChromeHitTest(UiChrome* chrome, int x, int y);
+UiCursor uiPartCursor(int part);
 int    uiChromeTabAt(UiChrome* chrome, int x, int y);
 
 #endif /* AGAVE_UI_CHROME_H */
