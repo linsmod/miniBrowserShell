@@ -1286,68 +1286,23 @@ static void tsFilterChanged(void)
            g_ts.query.text, g_ts.row_count, (unsigned long)GetCurrentProcessId());
 }
 
-/* CF_UNICODETEXT <-> UTF-8 for the filter's copy/cut/paste. The shell's text
- * fields do the same; the popup owns no clipboard state of its own. */
+/* Clipboard for the filter's copy/cut/paste. The popup owns no clipboard state
+ * of its own: the platform layer owns CF_UNICODETEXT and the host hands these
+ * two operations over (docs/task-platform-boundary.md, P4). */
 static int tsClipboardGet(char* utf8, int cap)
 {
-    HANDLE handle;
-    wchar_t* wide;
-    int bytes = 0;
-
-    if (!cap || !OpenClipboard(g_ts.hwnd))
+    if (!g_ts.cb.clipboard_get || !utf8 || cap < 2)
         return 0;
 
-    handle = GetClipboardData(CF_UNICODETEXT);
-
-    if (handle && (wide = (wchar_t*)GlobalLock(handle)) != NULL) {
-        int n = WideCharToMultiByte(CP_UTF8, 0, wide, -1, utf8, cap, NULL, NULL);
-
-        bytes = n > 0 ? n - 1 : 0;   /* drop the NUL */
-        GlobalUnlock(handle);
-    }
-
-    CloseClipboard();
-    return bytes;
+    return g_ts.cb.clipboard_get(g_ts.cb.user, utf8, cap);
 }
 
 static void tsClipboardPut(const char* utf8, int bytes)
 {
-    wchar_t wide[UI_TEXTEDIT_CAP];
-    int chars;
-    HGLOBAL memory;
-    int size;
-
-    if (!utf8 || bytes <= 0 || !OpenClipboard(g_ts.hwnd))
+    if (!g_ts.cb.clipboard_set || !utf8 || bytes <= 0)
         return;
 
-    chars = MultiByteToWideChar(CP_UTF8, 0, utf8, bytes, wide,
-                                (int)(sizeof(wide) / sizeof(wide[0])) - 1);
-
-    if (chars <= 0) {
-        CloseClipboard();
-        return;
-    }
-
-    wide[chars] = 0;
-    size = (chars + 1) * (int)sizeof(wchar_t);
-    memory = GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)size);
-
-    if (memory) {
-        void* target = GlobalLock(memory);
-
-        if (target) {
-            memcpy(target, wide, (size_t)size);
-            GlobalUnlock(memory);
-            EmptyClipboard();
-
-            if (!SetClipboardData(CF_UNICODETEXT, memory))
-                GlobalFree(memory);
-        } else {
-            GlobalFree(memory);
-        }
-    }
-
-    CloseClipboard();
+    g_ts.cb.clipboard_set(g_ts.cb.user, utf8, bytes);
 }
 
 static void tsCopySelection(int cut)

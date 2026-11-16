@@ -49,6 +49,12 @@ typedef struct {
      * Hosts use it to drop any "pressed" look the open button kept: the popup
      * holds the mouse, so the shell sees no mouse-up/move for it. */
     void (*closed)(void* user);
+
+    /* Clipboard for the filter's copy/cut/paste: the popup has none of its own
+     * and the platform layer owns CF_UNICODETEXT (P4 of the task doc). Get
+     * answers the bytes copied and NUL-terminates; Set takes `bytes` of UTF-8. */
+    int  (*clipboard_get)(void* user, char* utf8, int cap);
+    void (*clipboard_set)(void* user, const char* utf8, int bytes);
 } UiTabSearchCallbacks;
 
 /* Shows the popup anchored at screen (x, y), replacing any previous snapshot. */

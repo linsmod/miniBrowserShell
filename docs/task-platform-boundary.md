@@ -10,18 +10,18 @@
 输入用业务事件（`UiPointerEvent` / `UiKeyEvent` / `UiImeEvent` / `UiCommand`），
 不再让 `ui/` 或业务代码读 `WM_*`。
 
-## 现状（2026-11-16，P3c 之后核对）
+## 现状（2026-11-16，P4a 之后核对）
 
 | 文件 | 行数 | 含 `WM_` 的行 | 创建/捕获/显示窗口的调用 |
 |---|---|---|---|
-| `src/main.c` | 13,924 | 151 | 5（挂起提示框、探针窗口、handoff 窗口：P4/P5） |
-| `src/platform_win32.c` | 1,082 | 81 | 0（唯一持有 `BeginPaint`/`BitBlt`，也是唯一的消息翻译点 + 唯一的键表） |
-| `src/platform_win32.h` | 136 | 11 | 0 |
-| `src/ui_tabsearch.c` | 1,311 | 14 | 4（键已改走事件，剩下的 `WM_*` 是它自己的窗口过程） |
+| `src/main.c` | 13,853 | 151 | 5（挂起提示框、探针窗口、handoff 窗口：P4/P5） |
+| `src/platform_win32.c` | 1,163 | 81 | 0（唯一持有 `BeginPaint`/`BitBlt`，也是唯一的消息翻译点 + 唯一的键表 + 唯一的剪贴板） |
+| `src/platform_win32.h` | 142 | 11 | 0 |
+| `src/ui_tabsearch.c` | 1,277 | 14 | 4（键已改走事件，剩下的 `WM_*` 是它自己的窗口过程） |
 | `src/ui_menu_host.c` | 633 | 13 | 5 |
 | `src/ui_dialog.c` | 544 | 10 | 5 |
 | `src/ui_textedit.c` | 481 | 0 | 0（键事件按 `UiKey`，不再 include `<windows.h>`） |
-| `src/ui_input.c` | 90 | 0 | 0（不再 include `<windows.h>`，命中链就是线上路由） |
+| `src/ui_input.c` | 74 | 0 | 0（不再 include `<windows.h>`，命中链就是线上路由） |
 | `src/ui_chrome.c` | 1,019 | 0 | 1 |
 | `src/ui_inspect.c` | 227 | 1（注释） | 0 |
 
@@ -183,16 +183,30 @@ P3 拆成两段，理由同 P2：鼠标和键盘共用的一条接缝（谁翻�
 
 ### P4 IME / 剪贴板 / DPI / 光标，以及残留窗口
 
-- IME：`ImmGetContext`/`ImmGetCompositionString`/`ImmSetCompositionWindow` 全部搬进平台层，
-  业务只收 `UiImeEvent`（phase + 文本 + caret 位置）。
-- 剪贴板：`OpenClipboard`/`CF_UNICODETEXT` 搬进平台层，业务收 `char*`。
-- DPI/光标：`GetDpiForWindow`、`LoadCursor`、`WM_SETCURSOR` 判定搬进平台层。
-- 菜单/标签搜索/对话框的窗口：保留窗口（它们要超出客户区），但窗口过程、`SetCapture`、
-  `SetFocus` 收进 `platform_win32.c` 的 popup 适配；`ui_menu_host`/`ui_dialog`/`ui_tabsearch`
-  只暴露“绘制到给定 DC + 收 `UiPointerEvent`/`UiKeyEvent`”的接口（B7 P4 的目标，
-  按新事件类型重做，不再用 `main.c` 里的 `HTTRANSPARENT` 补丁）。
-- 验收：`ui/` 下 `rg "WM_|CreateWindow|SetCapture|SetFocus"` 为空（`ui_paint_gdiplus.c`
-  与 `--ui-shot` 的离屏 DC 除外）；`window-leak-check`、`context-menu-check`、`tabsearch-check` 绿。
+P4 是四件互不依赖的事，按这个顺序做（每片一次构建、一次全套、一次提交）：
+
+- **P4a 剪贴板（已完成，2026-11-16）**：`platformClipboardSet(owner, utf8, bytes)` /
+  `platformClipboardGet(owner, utf8, cap)` 收走 `OpenClipboard`/`CF_UNICODETEXT`/宽窄转换。
+  `main.c` 的 `clipboardWriteText`/`clipboardReadText`/`copyUtf8ToClipboard` 与右键菜单的
+  “复制链接”都改成一行调用；标签搜索的过滤器不再自己开剪贴板，改由
+  `UiTabSearchCallbacks::clipboard_get/clipboard_set` 由宿主（`main.c` → 平台）提供。
+  行数：`main.c` −110 行左右，`ui_tabsearch.c` −45。
+- **P4b 光标 + DPI**：`WM_SETCURSOR` 的判定收进平台层（业务只回答“这个点是什么”，
+  平台选 `LoadCursor`）；`deviceScalePercent` 与 `GetDpiForWindow` 的读取进平台；
+  `WM_DPICHANGED` 的平台半边（`SetWindowPos` suggested rect、`platformWindowApplyFrame`）
+  由平台做，业务收 `dpiChanged(user, dpi)`。
+- **P4c IME**：`Imm*` 全部进平台，业务收 `UiImeEvent`（phase + UTF-8 文本 + committed +
+  caret 位置）；候选窗定位由业务给 caret、平台调 `ImmSetCompositionWindow`。
+  消费方：地址栏、查找栏、标签搜索、页面转发。
+- **P4d popup 窗口收口**：菜单/标签搜索/对话框保留窗口（它们要超出客户区），但窗口过程、
+  `SetCapture`、`SetFocus` 收进 `platform_win32.c` 的 popup 适配；`ui_menu_host`/`ui_dialog`/
+  `ui_tabsearch` 只暴露“绘制到给定 DC + 收 `UiPointerEvent`/`UiKeyEvent`”的接口
+  （B7 P4 的目标，按新事件类型重做，不再用 `main.c` 里的 `HTTRANSPARENT` 补丁）。
+  `ui_dialog.c` 的 `platform_win32.h` 过渡 include 在这一片清掉。
+
+验收：`ui/` 下 `rg "WM_|CreateWindow|SetCapture|SetFocus|Imm[A-Z]|OpenClipboard"` 为空
+（`ui_paint_gdiplus.c` 与 `--ui-shot` 的离屏 DC 除外）；`window-leak-check`、
+`context-menu-check`、`tabsearch-check` 绿。
 
 ### P5 定时器 / 探针 / handoff
 
@@ -255,7 +269,10 @@ pwsh -File tools\platform-split.ps1 -Source temp\funcmap\main-pre-pX.c
 | P3a 鼠标 | 完成（2026-11-16）：`platformMouseMessage`（`platform_win32.c`）把鼠标/非客户区/滚轮消息翻成 `UiPointerEvent`，新增 `ShellPlatformOps::pointer` 与 `captureLost`、`platformWindowCapture`、`platformPointerToView`、`platformWindowPostPointer`、`platformCursorInClient/Window`。`UiPointerEvent` 加 `nonclient`（`held` 在 P3b 撤销）。`main.c` 交出新回调 `shellPointer`（地址栏 → 查找栏 → 页面 → chrome 的顺序不变），删掉 11 个鼠标分支与 `cursorInClient/Window`；`ui_input.c` 删 `uiInputEventFromMouse`（不再 include `<windows.h>`），只留 `uiHitTest` + `uiMouseEventFromPointer`。`--ui-shot` 的 `input-event-*`（断言 WM→事件）删除，换成 `input-pointer-*` 事件级断言，215 checks 不变。新增 `tools/boundary-check.ps1` 棘轮并进 `test-all`。全套 30/30 绿（40.1 s） |
 | P3b 键盘 | 完成（2026-11-16）：`UiKey` 改为完整物理键空间（对齐 `KeyboardEvent.code`，小键盘/24 个功能键/多媒体键都在）；`UiKeyEvent { key, text, mods, down, typed }`；平台一张 `kPlatformKeys` 表双向查（`platformKeyFromVk`/`platformVkFromKey`）+ `platformKeyModelOk()` 自检；`platformKeyEvent`/`platformKeyToView`/`platformWindowPostKey`/`platformModifiersForce`。消费方全部换事件：字段、页面转发、`uiTextEditKey`、`uiShortcutFind`、`uiTabSearchKey`、`WinMain` pre-dispatch、`ui_dialog` 的按键。业务里 `GetKeyState` 归零；`held` 撤销（平台 `g_pointerKeys`）。顺带修好 Alt+键：`WM_SYSKEYDOWN` 之前不查快捷键表，`alt+left/right` 从未生效。`--ui-shot` 220 checks；`ui_textedit.c` 边界符号 10 → 0，`ui_tabsearch.c` 32 → 15；全套 30/30 绿 |
 | P3c 路由合并 | 完成（2026-11-16）：`shellPointer` 每次事件问一次 `uiInputHitTest` 并按其答案分派，删掉业务里的矩形判断（`pageInputPoint` 删除）；`UiPointerEvent::nonclient` 删除，标题栏按钮改由 `UI_PART_WINDOW_*` 回答；`UI_PART_STATUS` 明确为穿透页面的 HUD；顺带修好查找卡按钮点击被页面吃掉。`--ui-shot` 223 checks；全套 30/30 绿（41 s） |
-| P4 IME/剪贴板/DPI/光标 + popup 窗口收口 | 未开始 |
+| P4a 剪贴板 | 完成（2026-11-16）：新增 `platformClipboardSet/Get`（CF_UNICODETEXT + 宽窄转换）；`main.c` 的三处复制与 shell host API 都改成一行；标签搜索的过滤器改走 `UiTabSearchCallbacks::clipboard_get/set`，`ui_tabsearch.c` 不再开剪贴板。`main.c` 13,924 → 13,853，`ui_tabsearch.c` 1,311 → 1,277；`--ui-shot` 223 checks；全套 30/30 绿（42.4 s） |
+| P4b 光标 + DPI | 未开始 |
+| P4c IME | 未开始 |
+| P4d popup 窗口收口 | 未开始 |
 | P5 定时器/探针/handoff | 未开始 |
 
 ## 恢复指引

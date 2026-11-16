@@ -129,6 +129,13 @@ void* platformWindowUser(HWND hwnd);
  * screen coordinates). */
 void platformClientToScreen(HWND hwnd, int* x, int* y);
 
+/* Clipboard (P4): the shell only ever moves UTF-8 text; CF_UNICODETEXT, the
+ * conversion and the open/close happen here. `bytes` < 0 means "the whole
+ * NUL-terminated string". Get answers the bytes copied (0 = nothing there or
+ * too small) and always NUL-terminates. */
+int platformClipboardSet(HWND owner, const char* utf8, int bytes);
+int platformClipboardGet(HWND owner, char* utf8, size_t cap);
+
 /* The view-side shape of a pointer event (see PlatformViewPointer). Returns 0
  * when the event has no view message (a leave, or an unknown kind). */
 int  platformPointerToView(const UiPointerEvent* event, PlatformViewPointer* out);

@@ -3587,39 +3587,15 @@ static void inspectStop(const char* source)
 
 static void copyUtf8ToClipboard(const char* text)
 {
-    wchar_t wide[2048];
-    int wideChars;
-    int copied = 0;
+    int copied;
 
     if (!text)
         return;
 
-    wideChars = MultiByteToWideChar(CP_UTF8, 0, text, -1, wide,
-                                    (int)(sizeof(wide) / sizeof(wide[0])));
-    if (wideChars <= 0)
-        return;
+    copied = platformClipboardSet(g_hwnd, text, -1);
 
-    if (OpenClipboard(g_hwnd)) {
-        HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)wideChars * sizeof(wchar_t));
-
-        if (memory) {
-            void* target = GlobalLock(memory);
-
-            if (target) {
-                memcpy(target, wide, (size_t)wideChars * sizeof(wchar_t));
-                GlobalUnlock(memory);
-                EmptyClipboard();
-                copied = SetClipboardData(CF_UNICODETEXT, memory) != NULL;
-                if (!copied)
-                    GlobalFree(memory);
-            } else {
-                GlobalFree(memory);
-            }
-        }
-        CloseClipboard();
-    }
-
-    agbLog(AGB_LOG_SHELL, "clipboard copy ok=%d chars=%d", copied, wideChars);
+    agbLog(AGB_LOG_SHELL, "clipboard copy ok=%d bytes=%d", copied,
+           (int)strlen(text));
 }
 
 /* The control swallows hover, so the page is asked for the element under a point
@@ -3942,34 +3918,9 @@ static void pageMenuDone(void* ctx, int choice)
     case 5: if (linkUrl[0]) navigateActive(linkUrl, 1, "context menu"); break;
     case 6:
         if (linkUrl[0]) {
-            wchar_t wide[2048];
-            int copied = 0;
-            int wideBytes;
-
             /* CF_UNICODETEXT, not CF_TEXT: a UTF-8 URL pasted into an ANSI
-             * clipboard came out as mojibake. */
-            utf8ToWide(linkUrl, wide, 2048);
-            wideBytes = (lstrlenW(wide) + 1) * (int)sizeof(wchar_t);
-
-            if (OpenClipboard(g_hwnd)) {
-                HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, (SIZE_T)wideBytes);
-
-                if (memory) {
-                    void* target = GlobalLock(memory);
-
-                    if (target) {
-                        memcpy(target, wide, (size_t)wideBytes);
-                        GlobalUnlock(memory);
-                        EmptyClipboard();
-                        copied = SetClipboardData(CF_UNICODETEXT, memory) != NULL;
-                        if (!copied)
-                            GlobalFree(memory);
-                    } else {
-                        GlobalFree(memory);
-                    }
-                }
-                CloseClipboard();
-            }
+             * clipboard came out as mojibake. The platform owns the format. */
+            int copied = platformClipboardSet(g_hwnd, linkUrl, -1);
 
             agbLog(AGB_LOG_SHELL, "clipboard copy link ok=%d url=%s", copied, linkUrl);
         }
@@ -7305,78 +7256,19 @@ static void closeAddressField(ShellWindow* win)
 
 /* One key press for the offscreen address field: the shell keeps the keyboard,
  * so WM_CHAR/WM_KEYDOWN arrive here instead of a native EDIT. */
-/* Clipboard for the offscreen field. The shell owns it (the model only reports
- * COPY/CUT/PASTE), so the same code will serve the find box. */
+/* Clipboard for the offscreen fields (and the shell host API). The shell owns
+ * the text; the platform owns CF_UNICODETEXT (P4). */
 static int clipboardWriteText(const char* utf8)
 {
-    wchar_t wide[UI_TEXTEDIT_CAP];
-    HGLOBAL memory;
-    void* dst;
-    size_t bytes;
-
     if (!utf8 || !utf8[0])
         return 0;
 
-    utf8ToWide(utf8, wide, UI_TEXTEDIT_CAP);
-    bytes = (wcslen(wide) + 1) * sizeof(wchar_t);
-
-    memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
-    if (!memory)
-        return 0;
-
-    dst = GlobalLock(memory);
-    if (!dst) {
-        GlobalFree(memory);
-        return 0;
-    }
-
-    memcpy(dst, wide, bytes);
-    GlobalUnlock(memory);
-
-    if (!OpenClipboard(g_hwnd)) {
-        GlobalFree(memory);
-        return 0;
-    }
-
-    EmptyClipboard();
-
-    if (!SetClipboardData(CF_UNICODETEXT, memory)) {
-        GlobalFree(memory);
-        CloseClipboard();
-        return 0;
-    }
-
-    CloseClipboard();
-    return 1;
+    return platformClipboardSet(g_hwnd, utf8, -1);
 }
 
 static int clipboardReadText(char* utf8, size_t cap)
 {
-    HANDLE memory;
-    const wchar_t* wide;
-
-    if (!utf8 || cap < 2)
-        return 0;
-
-    utf8[0] = 0;
-
-    if (!OpenClipboard(g_hwnd))
-        return 0;
-
-    memory = GetClipboardData(CF_UNICODETEXT);
-
-    if (memory) {
-        wide = (const wchar_t*)GlobalLock(memory);
-
-        if (wide) {
-            wideToUtf8(wide, utf8, (int)cap);
-            GlobalUnlock(memory);
-        }
-    }
-
-    CloseClipboard();
-
-    return utf8[0] != 0;
+    return platformClipboardGet(g_hwnd, utf8, cap) > 0;
 }
 
 /* Ctrl+C / Ctrl+X: copy the selection (a cut also removes it). */
@@ -14686,6 +14578,20 @@ static void closeTabSearchPopup(void)
         uiChromePopupClose(&g_cur->chrome, UI_FOCUS_SURFACE_TABSEARCH);
 }
 
+/* The popup's filter uses the same clipboard as the address/find fields; the
+ * platform layer owns the format (P4). */
+static int tabSearchClipboardGet(void* user, char* utf8, int cap)
+{
+    (void)user;
+    return platformClipboardGet(g_hwnd, utf8, (size_t)cap);
+}
+
+static void tabSearchClipboardSet(void* user, const char* utf8, int bytes)
+{
+    (void)user;
+    platformClipboardSet(g_hwnd, utf8, bytes);
+}
+
 static void toggleTabSearchPopup(void)
 {
     UiTabSearchCallbacks callbacks;
@@ -14712,6 +14618,8 @@ static void toggleTabSearchPopup(void)
     callbacks.activate = onTabSearchActivate;
     callbacks.close = onTabSearchClose;
     callbacks.closed = onTabSearchClosed;
+    callbacks.clipboard_get = tabSearchClipboardGet;
+    callbacks.clipboard_set = tabSearchClipboardSet;
 
     {
         UiRect search = CHROME->tabstrip.search;

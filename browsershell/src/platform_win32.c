@@ -705,6 +705,115 @@ void platformClientToScreen(HWND hwnd, int* x, int* y)
     }
 }
 
+/* ------------------------------------------------------------------------- */
+/* clipboard (P4)                                                            */
+/* ------------------------------------------------------------------------- */
+
+/* The shell moves UTF-8 text only; CF_UNICODETEXT, the open/close and the
+ * conversion are this layer's. `bytes` < 0 means "the whole string". */
+int platformClipboardSet(HWND owner, const char* utf8, int bytes)
+{
+    wchar_t* wide;
+    HGLOBAL memory;
+    void* dst;
+    size_t wideBytes;
+    int chars;
+    int ok = 0;
+
+    if (!utf8)
+        return 0;
+
+    if (bytes < 0)
+        bytes = (int)strlen(utf8);
+
+    chars = MultiByteToWideChar(CP_UTF8, 0, utf8, bytes, NULL, 0);
+
+    wide = (wchar_t*)calloc((size_t)chars + 1, sizeof(wchar_t));
+
+    if (!wide)
+        return 0;
+
+    if (chars > 0 &&
+        MultiByteToWideChar(CP_UTF8, 0, utf8, bytes, wide, chars) != chars) {
+        free(wide);
+        return 0;
+    }
+
+    wide[chars] = 0;
+    wideBytes = ((size_t)chars + 1) * sizeof(wchar_t);
+
+    memory = GlobalAlloc(GMEM_MOVEABLE, wideBytes);
+
+    if (!memory) {
+        free(wide);
+        return 0;
+    }
+
+    dst = GlobalLock(memory);
+
+    if (!dst) {
+        GlobalFree(memory);
+        free(wide);
+        return 0;
+    }
+
+    memcpy(dst, wide, wideBytes);
+    GlobalUnlock(memory);
+    free(wide);
+
+    if (!OpenClipboard(owner)) {
+        GlobalFree(memory);
+        return 0;
+    }
+
+    EmptyClipboard();
+
+    if (SetClipboardData(CF_UNICODETEXT, memory))
+        ok = 1;
+    else
+        GlobalFree(memory);
+
+    CloseClipboard();
+    return ok;
+}
+
+int platformClipboardGet(HWND owner, char* utf8, size_t cap)
+{
+    HANDLE memory;
+    const wchar_t* wide;
+    int chars;
+    int bytes = 0;
+
+    if (!utf8 || cap < 2)
+        return 0;
+
+    utf8[0] = 0;
+
+    if (!OpenClipboard(owner))
+        return 0;
+
+    memory = GetClipboardData(CF_UNICODETEXT);
+
+    if (memory) {
+        wide = (const wchar_t*)GlobalLock(memory);
+
+        if (wide) {
+            chars = (int)wcslen(wide);
+            bytes = WideCharToMultiByte(CP_UTF8, 0, wide, chars, utf8,
+                                       (int)cap - 1, NULL, NULL);
+
+            if (bytes < 0)
+                bytes = 0;
+
+            utf8[bytes] = 0;
+            GlobalUnlock(memory);
+        }
+    }
+
+    CloseClipboard();
+    return bytes;
+}
+
 /* MK_* bit for one business button number (0 none, 1 left, 2 right, 3 middle). */
 static unsigned platformButtonKey(int button)
 {
