@@ -1,29 +1,62 @@
 /*
- * ui_dialog.h - the shell's own dialog surface (alert / confirm / prompt).
+ * ui_dialog.h - the shell's alert / confirm / prompt panel, as content.
  *
- * Same shape as the menu host: a layered popup drawn by the shell, shown and
- * returned from immediately, with the answer delivered later. No nested message
- * loop, so a view can ask for a dialog from inside its own call.
+ * Like ui_menu.h this module knows nothing about a window: it measures itself,
+ * paints into a UiPainter and answers already-translated business events
+ * (UiPointerEvent / UiKeyEvent). The layered popup carrier and the delivery of
+ * the answer belong to the shell (shell_dialog.h, P4d).
+ *
+ * The prompt reuses UiTextEdit, so typing, selection and the caret behave
+ * exactly like the address bar.
  */
 
 #ifndef AGAVE_UI_DIALOG_H
 #define AGAVE_UI_DIALOG_H
 
-#include <windows.h>
+#include "ui_event.h"
+#include "ui_paint.h"
+#include "ui_textedit.h"
 #include "ui_theme.h"
 
-/* Sent to the owner window when the dialog closes; wParam is 1 for accept,
- * 0 for cancel/dismiss. The owner then calls uiDialogDeliver(). */
-#define UI_DIALOG_MSG_DONE (WM_APP + 0x72)
+#define UI_DIALOG_TEXT_MAX 512
 
-/* kind: 0 alert (OK), 1 confirm (OK/Cancel), 2 prompt (input + OK/Cancel).
- * Returns 1 when the dialog is on screen, 0 when it could not be shown.
- * `done` runs on the owner's stack with the answer text: NULL when cancelled,
- * otherwise the input ("" for alert/confirm). */
-int  uiDialogShow(const UiTheme* theme, HWND owner, int kind, const char* text,
-                  const char* initial,
-                  void (*done)(void* ctx, const char* text), void* ctx);
-void uiDialogDeliver(void);
-void uiDialogCancel(void);
+/* kind: 0 alert (OK), 1 confirm (OK/Cancel), 2 prompt (input + OK/Cancel). */
+typedef enum {
+    UI_DIALOG_ALERT = 0,
+    UI_DIALOG_CONFIRM = 1,
+    UI_DIALOG_PROMPT = 2
+} UiDialogKind;
+
+/* What one event did: the carrier repaints on PAINT and tears the popup down
+ * on CLOSE (reading `accepted`; the answer text is the prompt's edit buffer). */
+typedef enum {
+    UI_DIALOG_ACTION_NONE = 0,   /* nothing changed */
+    UI_DIALOG_ACTION_PAINT,      /* repaint the same surface */
+    UI_DIALOG_ACTION_CLOSE       /* dismiss; `accepted` says which button */
+} UiDialogAction;
+
+typedef struct UiDialog {
+    const UiTheme* theme;
+    int  kind;
+    char text[UI_DIALOG_TEXT_MAX];
+    UiTextEdit edit;
+    int  hot;        /* 0 none, 1 ok, 2 cancel - hover state */
+    int  accepted;   /* valid once an event returned CLOSE */
+} UiDialog;
+
+/* Sets the content up. `initial` seeds the prompt (ignored for alert/confirm).
+ * The prompt starts fully selected, like a browser prompt. */
+void uiDialogInit(UiDialog* dialog, const UiTheme* theme, int kind,
+                  const char* text, const char* initial);
+
+/* The surface size the content wants, in DIPs scaled by the theme. */
+void uiDialogMeasure(const UiDialog* dialog, int* width, int* height);
+
+/* Paints at the surface origin (the painter already spans width x height). */
+void uiDialogPaint(UiDialog* dialog, UiPainter* painter);
+
+/* Hover / click / keyboard. `event` coordinates are surface client pixels. */
+UiDialogAction uiDialogPointer(UiDialog* dialog, const UiPointerEvent* event);
+UiDialogAction uiDialogKey(UiDialog* dialog, const UiKeyEvent* event);
 
 #endif /* AGAVE_UI_DIALOG_H */

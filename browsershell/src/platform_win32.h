@@ -170,6 +170,10 @@ void platformPopupPresent(HWND hwnd, int x, int y, int w, int h);
 /* Work area of the monitor a screen point falls on (where a popup may open). */
 UiRect platformWorkAreaAt(int x, int y);
 
+/* Work area of the monitor a window is on - the foreground window when `hwnd`
+ * is NULL. Where a centered popup (the dialog) opens. */
+UiRect platformWorkAreaForWindow(HWND hwnd);
+
 /* Resize hit-test thickness for this window's DPI (WM_NCHITTEST decides with
  * it; the chrome keeps the same number for its own frame padding). */
 int   platformFrameBorder(HWND hwnd);

@@ -38,6 +38,7 @@
 #include "ui_inspect.h"
 #include "ui_menu.h"
 #include "shell_menu.h"
+#include "shell_dialog.h"
 #include "ui_dialog.h"
 #include "ui_tabsearch.h"
 #include "ui_textedit.h"
@@ -1820,6 +1821,14 @@ static void shellMenuFinish(void)
 
     platformPopupCapture(g_shellMenu.hwnd, 0);
     g_shellMenu.shown = 0;
+
+    /* The GDI+ view wraps the carrier's surface: it must go before the carrier
+     * frees that memory. */
+    if (g_shellMenu.bitmap) {
+        GdipDisposeImage(g_shellMenu.bitmap);
+        g_shellMenu.bitmap = NULL;
+    }
+
     platformPopupDestroy(g_shellMenu.hwnd);
 
     memset(&g_shellMenu, 0, sizeof(g_shellMenu));
@@ -2085,6 +2094,284 @@ void shellMenuDeliver(int id)
         if (done)
             done(ctx, id);
     }
+}
+
+/* ------------------------------------------------------------------------- */
+/* dialog popup: content (ui_dialog.c) on a carrier (platform_win32.c), P4d  */
+/* ------------------------------------------------------------------------- */
+
+/* Same split as the menu: the content measures, paints and decides; the
+ * carrier is a window; this is the shell's half - when a dialog is up, what
+ * dismisses it, where the answer lands. Coordinates are surface client pixels,
+ * which is exactly what the content's layout uses. */
+typedef struct {
+    UiDialog content;
+    HWND hwnd;             /* the carrier, NULL while no dialog is up */
+    HWND previous_focus;
+    int  shown;
+    int  visible;          /* 0 in a hidden run: built, never shown */
+    int  done;
+    int  accepted;
+    int  origin_x;         /* surface origin, screen coords */
+    int  origin_y;
+    GpBitmap* bitmap;      /* the GDI+ view of the carrier's surface */
+} ShellDialog;
+
+static ShellDialog g_shellDialog;
+static void (*g_dialogDone)(void* ctx, const char* text);
+static void* g_dialogCtx;
+static HWND g_dialogOwner;
+/* The answer is parked here when the popup tears down, and read by
+ * shellDialogDeliver() on the owner's turn. */
+static char g_dialogAnswer[UI_TEXTEDIT_CAP];
+static int  g_dialogAccepted;
+
+static void shellDialogRender(void)
+{
+    int width;
+    int height;
+    GpGraphics* graphics = NULL;
+    UiPainter* painter;
+    void* bits;
+
+    if (!g_shellDialog.hwnd)
+        return;
+
+    uiDialogMeasure(&g_shellDialog.content, &width, &height);
+
+    if (!platformPopupSurface(g_shellDialog.hwnd, width, height, &bits))
+        return;
+
+    memset(bits, 0, (size_t)width * (size_t)height * 4);
+
+    if (g_shellDialog.bitmap) {
+        GdipDisposeImage(g_shellDialog.bitmap);
+        g_shellDialog.bitmap = NULL;
+    }
+
+    if (GdipCreateBitmapFromScan0(width, height, width * 4,
+                                  PixelFormat32bppPARGB, (BYTE*)bits,
+                                  &g_shellDialog.bitmap) != Ok)
+        return;
+
+    if (GdipGetImageGraphicsContext(g_shellDialog.bitmap, &graphics) != Ok ||
+        !graphics)
+        return;
+
+    painter = uiPaintBeginGraphics(graphics, g_shellDialog.content.theme,
+                                   width, height);
+
+    if (!painter) {
+        GdipDeleteGraphics(graphics);
+        return;
+    }
+
+    uiDialogPaint(&g_shellDialog.content, painter);
+    uiPaintEnd(painter);
+
+    platformPopupPresent(g_shellDialog.hwnd, g_shellDialog.origin_x,
+                         g_shellDialog.origin_y, width, height);
+}
+
+static void shellDialogDismiss(int accepted)
+{
+    if (!g_shellDialog.hwnd || g_shellDialog.done)
+        return;
+
+    g_shellDialog.accepted = accepted;
+    g_shellDialog.done = 1;
+
+    /* Close from a message instead of a nested teardown, so the click handler
+     * never destroys the window it is running on. */
+    PostMessageW(g_shellDialog.hwnd, UI_DIALOG_MSG_CLOSE, 0, 0);
+}
+
+static void shellDialogFinish(void)
+{
+    HWND owner = g_dialogOwner;
+    HWND previous_focus = g_shellDialog.previous_focus;
+
+    g_dialogAccepted = g_shellDialog.accepted;
+    g_dialogAnswer[0] = 0;
+
+    if (g_dialogAccepted &&
+        g_shellDialog.content.kind == UI_DIALOG_PROMPT) {
+        _snprintf(g_dialogAnswer, sizeof(g_dialogAnswer), "%s",
+                  g_shellDialog.content.edit.text);
+        g_dialogAnswer[sizeof(g_dialogAnswer) - 1] = 0;
+    }
+
+    platformPopupCapture(g_shellDialog.hwnd, 0);
+
+    /* The GDI+ view wraps the carrier's surface: it must go before the
+     * carrier frees that memory. */
+    if (g_shellDialog.bitmap) {
+        GdipDisposeImage(g_shellDialog.bitmap);
+        g_shellDialog.bitmap = NULL;
+    }
+
+    platformPopupDestroy(g_shellDialog.hwnd);
+    memset(&g_shellDialog, 0, sizeof(g_shellDialog));
+    g_dialogOwner = NULL;
+    platformPopupFocusRestore(previous_focus);
+
+    /* The completion stays pending until the owner handles UI_DIALOG_MSG_DONE:
+     * clearing it here would drop the callback. */
+    if (owner)
+        PostMessageW(owner, UI_DIALOG_MSG_DONE, (WPARAM)g_dialogAccepted, 0);
+}
+
+static int shellDialogPointer(void* user, const UiPointerEvent* event)
+{
+    UiDialogAction action;
+
+    (void)user;
+
+    action = uiDialogPointer(&g_shellDialog.content, event);
+
+    if (action == UI_DIALOG_ACTION_PAINT)
+        shellDialogRender();
+    else if (action == UI_DIALOG_ACTION_CLOSE)
+        shellDialogDismiss(g_shellDialog.content.accepted);
+
+    return 1;
+}
+
+static int shellDialogKey(void* user, const UiKeyEvent* event)
+{
+    UiDialogAction action;
+
+    (void)user;
+
+    action = uiDialogKey(&g_shellDialog.content, event);
+
+    if (action == UI_DIALOG_ACTION_PAINT)
+        shellDialogRender();
+    else if (action == UI_DIALOG_ACTION_CLOSE)
+        shellDialogDismiss(g_shellDialog.content.accepted);
+
+    return 1;
+}
+
+static void shellDialogActivate(void* user, int active)
+{
+    (void)user;
+
+    /* Focus loss alone is not a dismiss: the popup is not the active window
+     * (SW_SHOWNOACTIVATE) and a hidden-owner test run never gives it focus.
+     * Alt-Tab is caught here, clicking elsewhere by the capture. */
+    if (!active)
+        shellDialogDismiss(0);
+}
+
+static void shellDialogCaptureLost(void* user)
+{
+    (void)user;
+
+    /* Only a popup the user could see loses the pointer to a click somewhere
+     * else; an off-screen popup (hidden test run) never had it. */
+    if (g_shellDialog.shown && g_shellDialog.visible)
+        shellDialogDismiss(0);
+}
+
+static void shellDialogAppMessage(void* user, unsigned id, WPARAM wp, LPARAM lp)
+{
+    (void)user;
+    (void)wp;
+    (void)lp;
+
+    if (id == UI_DIALOG_MSG_CLOSE)
+        shellDialogFinish();
+}
+
+int shellDialogShow(const UiTheme* theme, HWND owner, int kind,
+                    const char* text, const char* initial,
+                    void (*done)(void* ctx, const char* text), void* ctx)
+{
+    UiPopupOps ops;
+    UiRect work;
+    int width;
+    int height;
+    int x;
+    int y;
+
+    if (!theme || !done)
+        return 0;
+
+    if (g_shellDialog.hwnd)
+        return 0;   /* one dialog at a time */
+
+    memset(&g_shellDialog, 0, sizeof(g_shellDialog));
+    uiDialogInit(&g_shellDialog.content, theme, kind, text, initial);
+    uiDialogMeasure(&g_shellDialog.content, &width, &height);
+
+    work = platformWorkAreaForWindow(owner);
+    x = work.x + (work.w - width) / 2;
+    y = work.y + (work.h - height) / 2;
+
+    memset(&ops, 0, sizeof(ops));
+    ops.user = &g_shellDialog;
+    ops.pointer = shellDialogPointer;
+    ops.key = shellDialogKey;
+    ops.activate = shellDialogActivate;
+    ops.captureLost = shellDialogCaptureLost;
+    ops.appMessage = shellDialogAppMessage;
+
+    g_shellDialog.hwnd = platformPopupCreate(&ops, owner, x, y, width, height);
+
+    if (!g_shellDialog.hwnd)
+        return 0;
+
+    g_shellDialog.origin_x = x;
+    g_shellDialog.origin_y = y;
+    g_shellDialog.previous_focus = platformPopupFocusSave();
+
+    /* Arm the completion before the window goes up: showing/focusing can lose
+     * capture immediately in a hidden run, and the dialog would then close
+     * before a callback was installed. */
+    g_dialogDone = done;
+    g_dialogCtx = ctx;
+    g_dialogOwner = owner;
+
+    shellDialogRender();
+
+    g_shellDialog.shown = 1;
+    g_shellDialog.visible = !uiHiddenRun();
+
+    /* A headless run has no desktop window to dismiss this one, and showing it
+     * would be a popup the user did not ask for. Messages still reach it, so a
+     * test can drive the same path. */
+    if (g_shellDialog.visible) {
+        platformPopupShow(g_shellDialog.hwnd, 1);
+        platformPopupCapture(g_shellDialog.hwnd, 1);
+        platformPopupFocus(g_shellDialog.hwnd);
+    } else {
+        agbLog(AGB_LOG_SHELL, "dialog popup: off-screen run, built but not shown (pid=%lu)",
+               (unsigned long)GetCurrentProcessId());
+    }
+
+    return 1;
+}
+
+void shellDialogCancel(void)
+{
+    if (g_shellDialog.hwnd)
+        shellDialogDismiss(0);
+}
+
+void shellDialogDeliver(void)
+{
+    /* The owner's UI_DIALOG_MSG_DONE turn: the popup posted the answer here
+     * after tearing itself down, so the completion never runs on the stack
+     * that dismissed it. */
+    void (*done)(void* ctx, const char* text) = g_dialogDone;
+    void* ctx = g_dialogCtx;
+
+    g_dialogDone = NULL;
+    g_dialogCtx = NULL;
+
+    if (done)
+        done(ctx, g_dialogAccepted ? g_dialogAnswer : NULL);
 }
 
 /* 1 when the pointer is over a tab's close chip right now. The close slide is
@@ -7940,7 +8227,7 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
 
     /* A shell dialog closed: run its completion here, not in the popup proc. */
     case UI_DIALOG_MSG_DONE:
-        uiDialogDeliver();
+        shellDialogDeliver();
         return 0;
 
     case SHELL_RESTORE_PAGE_FOCUS:
@@ -8239,7 +8526,7 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
             KillTimer(hwnd, TEST_DIALOG_TIMER);
             agbLog(AGB_LOG_SHELL, "test: cancelling the host dialog (pid=%lu)",
                    (unsigned long)GetCurrentProcessId());
-            uiDialogCancel();
+            shellDialogCancel();
             return 0;
         }
 
@@ -16274,7 +16561,7 @@ int shellStateDialogShow(int kind, const char* text, const char* initial,
     if (!g_cur || !g_hwnd)
         return SHELL_ERR_BAD_KEY;
 
-    return uiDialogShow(&CHROME->theme, g_hwnd, kind, text, initial, done, ctx)
+    return shellDialogShow(&CHROME->theme, g_hwnd, kind, text, initial, done, ctx)
                ? 0
                : SHELL_ERR_UNSUPPORTED;
 }

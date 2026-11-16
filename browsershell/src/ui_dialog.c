@@ -1,556 +1,247 @@
 /*
- * ui_dialog.c - alert / confirm / prompt as a shell-drawn layered popup.
+ * ui_dialog.c - alert / confirm / prompt as content (P4d).
  *
- * Non-modal by construction: uiDialogShow() returns as soon as the panel is on
- * screen; the answer arrives through UI_DIALOG_MSG_DONE on the owner window and
- * uiDialogDeliver() runs the completion there. The prompt reuses UiTextEdit, so
- * typing, selection and the caret behave exactly like the address bar.
+ * No window, no capture, no layered present: the shell puts this panel on a
+ * popup carrier (platform_win32.c) and feeds it UiPointerEvent / UiKeyEvent.
+ * The content owns layout, painting and the dismiss decision; the shell owns
+ * the answer's delivery.
  */
 
-#include <windows.h>
-#include <windowsx.h>
-#include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "ui_dialog.h"
-#include "ui_paint.h"
-#include "ui_paint_gdiplus.h"
-#include "ui_textedit.h"
-#include "agb_log.h"
-/* Transitional (P4): this popup's window procedure moves into the platform, and
- * until then it borrows the platform's key translation instead of switching on
- * virtual keys itself. */
-#include "platform_win32.h"
 
-#define UI_DIALOG_CLASS L"AgaveShellDialogPopup"
-/* Private: the popup closes itself from a message (never from a mouse handler). */
-#define UI_DIALOG_MSG_CLOSE (WM_APP + 0x73)
-
-typedef struct {
-    const UiTheme* theme;
-    HWND  hwnd;
-    HWND  owner;
-    HWND  previous_focus;
-    int   kind;                 /* 0 alert, 1 confirm, 2 prompt */
-    char  text[512];
-    UiTextEdit edit;
-    int   hot;                  /* 0 none, 1 ok, 2 cancel */
-    int   done;
-    /* 0 in a hidden run: built and driven by messages, never put on screen. */
-    int   visible;
-    int   accepted;
-    int   width;
-    int   height;
-    int   win_x;
-    int   win_y;
-    HDC   memdc;
-    HBITMAP dib;
-    HGDIOBJ old_bitmap;
-    void* bits;
-} UiDialog;
-
-static UiDialog* g_dialog;
-static int g_dialogClassReady;
-
-static void (*g_asyncDone)(void* ctx, const char* text);
-static void* g_asyncCtx;
-static char  g_lastText[UI_TEXTEDIT_CAP];
-static int   g_lastAccepted;
+/* The panel's fixed metrics, in theme-scaled DIPs. */
+#define DIALOG_WIDTH      420
+#define DIALOG_HEIGHT     160
+#define DIALOG_HEIGHT_IN  190
+#define DIALOG_MARGIN     16
+#define DIALOG_PAD        18
+#define DIALOG_BUTTON_W   88
+#define DIALOG_BUTTON_H   32
+#define DIALOG_TITLE_H    58
+#define DIALOG_FIELD_H    30
+#define DIALOG_ROUND      12
+#define DIALOG_CORNER     6
 
 /* --- layout --------------------------------------------------------------- */
 
-static void dialogLayout(UiDialog* d, RECT* field, RECT* ok, RECT* cancel)
+static void dialogLayout(const UiDialog* d, UiRect* field, UiRect* ok,
+                         UiRect* cancel)
 {
-    int margin = uiThemeScale(d->theme, 16);
-    int pad = uiThemeScale(d->theme, 18);
-    int buttonW = uiThemeScale(d->theme, 88);
-    int buttonH = uiThemeScale(d->theme, 32);
-    int buttonsY;
+    int margin = uiThemeScale(d->theme, DIALOG_MARGIN);
+    int pad = uiThemeScale(d->theme, DIALOG_PAD);
+    int buttonW = uiThemeScale(d->theme, DIALOG_BUTTON_W);
+    int buttonH = uiThemeScale(d->theme, DIALOG_BUTTON_H);
+    int width = uiThemeScale(d->theme, DIALOG_WIDTH);
+    int height = uiThemeScale(d->theme, d->kind == UI_DIALOG_PROMPT
+                                           ? DIALOG_HEIGHT_IN
+                                           : DIALOG_HEIGHT);
+    int buttonsY = height - margin - buttonH;
 
-    d->width = uiThemeScale(d->theme, 420);
-    d->height = uiThemeScale(d->theme, d->kind == 2 ? 190 : 160);
+    field->x = pad;
+    field->y = pad + uiThemeScale(d->theme, DIALOG_TITLE_H);
+    field->w = width - pad * 2;
+    field->h = uiThemeScale(d->theme, DIALOG_FIELD_H);
 
-    buttonsY = d->height - margin - buttonH;
+    ok->x = width - pad - buttonW;
+    ok->y = buttonsY;
+    ok->w = buttonW;
+    ok->h = buttonH;
 
-    field->left = pad;
-    field->top = pad + uiThemeScale(d->theme, 58);
-    field->right = d->width - pad;
-    field->bottom = field->top + uiThemeScale(d->theme, 30);
-
-    ok->left = d->width - pad - buttonW;
-    ok->top = buttonsY;
-    ok->right = ok->left + buttonW;
-    ok->bottom = buttonsY + buttonH;
-
-    cancel->left = ok->left - uiThemeScale(d->theme, 8) - buttonW;
-    cancel->top = buttonsY;
-    cancel->right = cancel->left + buttonW;
-    cancel->bottom = buttonsY + buttonH;
+    cancel->x = ok->x - uiThemeScale(d->theme, 8) - buttonW;
+    cancel->y = buttonsY;
+    cancel->w = buttonW;
+    cancel->h = buttonH;
 }
 
-/* --- rendering ------------------------------------------------------------ */
+/* --- model ---------------------------------------------------------------- */
 
-static void dialogRender(UiDialog* d)
+void uiDialogInit(UiDialog* dialog, const UiTheme* theme, int kind,
+                  const char* text, const char* initial)
 {
-    RECT field;
-    RECT ok;
-    RECT cancel;
-    POINT destination;
-    SIZE size;
-    POINT source = { 0, 0 };
-    BLENDFUNCTION blend;
-    HDC screen;
-    UiPainter* p;
-    UiRect r;
+    memset(dialog, 0, sizeof(*dialog));
+    dialog->theme = theme;
+    dialog->kind = kind < UI_DIALOG_ALERT ? UI_DIALOG_ALERT
+                   : (kind > UI_DIALOG_PROMPT ? UI_DIALOG_PROMPT : kind);
 
-    if (!d || !d->memdc)
+    _snprintf(dialog->text, sizeof(dialog->text), "%s", text ? text : "");
+    dialog->text[sizeof(dialog->text) - 1] = 0;
+
+    uiTextEditInit(&dialog->edit);
+
+    if (initial && initial[0])
+        uiTextEditSetText(&dialog->edit, initial);
+
+    uiTextEditSelectAll(&dialog->edit);
+}
+
+void uiDialogMeasure(const UiDialog* dialog, int* width, int* height)
+{
+    if (width)
+        *width = uiThemeScale(dialog->theme, DIALOG_WIDTH);
+    if (height)
+        *height = uiThemeScale(dialog->theme, dialog->kind == UI_DIALOG_PROMPT
+                                                 ? DIALOG_HEIGHT_IN
+                                                 : DIALOG_HEIGHT);
+}
+
+/* --- painting ------------------------------------------------------------- */
+
+void uiDialogPaint(UiDialog* d, UiPainter* p)
+{
+    UiRect field;
+    UiRect ok;
+    UiRect cancel;
+    UiRect r;
+    int width;
+    int height;
+
+    if (!d || !p)
         return;
 
     dialogLayout(d, &field, &ok, &cancel);
+    uiDialogMeasure(d, &width, &height);
 
-    p = uiPaintBeginHdc(d->memdc, d->theme, d->width, d->height);
+    r = uiRectMake(0, 0, width, height);
+    uiFillRoundRect(p, r, uiThemeScale(d->theme, DIALOG_ROUND),
+                    d->theme->menu_bg);
+    uiStrokeRoundRect(p, r, uiThemeScale(d->theme, DIALOG_ROUND),
+                      d->theme->menu_border, 1.0f);
 
-    if (!p)
-        return;
-
-    r = uiRectMake(0, 0, d->width, d->height);
-    uiFillRoundRect(p, r, uiThemeScale(d->theme, 12), d->theme->menu_bg);
-    uiStrokeRoundRect(p, r, uiThemeScale(d->theme, 12), d->theme->menu_border, 1.0f);
-
-    r = uiRectMake(uiThemeScale(d->theme, 18), uiThemeScale(d->theme, 16),
-                   d->width - uiThemeScale(d->theme, 36),
+    r = uiRectMake(uiThemeScale(d->theme, DIALOG_PAD),
+                   uiThemeScale(d->theme, 16),
+                   width - uiThemeScale(d->theme, DIALOG_PAD) * 2,
                    uiThemeScale(d->theme, 26));
     uiText(p, d->text, r, d->theme->font_ui, d->theme->text, UI_ALIGN_LEFT);
 
-    if (d->kind == 2) {
-        UiRect box = uiRectMake(field.left, field.top, field.right - field.left,
-                                field.bottom - field.top);
+    if (d->kind == UI_DIALOG_PROMPT) {
+        UiRect box = field;
 
-        uiFillRoundRect(p, box, uiThemeScale(d->theme, 6), d->theme->window);
-        uiStrokeRoundRect(p, box, uiThemeScale(d->theme, 6), d->theme->border,
-                          1.0f);
-        uiTextEditPaint(&d->edit, p, d->theme, d->theme->font_ui, box, "",
-                        d->theme->text, d->theme->hover, 1);
+        uiFillRoundRect(p, box, uiThemeScale(d->theme, DIALOG_CORNER),
+                        d->theme->window);
+        uiStrokeRoundRect(p, box, uiThemeScale(d->theme, DIALOG_CORNER),
+                          d->theme->border, 1.0f);
+        uiTextEditPaint(&d->edit, p, d->theme, d->theme->font_ui,
+                        box, "", d->theme->text, d->theme->hover, 1);
     }
 
-    {
-        UiRect okRect = uiRectMake(ok.left, ok.top, ok.right - ok.left,
-                                   ok.bottom - ok.top);
-        UiRect cancelRect = uiRectMake(cancel.left, cancel.top,
-                                       cancel.right - cancel.left,
-                                       cancel.bottom - cancel.top);
+    uiFillRoundRect(p, ok, uiThemeScale(d->theme, DIALOG_CORNER),
+                    d->hot == 1 ? d->theme->accent : d->theme->menu_hover);
+    uiText(p, "OK", ok, d->theme->font_ui,
+           d->hot == 1 ? d->theme->window : d->theme->text, UI_ALIGN_CENTER);
 
-        uiFillRoundRect(p, okRect, uiThemeScale(d->theme, 6),
-                        d->hot == 1 ? d->theme->accent : d->theme->menu_hover);
-        uiText(p, "OK", okRect, d->theme->font_ui,
-               d->hot == 1 ? d->theme->window : d->theme->text, UI_ALIGN_CENTER);
-
-        if (d->kind != 0) {
-            uiFillRoundRect(p, cancelRect, uiThemeScale(d->theme, 6),
-                            d->hot == 2 ? d->theme->menu_hover : d->theme->menu_bg);
-            uiText(p, "Cancel", cancelRect, d->theme->font_ui, d->theme->text,
-                   UI_ALIGN_CENTER);
-        }
+    if (d->kind != UI_DIALOG_ALERT) {
+        uiFillRoundRect(p, cancel, uiThemeScale(d->theme, DIALOG_CORNER),
+                        d->hot == 2 ? d->theme->menu_hover
+                                    : d->theme->menu_bg);
+        uiText(p, "Cancel", cancel, d->theme->font_ui, d->theme->text,
+               UI_ALIGN_CENTER);
     }
-
-    uiPaintEnd(p);
-
-    destination.x = d->win_x;
-    destination.y = d->win_y;
-    size.cx = d->width;
-    size.cy = d->height;
-
-    blend.BlendOp = AC_SRC_OVER;
-    blend.BlendFlags = 0;
-    blend.SourceConstantAlpha = 255;
-    blend.AlphaFormat = AC_SRC_ALPHA;
-
-    screen = GetDC(NULL);
-    UpdateLayeredWindow(d->hwnd, screen, &destination, &size, d->memdc, &source,
-                        0, &blend, ULW_ALPHA);
-    ReleaseDC(NULL, screen);
 }
 
-/* --- lifecycle ------------------------------------------------------------ */
+/* --- input ---------------------------------------------------------------- */
 
-static int dialogEnsureSurface(UiDialog* d, int width, int height)
+static int pointInside(const UiRect* r, int x, int y)
 {
-    BITMAPINFO info;
-    HDC screen;
-
-    memset(&info, 0, sizeof(info));
-    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    info.bmiHeader.biWidth = width;
-    info.bmiHeader.biHeight = -height;
-    info.bmiHeader.biPlanes = 1;
-    info.bmiHeader.biBitCount = 32;
-    info.bmiHeader.biCompression = BI_RGB;
-
-    screen = GetDC(NULL);
-    d->memdc = CreateCompatibleDC(screen);
-    d->dib = CreateDIBSection(d->memdc, &info, DIB_RGB_COLORS, &d->bits, NULL, 0);
-    ReleaseDC(NULL, screen);
-
-    if (!d->memdc || !d->dib) {
-        if (d->memdc)
-            DeleteDC(d->memdc);
-        if (d->dib)
-            DeleteObject(d->dib);
-        d->memdc = NULL;
-        d->dib = NULL;
-        return 0;
-    }
-
-    d->old_bitmap = SelectObject(d->memdc, d->dib);
-    d->width = width;
-    d->height = height;
-    return 1;
+    return x >= r->x && x < r->x + r->w && y >= r->y && y < r->y + r->h;
 }
 
-static void dialogFree(UiDialog* d)
+UiDialogAction uiDialogPointer(UiDialog* d, const UiPointerEvent* event)
 {
-    if (!d)
-        return;
+    UiRect field;
+    UiRect ok;
+    UiRect cancel;
 
-    if (d->memdc) {
-        if (d->old_bitmap)
-            SelectObject(d->memdc, d->old_bitmap);
-        DeleteDC(d->memdc);
-    }
-    if (d->dib)
-        DeleteObject(d->dib);
+    if (!d || !event)
+        return UI_DIALOG_ACTION_NONE;
 
-    free(d);
-}
+    dialogLayout(d, &field, &ok, &cancel);
 
-static void dialogDismiss(UiDialog* d, int accepted)
-{
-    if (!d || d->done)
-        return;
-
-    d->done = 1;
-    d->accepted = accepted;
-
-    if (d->hwnd)
-        PostMessageW(d->hwnd, UI_DIALOG_MSG_CLOSE, 0, 0);
-}
-
-/* Tears the popup down and asks the owner to run the completion. The answer is
- * parked in file statics; uiDialogDeliver() reads it right after. */
-static void dialogFinish(void)
-{
-    UiDialog* d = g_dialog;
-    HWND owner;
-    HWND previous;
-
-    if (!d)
-        return;
-
-    g_lastAccepted = d->accepted;
-    g_lastText[0] = 0;
-
-    if (d->accepted && d->kind == 2) {
-        _snprintf(g_lastText, sizeof(g_lastText), "%s", d->edit.text);
-        g_lastText[sizeof(g_lastText) - 1] = 0;
-    }
-
-    owner = d->owner;
-    previous = d->previous_focus;
-
-    if (GetCapture() == d->hwnd)
-        ReleaseCapture();
-
-    g_dialog = NULL;
-    DestroyWindow(d->hwnd);
-    d->hwnd = NULL;
-
-    if (previous && IsWindow(previous))
-        SetFocus(previous);
-
-    dialogFree(d);
-
-    if (owner)
-        PostMessageW(owner, UI_DIALOG_MSG_DONE, (WPARAM)g_lastAccepted, 0);
-}
-
-static LRESULT CALLBACK dialogProc(HWND hwnd, UINT message, WPARAM wParam,
-                                   LPARAM lParam)
-{
-    UiDialog* d = g_dialog;
-
-    if (!d || d->hwnd != hwnd)
-        return DefWindowProcW(hwnd, message, wParam, lParam);
-
-    switch (message) {
-    case WM_MOUSEMOVE: {
-        RECT field;
-        RECT ok;
-        RECT cancel;
-        int x = GET_X_LPARAM(lParam);
-        int y = GET_Y_LPARAM(lParam);
+    switch (event->kind) {
+    case UI_POINTER_MOVE: {
         int hot = 0;
 
-        dialogLayout(d, &field, &ok, &cancel);
-
-        if (x >= ok.left && x < ok.right && y >= ok.top && y < ok.bottom)
+        if (pointInside(&ok, event->x, event->y))
             hot = 1;
-        else if (d->kind != 0 && x >= cancel.left && x < cancel.right &&
-                 y >= cancel.top && y < cancel.bottom)
+        else if (d->kind != UI_DIALOG_ALERT &&
+                 pointInside(&cancel, event->x, event->y))
             hot = 2;
 
         if (hot != d->hot) {
             d->hot = hot;
-            dialogRender(d);
+            return UI_DIALOG_ACTION_PAINT;
         }
-        return 0;
+
+        return UI_DIALOG_ACTION_NONE;
     }
 
-    case WM_LBUTTONDOWN: {
-        RECT field;
-        RECT ok;
-        RECT cancel;
-        int x = GET_X_LPARAM(lParam);
-        int y = GET_Y_LPARAM(lParam);
+    case UI_POINTER_DOWN:
+        if (event->button != 1)
+            return UI_DIALOG_ACTION_NONE;
 
-        dialogLayout(d, &field, &ok, &cancel);
+        if (pointInside(&ok, event->x, event->y)) {
+            d->accepted = 1;
+            return UI_DIALOG_ACTION_CLOSE;
+        }
 
-        if (x >= ok.left && x < ok.right && y >= ok.top && y < ok.bottom) {
-            dialogDismiss(d, 1);
-        } else if (d->kind != 0 && x >= cancel.left && x < cancel.right &&
-                   y >= cancel.top && y < cancel.bottom) {
-            dialogDismiss(d, 0);
-        } else if (d->kind == 2 && x >= field.left && x < field.right &&
-                   y >= field.top && y < field.bottom) {
+        if (d->kind != UI_DIALOG_ALERT &&
+            pointInside(&cancel, event->x, event->y)) {
+            d->accepted = 0;
+            return UI_DIALOG_ACTION_CLOSE;
+        }
+
+        if (d->kind == UI_DIALOG_PROMPT &&
+            pointInside(&field, event->x, event->y)) {
             uiTextEditClick(&d->edit, d->theme, d->theme->font_ui,
-                            x - field.left - uiThemeScale(d->theme, 8),
-                            (GetKeyState(VK_SHIFT) & 0x8000) != 0);
-            dialogRender(d);
+                            event->x - field.x -
+                                uiThemeScale(d->theme, 8),
+                            (event->mods & UI_MOD_SHIFT) != 0);
+            return UI_DIALOG_ACTION_PAINT;
         }
-        return 0;
-    }
 
-    case WM_LBUTTONUP:
-        return 0;
-
-    case WM_CHAR: {
-        /* The key contract is the platform's (ui_event.h): borrow its
-         * translation instead of switching on VK_* here. P4 moves this window
-         * procedure into platform_win32.c; until then the popup asks. */
-        UiKeyEvent key;
-
-        platformKeyEvent(WM_CHAR, wParam, lParam, &key);
-
-        if (d->kind == 2 &&
-            uiTextEditKey(&d->edit, UI_KEY_NONE, key.text, key.mods) ==
-                UI_TEXTEDIT_ACTION_CHANGED)
-            dialogRender(d);
-        return 0;
-    }
-
-    case WM_KEYDOWN: {
-        UiKeyEvent key;
-
-        platformKeyEvent(WM_KEYDOWN, wParam, lParam, &key);
-
-        if (key.key == UI_KEY_ESCAPE) {
-            dialogDismiss(d, 0);
-            return 0;
-        }
-        if (key.key == UI_KEY_ENTER) {
-            dialogDismiss(d, 1);
-            return 0;
-        }
-        if (d->kind == 2 &&
-            uiTextEditKey(&d->edit, key.key, 0, key.mods) !=
-                UI_TEXTEDIT_ACTION_NONE)
-            dialogRender(d);
-        return 0;
-    }
-
-    case WM_ACTIVATEAPP:
-        if (!wParam)
-            dialogDismiss(d, 0);
-        return 0;
-
-    case WM_CAPTURECHANGED:
-        /* An off-screen dialog (hidden run) never had the pointer: the system
-         * releasing it is not "the user clicked away". */
-        if (!d->done && d->visible && (HWND)lParam != hwnd)
-            dialogDismiss(d, 0);
-        return 0;
-
-    case UI_DIALOG_MSG_CLOSE:
-        dialogFinish();
-        return 0;
-
-    case WM_SETCURSOR:
-        SetCursor(LoadCursorW(NULL, IDC_ARROW));
-        return TRUE;
-
-    case WM_ERASEBKGND:
-        return 1;
+        return UI_DIALOG_ACTION_NONE;
 
     default:
-        break;
+        return UI_DIALOG_ACTION_NONE;
     }
-
-    return DefWindowProcW(hwnd, message, wParam, lParam);
 }
 
-static int dialogClassReady(HINSTANCE instance)
+UiDialogAction uiDialogKey(UiDialog* d, const UiKeyEvent* event)
 {
-    WNDCLASSEXW cls;
+    UiTextEditAction action;
 
-    if (g_dialogClassReady)
-        return 1;
+    if (!d || !event || !event->down)
+        return UI_DIALOG_ACTION_NONE;
 
-    memset(&cls, 0, sizeof(cls));
-    cls.cbSize = sizeof(cls);
-    cls.lpfnWndProc = dialogProc;
-    cls.hInstance = instance;
-    cls.hCursor = LoadCursorW(NULL, IDC_ARROW);
-    cls.lpszClassName = UI_DIALOG_CLASS;
+    if (d->kind == UI_DIALOG_PROMPT && event->typed) {
+        action = uiTextEditKey(&d->edit, UI_KEY_NONE, event->text,
+                               event->mods);
 
-    if (!RegisterClassExW(&cls) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
-        return 0;
-
-    g_dialogClassReady = 1;
-    return 1;
-}
-
-int uiDialogShow(const UiTheme* theme, HWND owner, int kind, const char* text,
-                 const char* initial, void (*done)(void* ctx, const char* text),
-                 void* ctx)
-{
-    UiDialog* d;
-    UiRect work;
-    HMONITOR monitor;
-    MONITORINFO info;
-    HINSTANCE instance;
-    int x;
-    int y;
-
-    if (!theme || !done)
-        return 0;
-
-    if (g_dialog)
-        return 0;   /* one dialog at a time */
-
-    d = (UiDialog*)calloc(1, sizeof(*d));
-
-    if (!d)
-        return 0;
-
-    d->theme = theme;
-    d->kind = kind < 0 ? 0 : (kind > 2 ? 2 : kind);
-    d->owner = owner;
-    d->done = 0;
-
-    _snprintf(d->text, sizeof(d->text), "%s", text ? text : "");
-    d->text[sizeof(d->text) - 1] = 0;
-
-    uiTextEditInit(&d->edit);
-
-    if (initial && initial[0])
-        uiTextEditSetText(&d->edit, initial);
-
-    uiTextEditSelectAll(&d->edit);
-
-    {
-        RECT field;
-        RECT ok;
-        RECT cancel;
-
-        dialogLayout(d, &field, &ok, &cancel);
+        return action == UI_TEXTEDIT_ACTION_CHANGED ? UI_DIALOG_ACTION_PAINT
+                                                    : UI_DIALOG_ACTION_NONE;
     }
 
-    if (!dialogEnsureSurface(d, d->width, d->height)) {
-        dialogFree(d);
-        return 0;
+    if (event->typed)
+        return UI_DIALOG_ACTION_NONE;
+
+    if (event->key == UI_KEY_ESCAPE) {
+        d->accepted = 0;
+        return UI_DIALOG_ACTION_CLOSE;
     }
 
-    instance = GetModuleHandleW(NULL);
-
-    if (!dialogClassReady(instance)) {
-        dialogFree(d);
-        return 0;
+    if (event->key == UI_KEY_ENTER) {
+        d->accepted = 1;
+        return UI_DIALOG_ACTION_CLOSE;
     }
 
-    monitor = MonitorFromWindow(owner && IsWindow(owner) ? owner
-                                                         : GetForegroundWindow(),
-                                MONITOR_DEFAULTTONEAREST);
-    memset(&info, 0, sizeof(info));
-    info.cbSize = sizeof(info);
+    if (d->kind == UI_DIALOG_PROMPT) {
+        action = uiTextEditKey(&d->edit, (UiKey)event->key, 0, event->mods);
 
-    if (monitor && GetMonitorInfoW(monitor, &info)) {
-        work = uiRectMake(info.rcWork.left, info.rcWork.top,
-                          info.rcWork.right - info.rcWork.left,
-                          info.rcWork.bottom - info.rcWork.top);
-    } else {
-        work = uiRectMake(0, 0, GetSystemMetrics(SM_CXSCREEN),
-                          GetSystemMetrics(SM_CYSCREEN));
+        return action != UI_TEXTEDIT_ACTION_NONE ? UI_DIALOG_ACTION_PAINT
+                                                 : UI_DIALOG_ACTION_NONE;
     }
 
-    x = work.x + (work.w - d->width) / 2;
-    y = work.y + (work.h - d->height) / 2;
-
-    d->hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-                              UI_DIALOG_CLASS, L"", WS_POPUP, x, y, d->width,
-                              d->height, owner, NULL, instance, NULL);
-
-    if (!d->hwnd) {
-        dialogFree(d);
-        return 0;
-    }
-
-    d->win_x = x;
-    d->win_y = y;
-
-    g_dialog = d;
-    SetWindowLongPtrW(d->hwnd, GWLP_USERDATA, (LONG_PTR)d);
-
-    d->previous_focus = GetFocus();
-
-    /* Arm the completion before the window goes up: showing/focusing can lose
-     * capture immediately in a hidden run, and the dialog would then close
-     * before a callback was installed. */
-    g_asyncDone = done;
-    g_asyncCtx = ctx;
-
-    dialogRender(d);
-    d->visible = !uiHiddenRun();
-
-    /* A headless run has no desktop window to dismiss this one, and showing it
-     * would be a popup the user did not ask for. Messages still reach it, so a
-     * test can drive the same path. */
-    if (d->visible) {
-        ShowWindow(d->hwnd, SW_SHOWNOACTIVATE);
-        SetCapture(d->hwnd);
-        SetFocus(d->hwnd);
-    } else {
-        agbLog(AGB_LOG_SHELL, "dialog popup: off-screen run, built but not shown (pid=%lu)",
-               (unsigned long)GetCurrentProcessId());
-    }
-
-    return 1;
-}
-
-void uiDialogDeliver(void)
-{
-    void (*done)(void* ctx, const char* text) = g_asyncDone;
-    void* ctx = g_asyncCtx;
-
-    g_asyncDone = NULL;
-    g_asyncCtx = NULL;
-
-    if (done)
-        done(ctx, g_lastAccepted ? g_lastText : NULL);
-}
-
-void uiDialogCancel(void)
-{
-    if (!g_dialog)
-        return;
-
-    dialogDismiss(g_dialog, 0);
+    return UI_DIALOG_ACTION_NONE;
 }

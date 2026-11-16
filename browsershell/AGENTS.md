@@ -105,7 +105,7 @@ MiniShell 是 miniblink 132 的桌面浏览器外壳（`src/` 下的 `agave_webv
   之后（B7 P3）；它们的“显示/隐藏/移动”只是 invalidate 对应矩形。菜单、标签搜索、对话框要能超出
   客户区，仍然是 owned popup 窗口，但窗口是**载体**而不是组件（P4d）：`ui/` 只画进载体给的 ARGB
   位图并收事件，窗口过程/capture/focus/上屏在 `platform_win32.c` 的 popup 适配里，开/关与完成回调
-  在壳侧（菜单已收口为 `shell_menu.h`；对话框与标签搜索待 P4d 后续片）。见
+  在壳侧（菜单与对话框已收口为 `shell_menu.h` / `shell_dialog.h`；标签搜索待 P4d-3）。见
   `docs/task-platform-boundary.md`、`docs/design-platform-boundary.md` §7。
 
 - `mbSetContextMenuEnabled(FALSE)` 时引擎**吞掉**右键，`WM_CONTEXTMENU` 不会送到宿主；

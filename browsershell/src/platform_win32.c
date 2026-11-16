@@ -1989,3 +1989,26 @@ UiRect platformWorkAreaAt(int x, int y)
                       GetSystemMetrics(SM_CYSCREEN));
 }
 
+/* Same for a window: the dialog centers itself on the monitor the shell (or,
+ * with no owner, the foreground window) is on, not on the primary screen. */
+UiRect platformWorkAreaForWindow(HWND hwnd)
+{
+    HMONITOR monitor;
+    MONITORINFO info;
+
+    if (!hwnd || !IsWindow(hwnd))
+        hwnd = GetForegroundWindow();
+
+    monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    memset(&info, 0, sizeof(info));
+    info.cbSize = sizeof(info);
+
+    if (monitor && GetMonitorInfoW(monitor, &info))
+        return uiRectMake(info.rcWork.left, info.rcWork.top,
+                          info.rcWork.right - info.rcWork.left,
+                          info.rcWork.bottom - info.rcWork.top);
+
+    return uiRectMake(0, 0, GetSystemMetrics(SM_CXSCREEN),
+                      GetSystemMetrics(SM_CYSCREEN));
+}
+
