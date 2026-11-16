@@ -1264,6 +1264,7 @@ static void invalidateStatusOverlay(void);
 static void syncTabSearch(void);
 static void toggleTabSearchPopup(void);
 static void closeTabSearchPopup(void);
+static void shellTabSearchIme(HWND hwnd, UINT message, LPARAM flags);
 static void armChromeAnimation(HWND hwnd);
 /* Repaint the page area when the backend has no page window (the null engine
  * layer). No-op for the engine backend. */
@@ -5660,92 +5661,45 @@ static void findFieldComposition(ShellWindow* win, const char* utf8, int commit)
 
 static void findFieldImeAnchor(ShellWindow* win)
 {
-    COMPOSITIONFORM form;
-    HIMC context;
-    POINT point;
     UiRect box;
 
     if (!win || !win->findActive)
         return;
 
-    context = ImmGetContext(win->hwnd);
-
-    if (!context)
-        return;
-
     box = win->chrome.findbar.field;
-    point.x = box.x + uiTextEditCaretX(&win->findField, &win->chrome.theme,
-                                       win->chrome.theme.font_ui);
-    point.y = box.y + box.h;
-    ClientToScreen(win->hwnd, &point);
-
-    memset(&form, 0, sizeof(form));
-    form.dwStyle = CFS_POINT;
-    form.ptCurrentPos.x = point.x;
-    form.ptCurrentPos.y = point.y;
-
-    ImmSetCompositionWindow(context, &form);
-    ImmReleaseContext(win->hwnd, context);
+    platformImeAnchor(win->hwnd,
+                      box.x + uiTextEditCaretX(&win->findField,
+                                               &win->chrome.theme,
+                                               win->chrome.theme.font_ui),
+                      box.y + box.h);
 }
 
 static void findFieldIme(ShellWindow* win, UINT message, LPARAM flags)
 {
-    HIMC context;
-    wchar_t wide[UI_TEXTEDIT_COMP];
     char utf8[UI_TEXTEDIT_COMP * 4];
-    LONG bytes;
+    int phase;
+    int committed;
 
     if (!win || !win->findActive)
         return;
 
-    if (message == WM_IME_STARTCOMPOSITION) {
+    if (!platformImeEvent(win->hwnd, message, flags, utf8, sizeof(utf8),
+                          &phase, &committed))
+        return;
+
+    if (phase == UI_IME_START) {
         findFieldComposition(win, NULL, 0);
         findFieldImeAnchor(win);
         return;
     }
 
-    if (message == WM_IME_ENDCOMPOSITION) {
+    if (phase == UI_IME_END) {
         findFieldComposition(win, NULL, 0);
         return;
     }
 
-    if (message != WM_IME_COMPOSITION)
-        return;
-
     findFieldImeAnchor(win);
-
-    context = ImmGetContext(win->hwnd);
-
-    if (!context)
-        return;
-
-    if (flags & GCS_RESULTSTR) {
-        bytes = ImmGetCompositionStringW(context, GCS_RESULTSTR, wide,
-                                         (DWORD)(sizeof(wide) - sizeof(wchar_t)));
-
-        if (bytes > 0) {
-            int chars = (int)(bytes / (LONG)sizeof(wchar_t));
-
-            wide[chars] = 0;
-            wideToUtf8(wide, utf8, (int)sizeof(utf8));
-            findFieldComposition(win, utf8, 1);
-        }
-    } else if (flags & GCS_COMPSTR) {
-        bytes = ImmGetCompositionStringW(context, GCS_COMPSTR, wide,
-                                         (DWORD)(sizeof(wide) - sizeof(wchar_t)));
-
-        if (bytes > 0) {
-            int chars = (int)(bytes / (LONG)sizeof(wchar_t));
-
-            wide[chars] = 0;
-            wideToUtf8(wide, utf8, (int)sizeof(utf8));
-            findFieldComposition(win, utf8, 0);
-        } else {
-            findFieldComposition(win, NULL, 0);
-        }
-    }
-
-    ImmReleaseContext(win->hwnd, context);
+    findFieldComposition(win, utf8[0] ? utf8 : NULL, committed);
 }
 
 /* Search as you type, like Chrome: without it the counter and the highlights
@@ -7325,95 +7279,49 @@ static void addressFieldComposition(ShellWindow* win, const char* utf8, int comm
 
 /* Put the IME's composition/candidate window at the caret. The field paints its
  * own caret, but the IME window is a separate top-level window the shell has to
- * place, or it opens wherever Windows last put it. */
+ * place, or it opens wherever Windows last put it. The platform owns the
+ * context call (P4c); the shell only computes the point. */
 static void addressFieldImeAnchor(ShellWindow* win)
 {
-    COMPOSITIONFORM form;
-    HIMC context;
-    POINT point;
     UiRect box;
 
     if (!win || !win->addressActive)
         return;
 
-    context = ImmGetContext(win->hwnd);
-
-    if (!context)
-        return;
-
     box = win->chrome.toolbar.edit;
-    point.x = box.x + uiTextEditCaretX(&win->addressEdit, &win->chrome.theme,
-                                       win->chrome.theme.font_address);
-    point.y = box.y + box.h;
-    ClientToScreen(win->hwnd, &point);
-
-    memset(&form, 0, sizeof(form));
-    form.dwStyle = CFS_POINT;
-    form.ptCurrentPos.x = point.x;
-    form.ptCurrentPos.y = point.y;
-
-    ImmSetCompositionWindow(context, &form);
-    ImmReleaseContext(win->hwnd, context);
+    platformImeAnchor(win->hwnd,
+                      box.x + uiTextEditCaretX(&win->addressEdit,
+                                               &win->chrome.theme,
+                                               win->chrome.theme.font_address),
+                      box.y + box.h);
 }
 
 static void addressFieldIme(ShellWindow* win, UINT message, LPARAM flags)
 {
-    HIMC context;
-    wchar_t wide[UI_TEXTEDIT_COMP];
     char utf8[UI_TEXTEDIT_COMP * 4];
-    LONG bytes;
+    int phase;
+    int committed;
 
     if (!win || !win->addressActive)
         return;
 
-    if (message == WM_IME_STARTCOMPOSITION) {
+    if (!platformImeEvent(win->hwnd, message, flags, utf8, sizeof(utf8),
+                          &phase, &committed))
+        return;
+
+    if (phase == UI_IME_START) {
         addressFieldComposition(win, NULL, 0);
         addressFieldImeAnchor(win);
         return;
     }
 
-    if (message == WM_IME_ENDCOMPOSITION) {
+    if (phase == UI_IME_END) {
         addressFieldComposition(win, NULL, 0);
         return;
     }
 
-    if (message != WM_IME_COMPOSITION)
-        return;
-
     addressFieldImeAnchor(win);
-
-    context = ImmGetContext(win->hwnd);
-
-    if (!context)
-        return;
-
-    if (flags & GCS_RESULTSTR) {
-        bytes = ImmGetCompositionStringW(context, GCS_RESULTSTR, wide,
-                                         (DWORD)(sizeof(wide) - sizeof(wchar_t)));
-
-        if (bytes > 0) {
-            int chars = (int)(bytes / (LONG)sizeof(wchar_t));
-
-            wide[chars] = 0;
-            wideToUtf8(wide, utf8, (int)sizeof(utf8));
-            addressFieldComposition(win, utf8, 1);
-        }
-    } else if (flags & GCS_COMPSTR) {
-        bytes = ImmGetCompositionStringW(context, GCS_COMPSTR, wide,
-                                         (DWORD)(sizeof(wide) - sizeof(wchar_t)));
-
-        if (bytes > 0) {
-            int chars = (int)(bytes / (LONG)sizeof(wchar_t));
-
-            wide[chars] = 0;
-            wideToUtf8(wide, utf8, (int)sizeof(utf8));
-            addressFieldComposition(win, utf8, 0);
-        } else {
-            addressFieldComposition(win, NULL, 0);
-        }
-    }
-
-    ImmReleaseContext(win->hwnd, context);
+    addressFieldComposition(win, utf8[0] ? utf8 : NULL, committed);
 }
 
 static void addressFieldKey(ShellWindow* win, const UiKeyEvent* event)
@@ -7574,7 +7482,7 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
         /* The tab-search popup is the topmost surface and never gets focus; its
          * field is an offscreen UiTextEdit like the address/find fields. */
         if (uiTabSearchIsOpen()) {
-            uiTabSearchIme(message, lParam);
+            shellTabSearchIme(hwnd, message, lParam);
             return 0;
         }
 
@@ -14595,6 +14503,27 @@ static void tabSearchClipboardSet(void* user, const char* utf8, int bytes)
     platformClipboardSet(g_hwnd, utf8, bytes);
 }
 
+static void tabSearchImeAnchor(void* user, int screen_x, int screen_y)
+{
+    (void)user;
+    platformImeAnchor(g_hwnd, screen_x, screen_y);
+}
+
+/* The tab-search popup is never focused, so its IME messages arrive at the
+ * shell window: the platform reads them (P4c) and the popup gets a phase plus
+ * the composition text. */
+static void shellTabSearchIme(HWND hwnd, UINT message, LPARAM flags)
+{
+    char utf8[UI_TEXTEDIT_COMP * 4];
+    int phase;
+    int committed;
+
+    if (platformImeEvent(hwnd, message, flags, utf8, sizeof(utf8),
+                         &phase, &committed))
+        uiTabSearchIme(phase, utf8[0] && phase == UI_IME_UPDATE ? utf8 : NULL,
+                       committed);
+}
+
 static void toggleTabSearchPopup(void)
 {
     UiTabSearchCallbacks callbacks;
@@ -14623,6 +14552,7 @@ static void toggleTabSearchPopup(void)
     callbacks.closed = onTabSearchClosed;
     callbacks.clipboard_get = tabSearchClipboardGet;
     callbacks.clipboard_set = tabSearchClipboardSet;
+    callbacks.ime_anchor = tabSearchImeAnchor;
 
     {
         UiRect search = CHROME->tabstrip.search;

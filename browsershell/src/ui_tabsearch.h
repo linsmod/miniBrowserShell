@@ -55,6 +55,10 @@ typedef struct {
      * answers the bytes copied and NUL-terminates; Set takes `bytes` of UTF-8. */
     int  (*clipboard_get)(void* user, char* utf8, int cap);
     void (*clipboard_set)(void* user, const char* utf8, int bytes);
+
+    /* The IME candidate window at a screen point (the popup computes it from
+     * its caret; the platform owns the ImmSetCompositionWindow call). */
+    void (*ime_anchor)(void* user, int screen_x, int screen_y);
 } UiTabSearchCallbacks;
 
 /* Shows the popup anchored at screen (x, y), replacing any previous snapshot. */
@@ -77,10 +81,11 @@ int  uiTabSearchSurface(const unsigned char** bits, int* width, int* height);
  * popup is never focused, so the shell forwards what it translated. */
 void uiTabSearchKey(const UiKeyEvent* event);
 
-/* IME from the shell's loop: WM_IME_STARTCOMPOSITION / _COMPOSITION /
- * _ENDCOMPOSITION. The popup is never focused, so the candidate window is
- * anchored to the field's caret on the owner's IME context. */
-void uiTabSearchIme(UINT message, LPARAM flags);
+/* IME from the shell's loop, already translated (P4c): a UiImePhase, the
+ * composition text (NULL/empty = the user cleared it) and whether it commits.
+ * The popup is never focused, so the candidate window is anchored to the
+ * field's caret through the host's ime_anchor callback. */
+void uiTabSearchIme(int phase, const char* utf8, int committed);
 
 /* Insert UTF-8 at the caret through the same path typing and paste use (the
  * headless hook uses it too). */

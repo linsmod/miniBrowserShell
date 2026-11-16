@@ -10,14 +10,14 @@
 输入用业务事件（`UiPointerEvent` / `UiKeyEvent` / `UiImeEvent` / `UiCommand`），
 不再让 `ui/` 或业务代码读 `WM_*`。
 
-## 现状（2026-11-16，P4a 之后核对）
+## 现状（2026-11-16，P4c 之后核对）
 
 | 文件 | 行数 | 含 `WM_` 的行 | 创建/捕获/显示窗口的调用 |
 |---|---|---|---|
-| `src/main.c` | 13,853 | 151 | 5（挂起提示框、探针窗口、handoff 窗口：P4/P5） |
-| `src/platform_win32.c` | 1,163 | 81 | 0（唯一持有 `BeginPaint`/`BitBlt`，也是唯一的消息翻译点 + 唯一的键表 + 唯一的剪贴板） |
-| `src/platform_win32.h` | 142 | 11 | 0 |
-| `src/ui_tabsearch.c` | 1,277 | 14 | 4（键已改走事件，剩下的 `WM_*` 是它自己的窗口过程） |
+| `src/main.c` | 13,806 | 94（代码行，棘轮） | 5（挂起提示框、探针窗口、handoff 窗口：P4/P5） |
+| `src/platform_win32.c` | 1,294 | 81 | 0（唯一持有 `BeginPaint`/`BitBlt`，也是唯一的消息翻译点 + 唯一的键表 + 唯一的剪贴板 + IME） |
+| `src/platform_win32.h` | 163 | 11 | 0 |
+| `src/ui_tabsearch.c` | 1,235 | 14 | 4（键/剪贴板/IME 已走事件与回调，剩下的 `WM_*` 是它自己的窗口过程） |
 | `src/ui_menu_host.c` | 633 | 13 | 5 |
 | `src/ui_dialog.c` | 544 | 10 | 5 |
 | `src/ui_textedit.c` | 481 | 0 | 0（键事件按 `UiKey`，不再 include `<windows.h>`） |
@@ -200,9 +200,14 @@ P4 是四件互不依赖的事，按这个顺序做（每片一次构建、一�
   `shell_ops`；`WM_DPICHANGED` 的 `SetWindowPos(suggested)` 换成
   `platformWindowApplySuggestedRect(hwnd, lp)`，业务不再解 `RECT`。
   棘轮：`main.c` 的 `WM_*` 行 101 → 100。
-- **P4c IME**：`Imm*` 全部进平台，业务收 `UiImeEvent`（phase + UTF-8 文本 + committed +
-  caret 位置）；候选窗定位由业务给 caret、平台调 `ImmSetCompositionWindow`。
-  消费方：地址栏、查找栏、标签搜索、页面转发。
+- **P4c IME（已完成，2026-11-16）**：`platformImeEvent(hwnd, message, flags, …)` 把
+  `WM_IME_START/COMPOSITION/END` 一次翻成 `UiImePhase` + UTF-8 文本 + committed
+  （`ImmGetContext`/`ImmGetCompositionStringW`/宽窄转换都在平台）；
+  `platformImeAnchor(hwnd, screen_x, screen_y)` 收走候选窗定位。三个字段消费方
+  （地址栏/查找栏/标签搜索）不再出现 `Imm*`/`GCS_*`；标签搜索改收
+  `uiTabSearchIme(phase, utf8, committed)`，候选窗位置经
+  `UiTabSearchCallbacks::ime_anchor` 回调给宿主。页面转发保持原始消息
+  （view ABI 说 Win32，见 P3a）。`main.c` 的 `WM_*` 行 100 → 94（棘轮下调）。
 - **P4d popup 窗口收口**：菜单/标签搜索/对话框保留窗口（它们要超出客户区），但窗口过程、
   `SetCapture`、`SetFocus` 收进 `platform_win32.c` 的 popup 适配；`ui_menu_host`/`ui_dialog`/
   `ui_tabsearch` 只暴露“绘制到给定 DC + 收 `UiPointerEvent`/`UiKeyEvent`”的接口
@@ -276,7 +281,7 @@ pwsh -File tools\platform-split.ps1 -Source temp\funcmap\main-pre-pX.c
 | P3c 路由合并 | 完成（2026-11-16）：`shellPointer` 每次事件问一次 `uiInputHitTest` 并按其答案分派，删掉业务里的矩形判断（`pageInputPoint` 删除）；`UiPointerEvent::nonclient` 删除，标题栏按钮改由 `UI_PART_WINDOW_*` 回答；`UI_PART_STATUS` 明确为穿透页面的 HUD；顺带修好查找卡按钮点击被页面吃掉。`--ui-shot` 223 checks；全套 30/30 绿（41 s） |
 | P4a 剪贴板 | 完成（2026-11-16）：新增 `platformClipboardSet/Get`（CF_UNICODETEXT + 宽窄转换）；`main.c` 的三处复制与 shell host API 都改成一行；标签搜索的过滤器改走 `UiTabSearchCallbacks::clipboard_get/set`，`ui_tabsearch.c` 不再开剪贴板。`main.c` 13,924 → 13,853，`ui_tabsearch.c` 1,311 → 1,277；`--ui-shot` 223 checks；全套 30/30 绿（42.4 s） |
 | P4b 光标 + DPI | 完成（2026-11-16）：`UiCursor` + `uiPartCursor`（ui_widgets/ui_chrome，纯数据）；`WM_SETCURSOR` 全部判定进平台（`ShellPlatformOps::cursor` 答形状），inspect 十字走 `platformCursorApply`；`WM_DPICHANGED` 的 suggested rect 由 `platformWindowApplySuggestedRect` 应用。`--ui-shot` 224 checks（新增 `cursor-shape-map`）；棘轮 101 → 100；全套 30/30 绿（37.1 s） |
-| P4c IME | 未开始 |
+| P4c IME | 完成（2026-11-16）：`platformImeEvent`（消息 → `UiImePhase` + UTF-8 文本 + committed）与 `platformImeAnchor`（候选窗定位）进平台；地址栏/查找栏/标签搜索不再出现 `Imm*`/`GCS_*`，标签搜索改收 phase+文本并经 `ime_anchor` 回调定位候选窗。棘轮 100 → 94；`--ui-shot` 224 checks；全套 30/30 绿（37.6 s） |
 | P4d popup 窗口收口 | 未开始 |
 | P5 定时器/探针/handoff | 未开始 |
 

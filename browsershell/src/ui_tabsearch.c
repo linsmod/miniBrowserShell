@@ -22,8 +22,6 @@
 #include <string.h>
 #include <stdlib.h>
 
-#include <imm.h>
-
 #include "agb_log.h"
 #include "ui_widgets.h"
 
@@ -1404,96 +1402,48 @@ static UiRect tsFieldRect(void)
                       tsScale(TS_SEARCH_H) - tsScale(14));
 }
 
-void uiTabSearchIme(UINT message, LPARAM flags)
+/* The candidate window at the caret, in screen coordinates: the popup computes
+ * the point from its own field; the host hands it to the platform's anchor
+ * (the IME context belongs to the owner window, because the popup is never
+ * focused). */
+static void tsAnchorIme(void)
 {
-    HIMC context;
-    COMPOSITIONFORM form;
-    wchar_t wide[UI_TEXTEDIT_COMP];
-    char utf8[UI_TEXTEDIT_COMP * 4];
     UiRect field;
     POINT point;
-    LONG bytes;
 
-    if (!g_ts.hwnd || !uiTabSearchIsOpen())
+    if (!g_ts.cb.ime_anchor)
         return;
 
-    g_ts.focus_kind = TS_FOCUS_SEARCH;
-
-    if (message == WM_IME_STARTCOMPOSITION) {
-        uiTextEditSetComposition(&g_ts.query, NULL);
-        tsRender();
-        /* fall through to place the candidate window */
-    } else if (message == WM_IME_ENDCOMPOSITION) {
-        uiTextEditSetComposition(&g_ts.query, NULL);
-        tsRender();
-        return;
-    } else if (message != WM_IME_COMPOSITION) {
-        return;
-    }
-
-    /* Candidate window at the caret: the popup is never focused, so the IME
-     * context belongs to the owner window and the point has to be screen space. */
     field = tsFieldRect();
     point.x = field.x + uiTextEditCaretX(&g_ts.query, g_ts.theme, g_ts.theme->font_ui);
     point.y = field.y + field.h;
     ClientToScreen(g_ts.hwnd, &point);
 
-    context = ImmGetContext(g_ts.owner ? g_ts.owner : g_ts.hwnd);
+    g_ts.cb.ime_anchor(g_ts.cb.user, point.x, point.y);
+}
 
-    if (context) {
-        memset(&form, 0, sizeof(form));
-        form.dwStyle = CFS_POINT;
-        form.ptCurrentPos.x = point.x;
-        form.ptCurrentPos.y = point.y;
-        ImmSetCompositionWindow(context, &form);
-        ImmReleaseContext(g_ts.owner ? g_ts.owner : g_ts.hwnd, context);
-    }
-
-    if (message != WM_IME_COMPOSITION)
+void uiTabSearchIme(int phase, const char* utf8, int committed)
+{
+    if (!g_ts.hwnd || !uiTabSearchIsOpen())
         return;
 
-    context = ImmGetContext(g_ts.owner ? g_ts.owner : g_ts.hwnd);
+    g_ts.focus_kind = TS_FOCUS_SEARCH;
 
-    if (!context)
+    if (phase == UI_IME_START) {
+        uiTextEditSetComposition(&g_ts.query, NULL);
+        tsRender();
+        /* fall through to place the candidate window */
+    } else if (phase == UI_IME_END) {
+        uiTextEditSetComposition(&g_ts.query, NULL);
+        tsRender();
         return;
-
-    if (flags & GCS_RESULTSTR) {
-        bytes = ImmGetCompositionStringW(context, GCS_RESULTSTR, wide,
-                                         (DWORD)(sizeof(wide) - sizeof(wchar_t)));
-
-        if (bytes > 0) {
-            int chars = (int)(bytes / (LONG)sizeof(wchar_t));
-            int used;
-
-            wide[chars] = 0;
-            used = WideCharToMultiByte(CP_UTF8, 0, wide, chars, utf8,
-                                       (int)sizeof(utf8) - 1, NULL, NULL);
-            if (used < 0)
-                used = 0;
-            utf8[used] = 0;
-            uiTabSearchComposition(utf8, 1);
-        }
-    } else if (flags & GCS_COMPSTR) {
-        bytes = ImmGetCompositionStringW(context, GCS_COMPSTR, wide,
-                                         (DWORD)(sizeof(wide) - sizeof(wchar_t)));
-
-        if (bytes > 0) {
-            int chars = (int)(bytes / (LONG)sizeof(wchar_t));
-            int used;
-
-            wide[chars] = 0;
-            used = WideCharToMultiByte(CP_UTF8, 0, wide, chars, utf8,
-                                       (int)sizeof(utf8) - 1, NULL, NULL);
-            if (used < 0)
-                used = 0;
-            utf8[used] = 0;
-            uiTabSearchComposition(utf8, 0);
-        } else {
-            uiTabSearchComposition(NULL, 0);
-        }
+    } else if (phase != UI_IME_UPDATE) {
+        return;
     }
 
-    ImmReleaseContext(g_ts.owner ? g_ts.owner : g_ts.hwnd, context);
+    tsAnchorIme();
+
+    uiTabSearchComposition(utf8, committed);
 }
 
 void uiTabSearchKey(const UiKeyEvent* event)

@@ -9,6 +9,7 @@
  */
 
 #include <windows.h>
+#include <imm.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -818,6 +819,127 @@ int platformClipboardGet(HWND owner, char* utf8, size_t cap)
 static unsigned platformButtonKey(int button)
 {
     return button == 2 ? MK_RBUTTON : button == 3 ? MK_MBUTTON : MK_LBUTTON;
+}
+
+/* ------------------------------------------------------------------------- */
+/* IME (P4c)                                                                 */
+/* ------------------------------------------------------------------------- */
+
+/* One IME composition message -> a UiImePhase plus the UTF-8 text. Answers 1
+ * when the shell must dispatch something (start, end, or a composition change
+ * - possibly an empty one, when the user cleared the string; *committed says
+ * result vs. live preview). The shell never sees Imm*, GCS_* or a wide
+ * buffer. `utf8`/`cap` back the text; it is "" when there is none. */
+int platformImeEvent(HWND hwnd, UINT message, LPARAM flags,
+                     char* utf8, size_t cap, int* phase, int* committed)
+{
+    wchar_t wide[256];   /* the same composition budget the fields had */
+    HIMC context;
+    LONG bytes;
+    int chars;
+    int used;
+
+    if (phase)
+        *phase = UI_IME_UPDATE;
+
+    if (committed)
+        *committed = 0;
+
+    if (!utf8 || cap < 1)
+        return 0;
+
+    utf8[0] = 0;
+
+    if (message == WM_IME_STARTCOMPOSITION) {
+        if (phase)
+            *phase = UI_IME_START;
+        return 1;
+    }
+
+    if (message == WM_IME_ENDCOMPOSITION) {
+        if (phase)
+            *phase = UI_IME_END;
+        return 1;
+    }
+
+    if (message != WM_IME_COMPOSITION)
+        return 0;
+
+    context = ImmGetContext(hwnd);
+
+    if (!context)
+        return 0;
+
+    if (flags & GCS_RESULTSTR) {
+        bytes = ImmGetCompositionStringW(context, GCS_RESULTSTR, wide,
+                                         (DWORD)(sizeof(wide) - sizeof(wchar_t)));
+
+        ImmReleaseContext(hwnd, context);
+
+        if (bytes <= 0)
+            return 0;   /* an empty result: the original ignored it too */
+
+        chars = (int)(bytes / (LONG)sizeof(wchar_t));
+        wide[chars] = 0;
+        used = WideCharToMultiByte(CP_UTF8, 0, wide, chars, utf8,
+                                   (int)cap - 1, NULL, NULL);
+
+        if (used < 0)
+            return 0;
+
+        utf8[used] = 0;
+
+        if (committed)
+            *committed = 1;
+
+        return 1;
+    }
+
+    if (flags & GCS_COMPSTR) {
+        bytes = ImmGetCompositionStringW(context, GCS_COMPSTR, wide,
+                                         (DWORD)(sizeof(wide) - sizeof(wchar_t)));
+
+        ImmReleaseContext(hwnd, context);
+
+        /* An empty composition means the user cleared it: still dispatch. */
+        chars = bytes > 0 ? (int)(bytes / (LONG)sizeof(wchar_t)) : 0;
+        wide[chars] = 0;
+        used = WideCharToMultiByte(CP_UTF8, 0, wide, chars, utf8,
+                                   (int)cap - 1, NULL, NULL);
+
+        if (used < 0)
+            used = 0;
+
+        utf8[used] = 0;
+        return 1;
+    }
+
+    ImmReleaseContext(hwnd, context);
+    return 0;
+}
+
+/* The candidate window at a screen point. The IME context is the keyboard
+ * owner's; the shell supplies the point it wants the window at. */
+void platformImeAnchor(HWND hwnd, int screen_x, int screen_y)
+{
+    COMPOSITIONFORM form;
+    HIMC context;
+
+    if (!hwnd)
+        return;
+
+    context = ImmGetContext(hwnd);
+
+    if (!context)
+        return;
+
+    memset(&form, 0, sizeof(form));
+    form.dwStyle = CFS_POINT;
+    form.ptCurrentPos.x = screen_x;
+    form.ptCurrentPos.y = screen_y;
+
+    ImmSetCompositionWindow(context, &form);
+    ImmReleaseContext(hwnd, context);
 }
 
 /* Test capability, not test policy: posts the messages the OS would post, so a

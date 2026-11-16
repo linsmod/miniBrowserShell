@@ -130,6 +130,14 @@ void  platformWindowApplySuggestedRect(HWND hwnd, LPARAM lp);
  * cross). DEFAULT restores the class cursor. */
 void  platformCursorApply(int shape);
 
+/* IME (P4c): one composition message -> a UiImePhase (ui_event.h) plus the
+ * UTF-8 composition text. Answers 1 when the shell must dispatch something
+ * (possibly an empty change); *committed says result vs. live preview. The
+ * anchor places the candidate window at a screen point of the context owner. */
+int   platformImeEvent(HWND hwnd, UINT message, LPARAM flags,
+                       char* utf8, size_t cap, int* phase, int* committed);
+void  platformImeAnchor(HWND hwnd, int screen_x, int screen_y);
+
 /* Resize hit-test thickness for this window's DPI (WM_NCHITTEST decides with
  * it; the chrome keeps the same number for its own frame padding). */
 int   platformFrameBorder(HWND hwnd);
