@@ -32,7 +32,7 @@ MiniShell 是 miniblink 132 的桌面浏览器外壳（`src/` 下的 `agave_webv
 
 ## 现有工具
 
-**全套回归：`pwsh -File tools\test-all.ps1`**（30 个 headless 脚本并行，`-Jobs` / `-Only` / `-List`；2026-11-16 实测 `-Jobs 6` 约 42–60 s 全绿，取决于同批 `zoom-check` 与机器负载）。每个脚本有自己的日志 `<exe>\logs\<script>.log`（`AGB_LOG_FILE`，由 `test-all` 设置），不再共用一个 `shell.log`。新增脚本时把它加进 `test-all.ps1` 的 `$suite`。
+**全套回归：`pwsh -File tools\test-all.ps1`**（31 个 headless 脚本并行，`-Jobs` / `-Only` / `-List`；2026-11-16 实测 `-Jobs 6` 约 42–60 s 全绿，取决于同批 `zoom-check` 与机器负载）。每个脚本有自己的日志 `<exe>\logs\<script>.log`（`AGB_LOG_FILE`，由 `test-all` 设置），不再共用一个 `shell.log`。新增脚本时把它加进 `test-all.ps1` 的 `$suite`。
 
 | 脚本 | 用途 |
 |---|---|
@@ -71,6 +71,7 @@ MiniShell 是 miniblink 132 的桌面浏览器外壳（`src/` 下的 `agave_webv
 | `tools/page-input-check.ps1` | 壳窗口收到的输入真的进了页面：`AGB_TEST_PAGE_CLICK` + `AGB_TEST_PAGE_KEYS` 往壳窗口 Post 一次 content 中心的点击和两个 `WM_CHAR`，日志要有 `page input: mouse/key ...`（转发），页面自己的监听器再经 `host:report:pageinput` 回报 `page input landed: click/keypress` |
 | `tools/page-layer-check.ps1` | 页面是壳背板里的一层：红色页面 + `AGB_TEST_SHELL_DUMP`，PNG 中心必须是页面像素、工具栏区不能被页面覆盖，日志 `test: shell surface WxH ... ok=1` |
 | `tools/find-layer-check.ps1` | 查找条是壳背板上的图层：纯绿页面 + `AGB_TEST_SHELL_DUMP`，查找条关闭时 content 区非页面采样为 0，`AGB_SHELL_FIND=1` 打开时数千个（卡片确实画进了背板） |
+| `tools/lite-unit.ps1` | lite 壳（`minishell2.exe`）的纯模型单元测试：`--unit` 跑 `app_tabs` 的槽位/激活/关闭/循环规则，无窗口、无引擎。lite 壳没有 probe/`--ui-shot`/`AGB_TEST` 钩子，也没有 UI 级测试 |
 | `tools/gen-shell-version.ps1` | 构建前生成 `build-msvc/generated/shell_version.h`（tag 或 6 位 commit，脏树加 `-dirty`） |
 
 崩溃链路（报告 → 崩溃页）可以 headless 验证，不要开窗口：
@@ -187,6 +188,12 @@ Release 用 `/Zi` + `/DEBUG` 构建，`build-msvc/Release/minishell.pdb` 是崩�
 exe 被占用时先按上面的命令杀进程，不要换目录绕开。
 
 编译完必须确认输出行是 `build-msvc\Release\minishell.exe`，再跑 `tools/` 里的脚本（它们固定用这个路径）。
+
+**两个目标**：`minishell.exe` 是完整壳（含 probe / `--ui-shot` / `AGB_TEST_*`，30 个 headless
+测试跑它 + `lite-unit` 跑 lite 壳的模型单测）；`minishell2.exe` 是基于同一批机制**另写**的 lite 壳（窗口/chrome/页面/导航/多标签/
+popup 三件，无 probe、无测试钩子，见 `docs/task-shell-lite.md`）。两者共享静态库 `shellcore`
+（`platform_win32`、`ui_*`、`view_*`、`shell_store/pages/downloads/api`、`sqlite`）。lite 壳只做
+纯模型单测：`pwsh -File tools\lite-unit.ps1`。旧 `main.c` 不因为 lite 壳而改动。
 
 `nullengine.dll` 是同一个构建的第二产物（`add_library(nullengine SHARED src/null_view.c)`），
 POST_BUILD 复制到 exe 旁边。外壳按 `agave_view_ops()` 加载它（`view_ops.c`），

@@ -32,7 +32,7 @@
 ## 全套：tools/test-all.ps1（2026-11-16，P4d-3 / P5a 之后）
 
 ```powershell
-pwsh -File tools\test-all.ps1 -Jobs 6      # 30/30 PASS，墙钟 41–60 s（取决于机器负载）
+pwsh -File tools\test-all.ps1 -Jobs 6      # 31/31 PASS，墙钟 42–60 s（取决于机器负载）
 ```
 
 P4d 与 P5 期间的全套：41.6 s、42.5 s、54.6 s、59.7 s；波动来自同批 `zoom-check`

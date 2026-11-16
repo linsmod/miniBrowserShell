@@ -13,6 +13,12 @@ MiniShell 的可执行脚本都在 `browsershell/tools/`（构建目录 `browser
 | `browsershell/tools/inspect-check.ps1` | F12 元素标记页面的回归 |
 | `browsershell/tools/inspect_hang.ps1` | 卡死时挂 cdb 抓全线程栈（只读） |
 
+## lite 壳（minishell2.exe）
+
+| 脚本 | 用途 |
+|---|---|
+| `browsershell/tools/lite-unit.ps1` | 跑 `minishell2.exe --unit`：`app_tabs` 纯模型单元测试，无窗口、无引擎；lite 壳唯一的自动验证 |
+
 ## 功能回归（headless）
 
 | 脚本 | 用途 |
