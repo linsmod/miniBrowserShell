@@ -13,9 +13,9 @@
 #ifndef AGAVE_UI_SHORTCUT_H
 #define AGAVE_UI_SHORTCUT_H
 
-#define UI_MOD_CTRL  0x01u
-#define UI_MOD_SHIFT 0x02u
-#define UI_MOD_ALT   0x04u
+/* UI_MOD_* lives with the input contract now (ui_event.h): the shortcut table
+ * and the pointer/key events must agree on the same bits. */
+#include "ui_event.h"
 
 typedef struct {
     int         vk;       /* Win32 virtual-key code (VK_* or an ASCII letter) */

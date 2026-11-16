@@ -119,7 +119,7 @@ pwsh -File tools\test-all.ps1 -Jobs 6
 
 | 片 | 状态 |
 |---|---|
-| P1 事件契约 | 未开始 |
+| P1 事件契约 | 完成（2026-11-16）：`src/ui_event.h`（`UiPointerKind/Event`、`UiKey/Event`、`UiImePhase/Event`、`UI_MOD_*` 唯一定义）；`ui_shortcut.h` 改为 include 它，`ui_input.h` 的 `UiInputEvent`/`UiInputKind` 删除，`uiInputEventFromMouse` 直接产出 `UiPointerEvent`；`--ui-shot` 的 `input-event-*` 断言改用新名。全套 29/29 绿 |
 | P2 窗口与消息循环 | 未开始 |
 | P3 输入 | 未开始 |
 | P4 IME/剪贴板/DPI/光标 + popup 窗口收口 | 未开始 |

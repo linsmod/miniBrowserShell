@@ -17,34 +17,18 @@
 #define AGAVE_UI_INPUT_H
 
 #include "ui_chrome.h"
-#include "ui_shortcut.h"   /* UI_MOD_* */
+#include "ui_event.h"     /* UiPointerEvent, UI_MOD_* */
 
-/* What a pointer message means, without Win32. */
-typedef enum {
-    UI_INPUT_NONE = 0,
-    UI_INPUT_MOVE,
-    UI_INPUT_DOWN,
-    UI_INPUT_UP,
-    UI_INPUT_DBLCLK,
-    UI_INPUT_WHEEL
-} UiInputKind;
-
-typedef struct {
-    int kind;      /* UiInputKind */
-    int button;    /* 0 none, 1 left, 2 right, 3 middle */
-    int mods;      /* UI_MOD_CTRL / SHIFT / ALT at the time of the event */
-    int x, y;      /* client coordinates */
-    int wheel;     /* notches: positive is away from the user */
-} UiInputEvent;
-
-/* Win32 pointer message -> UiInputEvent (ui_input.c is the only ui_* file that
- * reads WM_* constants). `keys` is the MK_* mask from wParam, `alt` comes from
- * GetKeyState (there is no MK_ALT), `wheelDelta` the WM_MOUSEWHEEL delta.
- * Coordinates must already be client-relative: WM_MOUSEWHEEL carries screen
- * coordinates, so the caller converts before calling.
+/* Win32 pointer message -> UiPointerEvent. This translation is the platform
+ * layer's job (docs/task-platform-boundary.md, P3) and disappears with it:
+ * nothing that consumes the event reads WM_* / MK_* itself.
+ * `keys` is the MK_* mask from wParam, `alt` comes from GetKeyState (there is
+ * no MK_ALT), `wheelDelta` the WM_MOUSEWHEEL delta. Coordinates must already be
+ * client-relative: WM_MOUSEWHEEL carries screen coordinates, so the caller
+ * converts before calling.
  * Returns 1 when the message produced an event. */
 int uiInputEventFromMouse(unsigned msg, unsigned keys, int alt, int x, int y,
-                          int wheelDelta, UiInputEvent* out);
+                          int wheelDelta, UiPointerEvent* out);
 
 /* Where the event goes. */
 typedef enum {

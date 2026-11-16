@@ -12881,7 +12881,7 @@ static int uiShotMain(void)
              * compositor will rely on. */
             {
                 UiInputHit hit;
-                UiInputEvent event;
+                UiPointerEvent event;
                 UiRect page = chrome.content;
                 int ax = chrome.toolbar.address.x + 10;
                 int ay = chrome.toolbar.address.y + chrome.toolbar.address.h / 2;
@@ -12939,17 +12939,17 @@ static int uiShotMain(void)
                 uiCheck("input-event-move",
                         uiInputEventFromMouse(WM_MOUSEMOVE, 0, 0, 12, 34, 0,
                                               &event) == 1 &&
-                        event.kind == UI_INPUT_MOVE && event.button == 0 &&
+                        event.kind == UI_POINTER_MOVE && event.button == 0 &&
                         event.x == 12 && event.y == 34 && event.mods == 0);
                 uiCheck("input-event-dblclk",
                         uiInputEventFromMouse(WM_LBUTTONDBLCLK, MK_SHIFT, 0, 1, 2, 0,
                                               &event) == 1 &&
-                        event.kind == UI_INPUT_DBLCLK && event.button == 1 &&
+                        event.kind == UI_POINTER_DBLCLK && event.button == 1 &&
                         event.mods == UI_MOD_SHIFT);
                 uiCheck("input-event-wheel",
                         uiInputEventFromMouse(WM_MOUSEWHEEL, MK_CONTROL, 1, 5, 6,
                                               WHEEL_DELTA * 2, &event) == 1 &&
-                        event.kind == UI_INPUT_WHEEL && event.wheel == 2 &&
+                        event.kind == UI_POINTER_WHEEL && event.wheel == 2 &&
                         event.mods == (UI_MOD_CTRL | UI_MOD_ALT));
                 uiCheck("input-event-ignored",
                         uiInputEventFromMouse(WM_PAINT, 0, 0, 0, 0, 0, &event) == 0);

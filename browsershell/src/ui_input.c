@@ -1,5 +1,5 @@
 /*
- * ui_input.c - pointer messages become UiInputEvent, and a point becomes a
+ * ui_input.c - pointer messages become UiPointerEvent, and a point becomes a
  * target (see ui_input.h and docs/design-input-routing.md).
  *
  * This file is the platform adapter: it is the one ui_* module that reads WM_*
@@ -12,26 +12,26 @@
 #include "ui_input.h"
 
 int uiInputEventFromMouse(unsigned msg, unsigned keys, int alt, int x, int y,
-                          int wheelDelta, UiInputEvent* out)
+                          int wheelDelta, UiPointerEvent* out)
 {
-    int kind = UI_INPUT_NONE;
+    int kind = UI_POINTER_NONE;
     int button = 0;
 
     if (!out)
         return 0;
 
     switch (msg) {
-    case WM_MOUSEMOVE:      kind = UI_INPUT_MOVE;   break;
-    case WM_LBUTTONDOWN:    kind = UI_INPUT_DOWN;   button = 1; break;
-    case WM_LBUTTONUP:      kind = UI_INPUT_UP;     button = 1; break;
-    case WM_LBUTTONDBLCLK:  kind = UI_INPUT_DBLCLK; button = 1; break;
-    case WM_RBUTTONDOWN:    kind = UI_INPUT_DOWN;   button = 2; break;
-    case WM_RBUTTONUP:      kind = UI_INPUT_UP;     button = 2; break;
-    case WM_RBUTTONDBLCLK:  kind = UI_INPUT_DBLCLK; button = 2; break;
-    case WM_MBUTTONDOWN:    kind = UI_INPUT_DOWN;   button = 3; break;
-    case WM_MBUTTONUP:      kind = UI_INPUT_UP;     button = 3; break;
-    case WM_MBUTTONDBLCLK:  kind = UI_INPUT_DBLCLK; button = 3; break;
-    case WM_MOUSEWHEEL:     kind = UI_INPUT_WHEEL;  break;
+    case WM_MOUSEMOVE:      kind = UI_POINTER_MOVE;   break;
+    case WM_LBUTTONDOWN:    kind = UI_POINTER_DOWN;   button = 1; break;
+    case WM_LBUTTONUP:      kind = UI_POINTER_UP;     button = 1; break;
+    case WM_LBUTTONDBLCLK:  kind = UI_POINTER_DBLCLK; button = 1; break;
+    case WM_RBUTTONDOWN:    kind = UI_POINTER_DOWN;   button = 2; break;
+    case WM_RBUTTONUP:      kind = UI_POINTER_UP;     button = 2; break;
+    case WM_RBUTTONDBLCLK:  kind = UI_POINTER_DBLCLK; button = 2; break;
+    case WM_MBUTTONDOWN:    kind = UI_POINTER_DOWN;   button = 3; break;
+    case WM_MBUTTONUP:      kind = UI_POINTER_UP;     button = 3; break;
+    case WM_MBUTTONDBLCLK:  kind = UI_POINTER_DBLCLK; button = 3; break;
+    case WM_MOUSEWHEEL:     kind = UI_POINTER_WHEEL;  break;
     default:
         return 0;
     }
@@ -50,7 +50,7 @@ int uiInputEventFromMouse(unsigned msg, unsigned keys, int alt, int x, int y,
         out->mods |= UI_MOD_ALT;
     out->x = x;
     out->y = y;
-    out->wheel = (kind == UI_INPUT_WHEEL) ? wheelDelta / WHEEL_DELTA : 0;
+    out->wheel = (kind == UI_POINTER_WHEEL) ? wheelDelta / WHEEL_DELTA : 0;
 
     return 1;
 }
