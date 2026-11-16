@@ -24,6 +24,7 @@
 | `tools/window-leak-check.ps1` | 4.1 s | 隐藏运行采样 `EnumWindows`，断言菜单/对话框没有可见窗口 |
 | `tools/page-input-check.ps1` | 2.2 s | 壳窗口合成点击 + 按键，页面回报监听器结果（B7 P2b） |
 | `tools/page-layer-check.ps1` | 2.4 s | 页面层合成进壳背板，读 PNG 像素断言 |
+| `tools/find-layer-check.ps1` | 3.5 s | 查找条卡片在背板上（两个壳：关闭/打开各一次 dump） |
 
 合计约 147 s（不含 `favicon-check` / `navguard-check` / `settings-restore-check` 等长用例）。
 完整清单与并行结果见下面的“全套”。
@@ -31,7 +32,7 @@
 ## 全套：tools/test-all.ps1（2026-11-16）
 
 ```powershell
-pwsh -File tools\test-all.ps1 -Jobs 6      # 28/28 PASS，墙钟 39–43 s（取决于机器负载）
+pwsh -File tools\test-all.ps1 -Jobs 6      # 29/29 PASS，墙钟 40–43 s（取决于机器负载）
 ```
 
 同一批运行：每个脚本独立 profile，也独立日志（`build-msvc\Release\logs\<script>.log`，

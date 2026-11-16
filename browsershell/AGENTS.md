@@ -32,7 +32,7 @@ MiniShell 是 miniblink 132 的桌面浏览器外壳（`src/` 下的 `agave_webv
 
 ## 现有工具
 
-**全套回归：`pwsh -File tools\test-all.ps1`**（28 个 headless 脚本并行，`-Jobs` / `-Only` / `-List`；2026-11-16 实测 `-Jobs 6` 约 40 s 全绿）。每个脚本有自己的日志 `<exe>\logs\<script>.log`（`AGB_LOG_FILE`，由 `test-all` 设置），不再共用一个 `shell.log`。新增脚本时把它加进 `test-all.ps1` 的 `$suite`。
+**全套回归：`pwsh -File tools\test-all.ps1`**（29 个 headless 脚本并行，`-Jobs` / `-Only` / `-List`；2026-11-16 实测 `-Jobs 6` 约 40 s 全绿）。每个脚本有自己的日志 `<exe>\logs\<script>.log`（`AGB_LOG_FILE`，由 `test-all` 设置），不再共用一个 `shell.log`。新增脚本时把它加进 `test-all.ps1` 的 `$suite`。
 
 | 脚本 | 用途 |
 |---|---|
@@ -70,6 +70,7 @@ MiniShell 是 miniblink 132 的桌面浏览器外壳（`src/` 下的 `agave_webv
 | `tools/window-leak-check.ps1` | 隐藏运行不得把窗口放到桌面上：`AGB_TEST_SHELL_MENU` + `AGB_TEST_SHELL_DIALOG` 开菜单和对话框，采样 `EnumWindows` 断言该进程可见顶层窗口为 0，日志必须含 `menu popup: off-screen run` / `dialog popup: off-screen run` |
 | `tools/page-input-check.ps1` | 壳窗口收到的输入真的进了页面：`AGB_TEST_PAGE_CLICK` + `AGB_TEST_PAGE_KEYS` 往壳窗口 Post 一次 content 中心的点击和两个 `WM_CHAR`，日志要有 `page input: mouse/key ...`（转发），页面自己的监听器再经 `host:report:pageinput` 回报 `page input landed: click/keypress` |
 | `tools/page-layer-check.ps1` | 页面是壳背板里的一层：红色页面 + `AGB_TEST_SHELL_DUMP`，PNG 中心必须是页面像素、工具栏区不能被页面覆盖，日志 `test: shell surface WxH ... ok=1` |
+| `tools/find-layer-check.ps1` | 查找条是壳背板上的图层：纯绿页面 + `AGB_TEST_SHELL_DUMP`，查找条关闭时 content 区非页面采样为 0，`AGB_SHELL_FIND=1` 打开时数千个（卡片确实画进了背板） |
 | `tools/gen-shell-version.ps1` | 构建前生成 `build-msvc/generated/shell_version.h`（tag 或 6 位 commit，脏树加 `-dirty`） |
 
 崩溃链路（报告 → 崩溃页）可以 headless 验证，不要开窗口：
@@ -95,6 +96,10 @@ MiniShell 是 miniblink 132 的桌面浏览器外壳（`src/` 下的 `agave_webv
   `agave_webview_input_mouse/_key/_ime`（ABI 3）交给 view，`input_capture`（inspect）也在这条路径里。
   后端内部仍有一个 **message-only** 窗口（`MiniShellViewHost` 类，父 `HWND_MESSAGE`）接引擎投递的回调，
   它永远不可见。`AGB_TEST_FB_DUMP=<png>` 存 view 的 DIB，`AGB_TEST_SHELL_DUMP=<png>` 存合成后的壳背板。
+- **overlay 也是层，没有窗口**：查找条卡片、状态气泡、inspect 标记由 `paintOverlays()` 画在页面层
+  之后（B7 P3）；它们的“显示/隐藏/移动”只是 invalidate 对应矩形。只剩菜单、标签搜索、对话框还是
+  popup 窗口（要能超出客户区），它们的输入统一属于平台边界任务
+  （`docs/task-platform-boundary.md`）。
 
 - `mbSetContextMenuEnabled(FALSE)` 时引擎**吞掉**右键，`WM_CONTEXTMENU` 不会送到宿主；
   右键菜单从控件自己的 `WM_RBUTTONUP` 触发（`mb_view.c`）。

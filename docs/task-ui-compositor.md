@@ -35,7 +35,7 @@
 | B4 | surface + FocusManager + ring（纯逻辑，headless 可测） | 进行中（S1–S3 完成，S4a 菜单登记；S4b 去模态待专项，2026-11-14） |
 | B5 | 加速器表 + 键事件管线 | 未开始 |
 | B6 | 动效：`UiAnim` + 单时钟，接到 ring/surface | 进行中（hover 淡入、关闭滑动、打开/压缩、`+` 跟随，2026-11-14） |
-| B7 | 合成器最小闭环（页面纹理 + chrome 列表 + 一个 overlay 层） | 进行中（P1 脏区、P2 页面成层完成 2026-11-16；P3 overlay 入窗未开始） |
+| B7 | 合成器最小闭环（页面纹理 + chrome 列表 + 一个 overlay 层） | 进行中（P1 脏区、P2 页面成层、P3 overlay 入层完成 2026-11-16；P4 改为随平台层重做，见 `docs/task-platform-boundary.md`） |
 | B8 | 第二后端（SDL/GL）只是换执行器 | 未开始 |
 
 ## 当前阶段 B0.1 的范围与验收
@@ -1003,6 +1003,27 @@ headless 不覆盖真实菜单点选）现在都解决了：应用菜单在 S3c 
 仍是人工验证：真实鼠标拖选/滚动条/双击、光标形状（`mbGetCursorInfoType` 离屏恒 -1，
 `issues/INDEX.md` 已登记）、真 IME 候选窗、可见窗口下的观感。P3（查找条/状态气泡/元素标记
 入窗）和 P4（popup 走 surface 栈）未开始。
+
+## 已完成：B7 P3 — overlay 入层（2026-11-16，`18375fe`）
+
+三个 overlay 窗口全部删除，改成壳背板里的绘制层：
+
+- `paintOverlays()` 在页面层之后画：find 卡片（`uiChromePaintFindOverlay`）→ 状态气泡
+  （`uiChromePaintStatusOverlay`）→ inspect 标记（`uiInspectPaint`）。两个 chrome 覆盖层函数
+  新增 `dx`/`dy`：层内传 0，`--ui-shot` 的离屏小卡片仍传 `-rect.x/-rect.y`，像素断言不变。
+- 删除 `MiniShellFindBar` 子窗口（含它的双缓冲、`SetWindowRgn`、自己的鼠标路径与
+  `WM_SETCURSOR`）、layered 状态气泡（`createStatusOverlay`/`statusBarRender`）、
+  layered inspect 标记（`ui_inspect.c` 从 420 行降到 227 行）。
+- `layoutAll()` 不再摆子窗口，改为整窗 invalidate（布局不是每帧路径）。
+- 状态变化改成“invalidate 它占的矩形”：`invalidateFindOverlay()` / `invalidateStatusOverlay()`。
+
+验证：新增 `tools/find-layer-check.ps1` —— 纯绿页面 + `AGB_TEST_SHELL_DUMP`，
+查找条关闭时 content 区非页面像素 0 个，打开时 5295 个（卡片确实在背板上）；
+`test-all` 29/29（`-Jobs 6` 42.7 s）、`--ui-shot` exit 0。
+
+**P4 改道（2026-11-16 用户决策）**：不再往 `main.c` 里加“popup 返回 HTTRANSPARENT、壳窗口
+转发”的补丁。菜单/标签搜索的输入统一属于平台边界问题，改由
+`docs/task-platform-boundary.md` 的 P4 片按 `UiPointerEvent` 重做。
 
 ## 恢复指引
 - surface 模型（菜单/标签搜索/对话框）的设计和待确认的行为变化见

@@ -107,6 +107,10 @@ P2：
   （点击与按键到达页面监听器）、`window-leak-check`、`window-frame-check`（无子窗口）、
   `null-engine-check`（engine 也 0 个页面窗口），全套 28 个脚本全绿。光标形状仍是已知缺口
   （`mbGetCursorInfoType` 离屏恒 -1），真实拖选/IME 只能人工确认。
+  实施结果 P3（2026-11-16）：查找条、状态气泡、inspect 标记的三个窗口删除，改为
+  `paintOverlays()` 在页面层之后的绘制层；`find-layer-check` 断言卡片确实在背板上
+  （关闭 0 / 打开 5295 个非页面采样）。P4 不在 `main.c` 里打补丁，改为平台边界
+  （`docs/design-platform-boundary.md`）之后的输入统一。
 
 ## 6. 选项
 

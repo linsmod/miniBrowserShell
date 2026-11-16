@@ -10,6 +10,8 @@
 | `task-shell-host-api.md` | task | Shell 主机服务 API 的执行文档（S1：扁平表 + SQLite 存储 + 迁移；S2 页面资源；S3 非模态 surface；S4 清理） |
 | `task-downloads-persistence.md` | task | 下载记录入库（<profile>/shell.db）+ ShellHost 三个半实现表项（panel/downloads、popup kind+ms、menu 子菜单） |
 | `design-compositor.md` | design | B7 合成器范围：现状四类画面各自负责；目标“页面层 + chrome 显示列表 + overlay 层 + 脏区合成”；分 P1 脏区重画 / P2 页面成层 / P3 overlay 入窗 / P4 popup 收尾。不是现状 |
+| `design-platform-boundary.md` | design | 平台分层：`platform_win32`（窗口/消息/DPI/IME/剪贴板）+ `shell_app`（业务）+ `ui/`（绘制/命中），输入用 `UiPointerEvent`/`UiKeyEvent`/`UiImeEvent`。不是现状 |
+| `task-platform-boundary.md` | task | 平台边界的执行文档：现状行数清单、P1 事件契约 / P2 窗口与消息循环 / P3 输入 / P4 IME 等 / P5 定时器与探针、每片验收 |
 | `arch-mb-offscreen.md` | arch | miniblink 非控件（离屏）集成：`mbCreateWebView` 生命周期、三种取帧方式、输入坐标/键盘/IME、DPI 坑、实测数据 |
 | `todo-framebuffer-migration.md` | todo | framebuffer 后端的收尾清单（T1–T8）：验 B2 死锁、输入/IME 人工验证、has_frame、删 windowed 与原生 EDIT、vtable、B3/B5/B7/B8、文档基础设施 |
 | `test-timing.md` | arch | 常用 headless 脚本的实测耗时（2026-11-15）与并行/耗时建议 |
