@@ -1,25 +1,26 @@
 /*
- * ui_tabsearch.[ch] - Chrome's "Search tabs" popup (Ctrl+Shift+A).
+ * ui_tabsearch.h - Chrome's "Search tabs" popup, as content.
  *
- * A layered top-level popup that lists the open tabs and the recently closed
- * ones in a filter field (typed query + caret), with a scrollbar when the list
- * is taller than the popup. Tab/Shift+Tab walk an internal focus ring (field,
- * item, the item's close chip, next item, ...); up/down move between items only,
- * and mouse hover is visual only. It is deliberately *not* modal: the popup takes
- * the mouse (capture) so an outside click dismisses it, while the keyboard stays
- * with the shell, which forwards WM_CHAR / WM_KEYDOWN to uiTabSearchKey().
+ * This module knows nothing about a window: it owns the snapshot, the filter
+ * field, the focus ring, the scroll model and the painting, and answers
+ * already-translated UiPointerEvent / UiKeyEvent / UiImeEvent. It is
+ * deliberately *not* modal: the carrier takes the mouse (an outside click
+ * dismisses), while the keyboard stays with the shell, which forwards keys to
+ * uiTabSearchKey(). The filter is the same offscreen UiTextEdit as the address
+ * and find boxes, so selection, drag, clipboard and IME behave alike.
  *
- * The caller owns the data: it hands over a snapshot array (open tabs first,
- * then recently closed) whenever the model changes, and gets callbacks for
- * "activate tab" / "close tab" / "reopen closed tab".
+ * The content measures itself and paints into a UiPainter; the layered popup
+ * carrier, its capture and its caret-blink clock belong to the shell
+ * (shell_tabsearch.h, P4d). The caller owns the data: it hands over a snapshot
+ * array (open tabs first, then recently closed) whenever the model changes,
+ * and gets callbacks for "activate tab" / "close tab" / "reopen closed tab".
  */
 
 #ifndef AGAVE_UI_TABSEARCH_H
 #define AGAVE_UI_TABSEARCH_H
 
-#include <windows.h>
-
-#include "ui_event.h"     /* UiKeyEvent */
+#include "ui_event.h"     /* UiKeyEvent, UiImePhase */
+#include "ui_paint.h"     /* UiPainter, UiRect */
 #include "ui_theme.h"
 #include "ui_widgets.h"   /* UI_MAX_TABS */
 
@@ -57,25 +58,55 @@ typedef struct {
     void (*clipboard_set)(void* user, const char* utf8, int bytes);
 
     /* The IME candidate window at a screen point (the popup computes it from
-     * its caret; the platform owns the ImmSetCompositionWindow call). */
+     * its caret and the surface origin; the platform owns the
+     * ImmSetCompositionWindow call). */
     void (*ime_anchor)(void* user, int screen_x, int screen_y);
 } UiTabSearchCallbacks;
 
-/* Shows the popup anchored at screen (x, y), replacing any previous snapshot. */
-int  uiTabSearchOpen(HWND owner, const UiTheme* theme,
-                     const UiTabSearchItem* items, int count,
-                     const UiTabSearchCallbacks* callbacks, int x, int y);
+/* What one pointer event means for the carrier: repaint, or tear down (the
+ * content already ran the business callback). */
+typedef enum {
+    UI_TABSEARCH_ACTION_NONE = 0,
+    UI_TABSEARCH_ACTION_PAINT,
+    UI_TABSEARCH_ACTION_CLOSE
+} UiTabSearchAction;
+
+/* Opens the content anchored at screen (x, y), replacing any previous snapshot.
+ * `work_area` is the monitor rectangle the surface must stay inside (the
+ * orchestration asks the platform; the content only clamps). Returns 1 when the
+ * content is open. */
+int  uiTabSearchOpen(const UiTheme* theme, const UiTabSearchItem* items,
+                     int count, const UiTabSearchCallbacks* callbacks,
+                     int x, int y, const UiRect* work_area);
 
 /* The model changed while the popup is open: swap the snapshot and re-filter.
  * Selection survives when the same item is still in the list. */
 void uiTabSearchRefresh(const UiTabSearchItem* items, int count);
 
+/* Logical close: stops being open, runs cb.closed. The carrier teardown is the
+ * orchestration's (it calls this when the popup must go away). */
 void uiTabSearchClose(void);
 int  uiTabSearchIsOpen(void);
 
-/* Headless hook: the popup's rendered surface (top-down 32bpp premultiplied
- * ARGB) from the last paint. Returns 0 before the first render. */
-int  uiTabSearchSurface(const unsigned char** bits, int* width, int* height);
+/* The surface the content wants (panel plus its 2 px margin) and its screen
+ * origin. The orchestration sizes its carrier with these. */
+void uiTabSearchSize(int* width, int* height);
+void uiTabSearchOrigin(int* x, int* y);
+
+/* Paints the whole surface; the painter spans uiTabSearchSize(). */
+void uiTabSearchPaint(UiPainter* painter);
+
+/* Pointer in carrier client coordinates. The content owns hover, scrollbar
+ * dragging, click-to-focus and the outside-click decision. */
+UiTabSearchAction uiTabSearchPointer(const UiPointerEvent* event);
+
+/* Caret blink phase: 1 when it flipped and the surface needs a repaint. */
+int  uiTabSearchTick(void);
+
+/* 1 when an internal state change wants a repaint; clears the flag. The
+ * orchestration calls this after key / IME / wheel / text insertion, which do
+ * not return an action. */
+int  uiTabSearchTakeDirty(void);
 
 /* Keyboard from the shell's loop: a key press or typed text (ui_event.h). The
  * popup is never focused, so the shell forwards what it translated. */
@@ -95,8 +126,8 @@ void uiTabSearchInsertText(const char* utf8);
  * a real IME; the headless hook uses this. */
 void uiTabSearchComposition(const char* utf8, int commit);
 
-/* Wheel from the shell's loop (the layered popup is never focused, so the
- * wheel can land on the page instead of the list). delta is WHEEL_DELTA units. */
+/* Wheel from the shell's loop (the popup is never focused, so the wheel can
+ * land on the page instead of the list). delta is WHEEL_DELTA units. */
 void uiTabSearchWheel(int delta);
 
 #endif /* AGAVE_UI_TABSEARCH_H */

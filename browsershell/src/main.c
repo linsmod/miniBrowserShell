@@ -41,6 +41,7 @@
 #include "shell_dialog.h"
 #include "ui_dialog.h"
 #include "ui_tabsearch.h"
+#include "shell_tabsearch.h"
 #include "ui_textedit.h"
 #include "ui_shortcut.h"
 #include "ui_input.h"
@@ -1265,7 +1266,7 @@ static void invalidateStatusOverlay(void);
 static void syncTabSearch(void);
 static void toggleTabSearchPopup(void);
 static void closeTabSearchPopup(void);
-static void shellTabSearchIme(HWND hwnd, UINT message, LPARAM flags);
+static void shellTabSearchImeMessage(HWND hwnd, UINT message, LPARAM flags);
 static void armChromeAnimation(HWND hwnd);
 /* Repaint the page area when the backend has no page window (the null engine
  * layer). No-op for the engine backend. */
@@ -2372,6 +2373,305 @@ void shellDialogDeliver(void)
 
     if (done)
         done(ctx, g_dialogAccepted ? g_dialogAnswer : NULL);
+}
+
+/* ------------------------------------------------------------------------- */
+/* tab search popup: content (ui_tabsearch.c) on a carrier, P4d             */
+/* ------------------------------------------------------------------------- */
+
+/* The tab search is the popup that never takes activation: the carrier is
+ * WS_EX_NOACTIVATE, the shell keeps the keyboard and forwards keys/IME to the
+ * content. The carrier keeps the mouse capture (an outside click dismisses),
+ * owns the layered surface and the caret-blink clock. */
+typedef struct {
+    HWND hwnd;             /* the carrier, NULL before the first open */
+    HWND owner;
+    const UiTheme* theme;
+    int  visible;          /* 0 in a hidden run: built, never shown */
+    int  captured;         /* the carrier asked for the mouse capture */
+} ShellTabSearch;
+
+static ShellTabSearch g_shellTabSearch;
+
+/* Per-carrier: ids are private to the window, so one is enough. */
+#define SHELL_TABSEARCH_CARET_TIMER 1u
+
+static void shellTabSearchPaint(void)
+{
+    int width;
+    int height;
+    int x;
+    int y;
+    GpGraphics* graphics = NULL;
+    GpBitmap* bitmap = NULL;
+    UiPainter* painter;
+    void* bits;
+
+    if (!g_shellTabSearch.hwnd || !g_shellTabSearch.theme)
+        return;
+
+    uiTabSearchSize(&width, &height);
+    uiTabSearchOrigin(&x, &y);
+
+    if (!platformPopupSurface(g_shellTabSearch.hwnd, width, height, &bits))
+        return;
+
+    memset(bits, 0, (size_t)width * (size_t)height * 4);
+
+    if (GdipCreateBitmapFromScan0(width, height, width * 4,
+                                  PixelFormat32bppPARGB, (BYTE*)bits,
+                                  &bitmap) != Ok)
+        return;
+
+    if (GdipGetImageGraphicsContext(bitmap, &graphics) != Ok || !graphics) {
+        GdipDisposeImage((GpImage*)bitmap);
+        return;
+    }
+
+    painter = uiPaintBeginGraphics(graphics, g_shellTabSearch.theme, width,
+                                   height);
+
+    if (!painter) {
+        GdipDeleteGraphics(graphics);
+        GdipDisposeImage((GpImage*)bitmap);
+        return;
+    }
+
+    uiTabSearchPaint(painter);
+    uiPaintEnd(painter);   /* deletes the graphics */
+    GdipDisposeImage((GpImage*)bitmap);
+
+    platformPopupPresent(g_shellTabSearch.hwnd, x, y, width, height);
+}
+
+/* The carrier goes away; the content is already closed (or closing). */
+static void shellTabSearchFinish(void)
+{
+    if (!g_shellTabSearch.hwnd)
+        return;
+
+    platformTimerStop(g_shellTabSearch.hwnd, SHELL_TABSEARCH_CARET_TIMER);
+
+    /* Clear the flag before releasing: the WM_CAPTURECHANGED that follows is
+     * this teardown, not the user clicking somewhere else. */
+    g_shellTabSearch.captured = 0;
+    platformPopupCapture(g_shellTabSearch.hwnd, 0);
+    platformPopupShow(g_shellTabSearch.hwnd, 0);
+    g_shellTabSearch.visible = 0;
+}
+
+static void shellTabSearchDismiss(void)
+{
+    uiTabSearchClose();     /* content: open=0 + cb.closed */
+    shellTabSearchFinish();
+}
+
+static int shellTabSearchPointer(void* user, const UiPointerEvent* event)
+{
+    UiTabSearchAction action;
+
+    (void)user;
+
+    action = uiTabSearchPointer(event);
+
+    if (action == UI_TABSEARCH_ACTION_PAINT)
+        shellTabSearchPaint();
+    else if (action == UI_TABSEARCH_ACTION_CLOSE)
+        shellTabSearchFinish();     /* the content closed already */
+
+    return 1;
+}
+
+static void shellTabSearchTick(void* user, unsigned id)
+{
+    (void)user;
+
+    if (id != SHELL_TABSEARCH_CARET_TIMER)
+        return;
+
+    if (uiTabSearchTick())
+        shellTabSearchPaint();
+}
+
+static void shellTabSearchCaptureLost(void* user)
+{
+    (void)user;
+
+    if (!g_shellTabSearch.captured)
+        return;
+
+    /* An off-screen popup (hidden test run) cannot hold the pointer: any
+     * foreground change in another process releases it, and treating that as
+     * "the user clicked elsewhere" closed the popup before the test could
+     * observe it. The click-outside meaning only exists for a popup that is on
+     * screen. */
+    agbLog(AGB_LOG_SHELL, "tab search: capture lost to hwnd=%p%s (pid=%lu)",
+           (void*)GetCapture(),
+           g_shellTabSearch.visible ? "" : " (off-screen run, kept open)",
+           agbLogProcessId());
+    g_shellTabSearch.captured = 0;
+
+    if (g_shellTabSearch.visible)
+        shellTabSearchDismiss();
+}
+
+int shellTabSearchOpen(HWND owner, const UiTheme* theme,
+                       const UiTabSearchItem* items, int count,
+                       const UiTabSearchCallbacks* callbacks, int x, int y)
+{
+    UiPopupOps ops;
+    UiRect work;
+    int width;
+    int height;
+    int ox;
+    int oy;
+
+    if (!theme)
+        return 0;
+
+    g_shellTabSearch.owner = owner;
+    g_shellTabSearch.theme = theme;
+
+    work = platformWorkAreaForWindow(owner);
+
+    if (!uiTabSearchOpen(theme, items, count, callbacks, x, y, &work))
+        return 0;
+
+    uiTabSearchSize(&width, &height);
+    uiTabSearchOrigin(&ox, &oy);
+
+    if (!g_shellTabSearch.hwnd) {
+        memset(&ops, 0, sizeof(ops));
+        ops.user = &g_shellTabSearch;
+        ops.pointer = shellTabSearchPointer;
+        ops.tick = shellTabSearchTick;
+        ops.captureLost = shellTabSearchCaptureLost;
+
+        g_shellTabSearch.hwnd = platformPopupCreateEx(
+            &ops, owner, ox, oy, width, height,
+            WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST |
+                WS_EX_NOACTIVATE);
+
+        if (!g_shellTabSearch.hwnd) {
+            uiTabSearchClose();
+            return 0;
+        }
+    } else {
+        /* The carrier is kept between openings (the headless surface dump
+         * reads it after close); a new snapshot can change the size. */
+        platformPopupPlace(g_shellTabSearch.hwnd, ox, oy, width, height);
+    }
+
+    shellTabSearchPaint();
+
+    g_shellTabSearch.visible = !uiHiddenRun();
+
+    agbLog(AGB_LOG_SHELL, "tab search: open (tabs=%d hidden=%d pid=%lu)",
+           count, g_shellTabSearch.visible ? 0 : 1, agbLogProcessId());
+
+    if (g_shellTabSearch.visible)
+        platformPopupShow(g_shellTabSearch.hwnd, 1);
+
+    /* Capture even in a hidden run: the popup is never focused, so this is how
+     * it sees an outside click (library behaviour kept from the window
+     * version). */
+    platformPopupCapture(g_shellTabSearch.hwnd, 1);
+    g_shellTabSearch.captured = 1;
+
+    platformTimerStart(g_shellTabSearch.hwnd, SHELL_TABSEARCH_CARET_TIMER,
+                       platformCaretBlinkMs());
+
+    return 1;
+}
+
+void shellTabSearchRefresh(const UiTabSearchItem* items, int count)
+{
+    uiTabSearchRefresh(items, count);
+
+    if (uiTabSearchTakeDirty())
+        shellTabSearchPaint();
+}
+
+void shellTabSearchClose(void)
+{
+    if (!uiTabSearchIsOpen())
+        return;
+
+    uiTabSearchClose();
+    shellTabSearchFinish();
+}
+
+int shellTabSearchIsOpen(void)
+{
+    return g_shellTabSearch.hwnd && uiTabSearchIsOpen();
+}
+
+int shellTabSearchSurface(const unsigned char** bits, int* width, int* height)
+{
+    void* memory = NULL;
+    int w;
+    int h;
+
+    if (!g_shellTabSearch.hwnd)
+        return 0;
+
+    uiTabSearchSize(&w, &h);
+
+    if (!platformPopupSurface(g_shellTabSearch.hwnd, w, h, &memory))
+        return 0;
+
+    if (bits)
+        *bits = (const unsigned char*)memory;
+    if (width)
+        *width = w;
+    if (height)
+        *height = h;
+
+    return 1;
+}
+
+/* Keys / IME / text / wheel arrive from the shell's loop, never from the
+ * carrier (the popup is not focused). Repaint after each one when the content
+ * changed, and tear the carrier down when the content closed itself. */
+static void shellTabSearchAfterInput(void)
+{
+    if (!uiTabSearchIsOpen()) {
+        shellTabSearchFinish();
+        return;
+    }
+
+    if (uiTabSearchTakeDirty())
+        shellTabSearchPaint();
+}
+
+void shellTabSearchKey(const UiKeyEvent* event)
+{
+    uiTabSearchKey(event);
+    shellTabSearchAfterInput();
+}
+
+void shellTabSearchIme(int phase, const char* utf8, int committed)
+{
+    uiTabSearchIme(phase, utf8, committed);
+    shellTabSearchAfterInput();
+}
+
+void shellTabSearchInsertText(const char* utf8)
+{
+    uiTabSearchInsertText(utf8);
+    shellTabSearchAfterInput();
+}
+
+void shellTabSearchComposition(const char* utf8, int commit)
+{
+    uiTabSearchComposition(utf8, commit);
+    shellTabSearchAfterInput();
+}
+
+void shellTabSearchWheel(int delta)
+{
+    uiTabSearchWheel(delta);
+    shellTabSearchAfterInput();
 }
 
 /* 1 when the pointer is over a tab's close chip right now. The close slide is
@@ -6509,7 +6809,7 @@ static void applyThemePref(int pref)
     int i;
 
     /* The popup holds a pointer to the window's theme; the retheme frees it. */
-    if (uiTabSearchIsOpen())
+    if (shellTabSearchIsOpen())
         closeTabSearchPopup();
 
     g_themePref = pref;
@@ -8177,8 +8477,8 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
          message == WM_IME_ENDCOMPOSITION)) {
         /* The tab-search popup is the topmost surface and never gets focus; its
          * field is an offscreen UiTextEdit like the address/find fields. */
-        if (uiTabSearchIsOpen()) {
-            shellTabSearchIme(hwnd, message, lParam);
+        if (shellTabSearchIsOpen()) {
+            shellTabSearchImeMessage(hwnd, message, lParam);
             return 0;
         }
 
@@ -8305,7 +8605,7 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
              * window is still the active one (seen ~3 s into a page load);
              * closing on that killed the popup for no user action. Only a real
              * activation change counts. */
-            if (uiTabSearchIsOpen()) {
+            if (shellTabSearchIsOpen()) {
                 HWND active = GetActiveWindow();
 
                 if (active == hwnd) {
@@ -8327,7 +8627,7 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
          * no user intent: honouring it closed the popup at a random moment
          * (another test shell taking the foreground) and the test could not see
          * its refresh. Off-screen popups have no "app switched away" meaning. */
-        if (!wParam && uiTabSearchIsOpen() && !g_shellHidden) {
+        if (!wParam && shellTabSearchIsOpen() && !g_shellHidden) {
             agbLog(AGB_LOG_SHELL, "tab search closed: application deactivated");
             closeTabSearchPopup();
         }
@@ -8735,7 +9035,7 @@ static void shellResize(void* user, HWND hwnd, int width, int height, int minimi
     }
 
     /* A topmost popup would outlive the minimized shell. */
-    if (minimized && uiTabSearchIsOpen())
+    if (minimized && shellTabSearchIsOpen())
         closeTabSearchPopup();
 
     /* The frozen tab widths belong to the old strip size. */
@@ -15085,7 +15385,7 @@ static void syncTabSearch(void)
 {
     unsigned signature;
 
-    if (!uiTabSearchIsOpen() || !g_cur)
+    if (!shellTabSearchIsOpen() || !g_cur)
         return;
 
     signature = tabSearchSignature();
@@ -15096,7 +15396,7 @@ static void syncTabSearch(void)
     g_tabSearchSig = signature;
 
     fillTabSearchItems();
-    uiTabSearchRefresh(g_tabSearchItems, g_tabSearchItemCount);
+    shellTabSearchRefresh(g_tabSearchItems, g_tabSearchItemCount);
 
     agbLog(AGB_LOG_SHELL, "tab search: refresh items=%d (pid=%lu)",
            g_tabSearchItemCount, (unsigned long)GetCurrentProcessId());
@@ -15177,8 +15477,8 @@ static void onTabSearchClosed(void* user)
  * drift apart. */
 static void closeTabSearchPopup(void)
 {
-    if (uiTabSearchIsOpen())
-        uiTabSearchClose();
+    if (shellTabSearchIsOpen())
+        shellTabSearchClose();
 
     if (g_cur)
         uiChromePopupClose(&g_cur->chrome, UI_FOCUS_SURFACE_TABSEARCH);
@@ -15207,7 +15507,7 @@ static void tabSearchImeAnchor(void* user, int screen_x, int screen_y)
 /* The tab-search popup is never focused, so its IME messages arrive at the
  * shell window: the platform reads them (P4c) and the popup gets a phase plus
  * the composition text. */
-static void shellTabSearchIme(HWND hwnd, UINT message, LPARAM flags)
+static void shellTabSearchImeMessage(HWND hwnd, UINT message, LPARAM flags)
 {
     char utf8[UI_TEXTEDIT_COMP * 4];
     int phase;
@@ -15215,7 +15515,7 @@ static void shellTabSearchIme(HWND hwnd, UINT message, LPARAM flags)
 
     if (platformImeEvent(hwnd, message, flags, utf8, sizeof(utf8),
                          &phase, &committed))
-        uiTabSearchIme(phase, utf8[0] && phase == UI_IME_UPDATE ? utf8 : NULL,
+        shellTabSearchIme(phase, utf8[0] && phase == UI_IME_UPDATE ? utf8 : NULL,
                        committed);
 }
 
@@ -15223,7 +15523,7 @@ static void toggleTabSearchPopup(void)
 {
     UiTabSearchCallbacks callbacks;
 
-    if (uiTabSearchIsOpen()) {
+    if (shellTabSearchIsOpen()) {
         closeTabSearchPopup();
         return;
     }
@@ -15257,10 +15557,10 @@ static void toggleTabSearchPopup(void)
         anchor.y = search.y + search.h + uiThemeScale(&CHROME->theme, 4);
         ClientToScreen(g_hwnd, &anchor);
 
-        uiTabSearchOpen(g_hwnd, &CHROME->theme, g_tabSearchItems,
+        shellTabSearchOpen(g_hwnd, &CHROME->theme, g_tabSearchItems,
                         g_tabSearchItemCount, &callbacks, anchor.x, anchor.y);
 
-        if (uiTabSearchIsOpen() && g_cur)
+        if (shellTabSearchIsOpen() && g_cur)
             uiChromePopupOpen(&g_cur->chrome, UI_FOCUS_SURFACE_TABSEARCH);
     }
 }
@@ -15954,13 +16254,13 @@ static void handleShortcut(int command, const char* label)
     case SC_ZOOM_RESET:   setZoom(100, label); break;
 
     case SC_NEXT_TAB:
-        if (uiTabSearchIsOpen())
+        if (shellTabSearchIsOpen())
             closeTabSearchPopup();
         switchTab(1);
         break;
 
     case SC_PREV_TAB:
-        if (uiTabSearchIsOpen())
+        if (shellTabSearchIsOpen())
             closeTabSearchPopup();
         switchTab(-1);
         break;
@@ -16935,7 +17235,7 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
             if (typed && typed[0]) {
                 agbLog(AGB_LOG_SHELL, "test: tab search typing %s (pid=%lu)", typed,
                        (unsigned long)GetCurrentProcessId());
-                uiTabSearchInsertText(typed);
+                shellTabSearchInsertText(typed);
             }
 
             /* Typed characters: what a keyboard (and the shell loop) delivers. */
@@ -16949,7 +17249,7 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
 
                 for (p = keys; *p; ++p) {
                     key.text = (unsigned char)*p;
-                    uiTabSearchKey(&key);
+                    shellTabSearchKey(&key);
                 }
             }
 
@@ -16962,14 +17262,14 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
                 key.down = 1;
 
                 for (i = 0; i < atoi(back); ++i)
-                    uiTabSearchKey(&key);
+                    shellTabSearchKey(&key);
             }
 
             if (compose && compose[0]) {
                 agbLog(AGB_LOG_SHELL, "test: tab search compose %s (pid=%lu)", compose,
                        (unsigned long)GetCurrentProcessId());
-                uiTabSearchComposition(compose, 0);
-                uiTabSearchComposition(compose, 1);
+                shellTabSearchComposition(compose, 0);
+                shellTabSearchComposition(compose, 1);
             }
         }
 
@@ -16986,10 +17286,10 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
 
             key.key = UI_KEY_DOWN;
             for (i = 0; i <= n; ++i)
-                uiTabSearchKey(&key);
+                shellTabSearchKey(&key);
 
             key.key = UI_KEY_ENTER;
-            uiTabSearchKey(&key);
+            shellTabSearchKey(&key);
         }
 
         /* AGB_TEST_TABSEARCH_SHOT=<png>: dump the popup's own surface, so the
@@ -17003,7 +17303,7 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
                 int w = 0;
                 int h = 0;
 
-                if (uiTabSearchSurface(&bits, &w, &h))
+                if (shellTabSearchSurface(&bits, &w, &h))
                     agbLog(AGB_LOG_SHELL, "test: tab search surface %dx%d -> %s",
                            w, h, shot);
                 else
@@ -17189,14 +17489,14 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
          * through TranslateMessage, so the typed character produced for the
          * focused control is picked up on the next iteration and appended to
          * the query (the popup itself is never focused). */
-        if (uiTabSearchIsOpen()) {
+        if (shellTabSearchIsOpen()) {
             if (hasKey && key.typed) {
-                uiTabSearchKey(&key);
+                shellTabSearchKey(&key);
                 continue;
             }
 
             if (msg.message == WM_MOUSEWHEEL) {
-                uiTabSearchWheel(GET_WHEEL_DELTA_WPARAM(msg.wParam));
+                shellTabSearchWheel(GET_WHEEL_DELTA_WPARAM(msg.wParam));
                 continue;
             }
 
@@ -17205,7 +17505,7 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
                  key.key == UI_KEY_UP || key.key == UI_KEY_DOWN ||
                  key.key == UI_KEY_PAGE_UP || key.key == UI_KEY_PAGE_DOWN ||
                  key.key == UI_KEY_HOME || key.key == UI_KEY_END)) {
-                uiTabSearchKey(&key);
+                shellTabSearchKey(&key);
 
                 /* Enter/Esc/Tab end or consume the popup: no stray character
                  * for the page afterwards. */
@@ -17357,8 +17657,6 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
 
     return 0;
 }
-
-
 
 
 

@@ -53,6 +53,11 @@ unsigned long agbLogElapsedMs(void)
     return GetTickCount() - s_origin;
 }
 
+unsigned long agbLogProcessId(void)
+{
+    return (unsigned long)GetCurrentProcessId();
+}
+
 void agbLog(int channel, const char* fmt, ...)
 {
     char text[4096];

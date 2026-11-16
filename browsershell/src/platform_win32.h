@@ -159,8 +159,15 @@ typedef struct UiPopupOps {
 
 HWND platformPopupCreate(const UiPopupOps* ops, HWND owner, int x, int y,
                          int w, int h);
+/* Same, with the extra ex-style a component needs (the tab search is
+ * WS_EX_NOACTIVATE: it never takes the keyboard, the shell keeps it). */
+HWND platformPopupCreateEx(const UiPopupOps* ops, HWND owner, int x, int y,
+                           int w, int h, unsigned ex_style);
 void platformPopupDestroy(HWND hwnd);
 void platformPopupShow(HWND hwnd, int on);      /* SW_SHOWNOACTIVATE / hide */
+/* Move/resize without showing or activating: a carrier kept alive between
+ * openings is placed again before it is shown. */
+void platformPopupPlace(HWND hwnd, int x, int y, int w, int h);
 void platformPopupCapture(HWND hwnd, int on);
 void platformPopupFocus(HWND hwnd);
 HWND platformPopupFocusSave(void);              /* GetFocus() before showing */
@@ -184,6 +191,10 @@ UiRect platformWorkAreaForWindow(HWND hwnd);
  * UiPopupOps::tick); turning that message into ShellPlatformOps::tick is P5. */
 int  platformTimerStart(HWND hwnd, unsigned id, unsigned ms);
 void platformTimerStop(HWND hwnd, unsigned id);
+
+/* The system caret blink interval in ms (530 when the system reports none),
+ * for components that blink their own caret. */
+unsigned platformCaretBlinkMs(void);
 
 /* Resize hit-test thickness for this window's DPI (WM_NCHITTEST decides with
  * it; the chrome keeps the same number for its own frame padding). */

@@ -1,21 +1,24 @@
 /*
- * ui_tabsearch.c - Chrome's "Search tabs" popup.
+ * ui_tabsearch.c - Chrome's "Search tabs" popup, as content (P4d).
  *
- * One layered top-level window per process (a singleton), the same rendering
- * pipeline as the menu popup: a 32bppPARGB DIB that GDI+ paints into, then
- * UpdateLayeredWindow. It is deliberately *not* modal: while it is open it holds
- * the mouse capture (an outside click dismisses it, like a menu), and the shell
- * forwards WM_KEYDOWN / WM_CHAR / WM_IME_* here. The filter is the same
+ * No window, no capture, no layered present: the shell puts this content on a
+ * popup carrier (platform_win32.c) and feeds it UiPointerEvent / UiKeyEvent /
+ * UiImeEvent. It paints into a UiPainter, owns the snapshot, the filter field,
+ * the focus ring and the scroll model; the carrier owns the window, the mouse
+ * capture, the caret-blink clock and UpdateLayeredWindow.
+ *
+ * It is deliberately *not* modal: while it is open the carrier holds the mouse
+ * (an outside click dismisses it, like a menu), and the shell keeps the
+ * keyboard and forwards the translated keys here. The filter is the same
  * offscreen UiTextEdit as the address and find boxes (a layered window cannot
  * host a native EDIT), so selection, drag, clipboard and IME behave alike.
  *
  * The caller owns the data: it hands over a snapshot array (open tabs first,
- * then recently closed) whenever the model changes, and gets two callbacks -
+ * then recently closed) whenever the model changes, and gets callbacks -
  * activate (open the tab, or reopen the closed one) and close (open tabs only).
  */
 
 #include "ui_tabsearch.h"
-#include "ui_paint_gdiplus.h"
 #include "ui_textedit.h"
 
 #include <stdio.h>
@@ -34,6 +37,8 @@
 #define TS_SCROLL_W    4
 #define TS_SCROLL_MIN  24
 #define TS_FIELD_INSET 8
+/* One wheel notch; ui_event.h carries the raw delta the OS sent. */
+#define TS_WHEEL_DELTA 120
 
 enum {
     TS_ROW_ITEM = 0,       /* a tab (open or closed) */
@@ -56,8 +61,6 @@ typedef struct {
 } TsRow;
 
 typedef struct {
-    HWND hwnd;
-    HWND owner;
     const UiTheme* theme;
     UiTabSearchCallbacks cb;
 
@@ -77,24 +80,21 @@ typedef struct {
     int content_h;        /* full list height below the search row */
     int dragging_scroll;  /* the scrollbar thumb is being dragged */
     int scroll_drag_offset;
-    int wheel_accum;      /* WM_MOUSEWHEEL leftovers (precision touchpads) */
+    int wheel_accum;      /* wheel leftovers (precision touchpads) */
     int caret_on;         /* blink phase of the query caret */
-    POINT origin;         /* screen position of the surface */
-
-    int width;
+    UiRect origin;        /* screen position of the surface */
+    int width;            /* panel size, without the TS_MARGIN border */
     int height;
-    HDC memdc;
-    HBITMAP dib;
-    HBITMAP old_bitmap;
-    void* bits;
-    GpBitmap* bitmap;
-    int surface_w;
-    int surface_h;
-    int captured;
-    int open;             /* logical state; a test may keep the window hidden */
+    int dirty;            /* state changed: the orchestration repaints */
+    int open;             /* logical state; the carrier may be hidden */
 } UiTabSearch;
 
 static UiTabSearch g_ts;
+
+static void tsDirty(void)
+{
+    g_ts.dirty = 1;
+}
 
 static int tsScale(int v)
 {
@@ -251,8 +251,6 @@ static int tsListHeight(void)
 /* ------------------------------------------------------------------------- */
 
 static void tsClampScroll(void);
-static void tsRender(void);
-
 static int tsScrollView(void)
 {
     return g_ts.height - tsScale(TS_SEARCH_H);
@@ -342,75 +340,27 @@ static void tsScrollFromThumb(int thumb_y)
 
     g_ts.scroll_y = (int)((long long)(thumb_y - track.y) * max / span);
     tsClampScroll();
-    tsRender();
+    tsDirty();
 }
 
-static void tsEnsureSurface(int width, int height)
+void uiTabSearchSize(int* width, int* height)
 {
-    BITMAPINFO info;
-    void* bits = NULL;
-    HDC screen = GetDC(NULL);
-
-    if (g_ts.memdc && g_ts.surface_w == width && g_ts.surface_h == height)
-        return;
-
-    if (g_ts.memdc) {
-        SelectObject(g_ts.memdc, g_ts.old_bitmap);
-        DeleteObject(g_ts.dib);
-        DeleteDC(g_ts.memdc);
-        g_ts.memdc = NULL;
-    }
-
-    if (g_ts.bitmap) {
-        GdipDisposeImage((GpImage*)g_ts.bitmap);
-        g_ts.bitmap = NULL;
-    }
-
-    g_ts.memdc = CreateCompatibleDC(screen);
-    ReleaseDC(NULL, screen);
-
-    if (!g_ts.memdc)
-        return;
-
-    memset(&info, 0, sizeof(info));
-    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    info.bmiHeader.biWidth = width;
-    info.bmiHeader.biHeight = -height;   /* top-down */
-    info.bmiHeader.biPlanes = 1;
-    info.bmiHeader.biBitCount = 32;
-    info.bmiHeader.biCompression = BI_RGB;
-
-    g_ts.dib = CreateDIBSection(g_ts.memdc, &info, DIB_RGB_COLORS, &bits, NULL, 0);
-
-    if (!g_ts.dib || !bits) {
-        DeleteDC(g_ts.memdc);
-        g_ts.memdc = NULL;
-        return;
-    }
-
-    g_ts.old_bitmap = SelectObject(g_ts.memdc, g_ts.dib);
-    g_ts.bits = bits;
-
-    if (GdipCreateBitmapFromScan0(width, height, width * 4,
-                                  PixelFormat32bppPARGB, (BYTE*)bits,
-                                  &g_ts.bitmap) != Ok) {
-        g_ts.bitmap = NULL;
-        return;
-    }
-
-    g_ts.surface_w = width;
-    g_ts.surface_h = height;
+    if (width)
+        *width = g_ts.width + TS_MARGIN * 2;
+    if (height)
+        *height = g_ts.height + TS_MARGIN * 2;
 }
 
-static void tsRender(void)
+void uiTabSearchOrigin(int* x, int* y)
 {
-    UiPainter* painter;
-    GpGraphics* graphics = NULL;
-    POINT destination;
-    POINT source;
-    SIZE size;
-    BLENDFUNCTION blend;
-    HDC screen;
+    if (x)
+        *x = g_ts.origin.x;
+    if (y)
+        *y = g_ts.origin.y;
+}
+
+void uiTabSearchPaint(UiPainter* painter)
+{
     const UiTheme* theme = g_ts.theme;
     UiRect panel;
     int width = g_ts.width + TS_MARGIN * 2;
@@ -421,25 +371,8 @@ static void tsRender(void)
     int list_top;
     int reserve;
 
-    if (!g_ts.hwnd || !theme)
+    if (!painter || !theme)
         return;
-
-    tsEnsureSurface(width, height);
-
-    if (!g_ts.bitmap)
-        return;
-
-    memset(g_ts.bits, 0, (size_t)width * (size_t)height * 4);
-
-    if (GdipGetImageGraphicsContext(g_ts.bitmap, &graphics) != Ok || !graphics)
-        return;
-
-    painter = uiPaintBeginGraphics(graphics, theme, width, height);
-
-    if (!painter) {
-        GdipDeleteGraphics(graphics);
-        return;
-    }
 
     panel = uiRectMake(TS_MARGIN, TS_MARGIN, width - TS_MARGIN * 2,
                        height - TS_MARGIN * 2);
@@ -586,23 +519,6 @@ static void tsRender(void)
         uiFillRoundRect(painter, thumb, thumb.w / 2, theme->text_faint);
     }
 
-    uiPaintEnd(painter);
-
-    destination.x = g_ts.origin.x;
-    destination.y = g_ts.origin.y;
-    source.x = 0;
-    source.y = 0;
-    size.cx = width;
-    size.cy = height;
-    blend.BlendOp = AC_SRC_OVER;
-    blend.BlendFlags = 0;
-    blend.SourceConstantAlpha = 255;
-    blend.AlphaFormat = AC_SRC_ALPHA;
-
-    screen = GetDC(NULL);
-    UpdateLayeredWindow(g_ts.hwnd, screen, &destination, &size, g_ts.memdc,
-                        &source, 0, &blend, ULW_ALPHA);
-    ReleaseDC(NULL, screen);
 }
 
 static int tsRowAt(int client_y)
@@ -751,7 +667,7 @@ static void tsMoveSelection(int direction)
     g_ts.selected = i;
     g_ts.focus_kind = TS_FOCUS_ITEM;
     tsScrollToSelection();
-    tsRender();
+    tsDirty();
 }
 
 static void tsMoveSelectionPage(int direction)
@@ -780,7 +696,7 @@ static void tsMoveSelectionPage(int direction)
         g_ts.selected = target;
         g_ts.focus_kind = TS_FOCUS_ITEM;
         tsScrollToSelection();
-        tsRender();
+        tsDirty();
     }
 }
 
@@ -793,7 +709,7 @@ static void tsSelectEdge(int first)
             g_ts.selected = i;
             g_ts.focus_kind = TS_FOCUS_ITEM;
             tsScrollToSelection();
-            tsRender();
+            tsDirty();
             return;
         }
     }
@@ -861,7 +777,7 @@ static void tsTabFocus(int backward)
     }
 
     tsScrollToSelection();
-    tsRender();
+    tsDirty();
 }
 
 static void tsActivate(int row)
@@ -886,21 +802,21 @@ static void tsWheel(int delta)
 {
     int step = tsScale(TS_ROW_H);
 
-    /* Accumulate: a precision touchpad sends deltas below WHEEL_DELTA and the
+    /* Accumulate: a precision touchpad sends deltas below TS_WHEEL_DELTA and the
      * old delta/120 arithmetic turned those into zero (no scrolling). */
     g_ts.wheel_accum += delta;
 
-    while (g_ts.wheel_accum >= WHEEL_DELTA) {
-        g_ts.wheel_accum -= WHEEL_DELTA;
+    while (g_ts.wheel_accum >= TS_WHEEL_DELTA) {
+        g_ts.wheel_accum -= TS_WHEEL_DELTA;
         g_ts.scroll_y -= step;
     }
-    while (g_ts.wheel_accum <= -WHEEL_DELTA) {
-        g_ts.wheel_accum += WHEEL_DELTA;
+    while (g_ts.wheel_accum <= -TS_WHEEL_DELTA) {
+        g_ts.wheel_accum += TS_WHEEL_DELTA;
         g_ts.scroll_y += step;
     }
 
     tsClampScroll();
-    tsRender();
+    tsDirty();
 }
 
 void uiTabSearchWheel(int delta)
@@ -911,102 +827,74 @@ void uiTabSearchWheel(int delta)
     tsWheel(delta);
 }
 
-static LRESULT CALLBACK tsProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
+UiTabSearchAction uiTabSearchPointer(const UiPointerEvent* event)
 {
-    switch (message) {
-    case WM_MOUSEACTIVATE:
-        /* Never take activation: the shell keeps the keyboard so its loop can
-         * forward the query to uiTabSearchKey(). */
-        return MA_NOACTIVATE;
+    int x;
+    int y;
+    int on_thumb = 0;
+    int row;
+    int close;
 
-    case WM_CAPTURECHANGED:
-        if (g_ts.captured) {
-            HWND thief = GetCapture();
-            /* An off-screen popup (hidden test run) cannot hold the pointer:
-             * any foreground change in another process releases it, and
-             * treating that as "the user clicked elsewhere" closed the popup
-             * before the test could observe it. The click-outside meaning only
-             * exists for a popup that is on screen. */
-            int onScreen = !uiHiddenRun();
+    if (!event || !g_ts.open)
+        return UI_TABSEARCH_ACTION_NONE;
 
-            agbLog(AGB_LOG_SHELL, "tab search: capture lost to hwnd=%p%s (pid=%lu)",
-                   (void*)thief, onScreen ? "" : " (off-screen run, kept open)",
-                   (unsigned long)GetCurrentProcessId());
-            g_ts.captured = 0;
+    x = event->x;
+    y = event->y;
 
-            if (onScreen)
-                uiTabSearchClose();
-        }
-        return 0;
-
-    case WM_TIMER:
-        if (wParam == 1) {
-            g_ts.caret_on = !g_ts.caret_on;
-            tsRender();
-        }
-        return 0;
-
-    case WM_MOUSEMOVE: {
-        POINT point = { (short)LOWORD(lParam), (short)HIWORD(lParam) };
-        int on_thumb = 0;
-        int row;
-
+    switch (event->kind) {
+    case UI_POINTER_MOVE:
         if (g_ts.dragging_scroll) {
-            tsScrollFromThumb(point.y - g_ts.scroll_drag_offset);
-            return 0;
+            tsScrollFromThumb(y - g_ts.scroll_drag_offset);
+            return UI_TABSEARCH_ACTION_PAINT;
         }
 
-        if (tsScrollbarHit(point.x, point.y, &on_thumb))
-            return 0;
+        if (tsScrollbarHit(x, y, &on_thumb))
+            return UI_TABSEARCH_ACTION_NONE;
 
-        row = tsRowAt(point.y);
-        {
-            int close = tsRowItemIsOpen(row) && point.x >= tsCloseLeft(row) &&
-                        point.x < tsCloseLeft(row) + tsScale(20);
+        row = tsRowAt(y);
+        close = tsRowItemIsOpen(row) && x >= tsCloseLeft(row) &&
+                x < tsCloseLeft(row) + tsScale(20);
 
-            /* Hover is visual only: it never moves the keyboard tab stop. */
-            if (row != g_ts.hover_row || close != g_ts.hover_close) {
-                g_ts.hover_row = row;
-                g_ts.hover_close = close;
-                tsRender();
-            }
+        /* Hover is visual only: it never moves the keyboard tab stop. */
+        if (row != g_ts.hover_row || close != g_ts.hover_close) {
+            g_ts.hover_row = row;
+            g_ts.hover_close = close;
+            return UI_TABSEARCH_ACTION_PAINT;
         }
-        return 0;
-    }
 
-    case WM_LBUTTONDOWN: {
-        POINT point = { (short)LOWORD(lParam), (short)HIWORD(lParam) };
-        int on_thumb = 0;
-        int row;
+        return UI_TABSEARCH_ACTION_NONE;
 
-        if (tsScrollbarHit(point.x, point.y, &on_thumb)) {
+    case UI_POINTER_DOWN:
+        if (event->button != 1)
+            return UI_TABSEARCH_ACTION_NONE;
+
+        if (tsScrollbarHit(x, y, &on_thumb)) {
             UiRect thumb = tsScrollThumb();
 
             g_ts.dragging_scroll = 1;
-            g_ts.scroll_drag_offset = on_thumb ? point.y - thumb.y : thumb.h / 2;
-            tsScrollFromThumb(point.y - g_ts.scroll_drag_offset);
-            return 0;
+            g_ts.scroll_drag_offset = on_thumb ? y - thumb.y : thumb.h / 2;
+            tsScrollFromThumb(y - g_ts.scroll_drag_offset);
+            return UI_TABSEARCH_ACTION_PAINT;
         }
 
         /* The search field is the filter input: a click there must not dismiss
          * the popup. Only a click outside the panel closes it, like a menu. */
-        if (point.x >= TS_MARGIN && point.x < TS_MARGIN + g_ts.width &&
-            point.y >= TS_MARGIN && point.y < TS_MARGIN + tsScale(TS_SEARCH_H)) {
+        if (x >= TS_MARGIN && x < TS_MARGIN + g_ts.width &&
+            y >= TS_MARGIN && y < TS_MARGIN + tsScale(TS_SEARCH_H)) {
             g_ts.caret_on = 1;
-            tsRender();
-            return 0;
+            return UI_TABSEARCH_ACTION_PAINT;
         }
 
-        if (point.x < TS_MARGIN || point.x >= TS_MARGIN + g_ts.width ||
-            point.y < TS_MARGIN || point.y >= TS_MARGIN + g_ts.height) {
+        if (x < TS_MARGIN || x >= TS_MARGIN + g_ts.width ||
+            y < TS_MARGIN || y >= TS_MARGIN + g_ts.height) {
             uiTabSearchClose();
-            return 0;
+            return UI_TABSEARCH_ACTION_CLOSE;
         }
 
-        row = tsRowAt(point.y);
+        row = tsRowAt(y);
         if (row >= 0) {
-            int close = tsRowItemIsOpen(row) && point.x >= tsCloseLeft(row) &&
-                        point.x < tsCloseLeft(row) + tsScale(20);
+            close = tsRowItemIsOpen(row) && x >= tsCloseLeft(row) &&
+                    x < tsCloseLeft(row) + tsScale(20);
 
             g_ts.selected = row;
             g_ts.focus_kind = close ? TS_FOCUS_CLOSE : TS_FOCUS_ITEM;
@@ -1014,26 +902,23 @@ static LRESULT CALLBACK tsProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lP
             g_ts.focus_kind = TS_FOCUS_SEARCH;
         }
 
-        tsRender();
-        return 0;
-    }
+        return UI_TABSEARCH_ACTION_PAINT;
 
-    case WM_LBUTTONUP: {
-        POINT point = { (short)LOWORD(lParam), (short)HIWORD(lParam) };
-        int on_thumb = 0;
-        int row;
+    case UI_POINTER_UP:
+        if (event->button != 1)
+            return UI_TABSEARCH_ACTION_NONE;
 
         if (g_ts.dragging_scroll) {
             g_ts.dragging_scroll = 0;
-            return 0;
+            return UI_TABSEARCH_ACTION_NONE;
         }
 
-        if (tsScrollbarHit(point.x, point.y, &on_thumb))
-            return 0;
+        if (tsScrollbarHit(x, y, &on_thumb))
+            return UI_TABSEARCH_ACTION_NONE;
 
-        row = tsRowAt(point.y);
+        row = tsRowAt(y);
         if (row < 0 || g_ts.rows[row].kind != TS_ROW_ITEM)
-            return 0;
+            return UI_TABSEARCH_ACTION_NONE;
 
         {
             UiTabSearchItem* item = &g_ts.items[g_ts.rows[row].item];
@@ -1041,46 +926,55 @@ static LRESULT CALLBACK tsProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lP
 
             /* The close cross occupies the right end of a hovered open row. */
             if (item->kind == UI_TABSEARCH_OPEN &&
-                point.x >= close_left && point.x < close_left + tsScale(20)) {
+                x >= close_left && x < close_left + tsScale(20)) {
                 if (g_ts.cb.close)
                     g_ts.cb.close(g_ts.cb.user, g_ts.rows[row].item);
 
                 uiTabSearchClose();
-                return 0;
+                return UI_TABSEARCH_ACTION_CLOSE;
             }
         }
 
         tsActivate(row);
-        return 0;
-    }
+        return uiTabSearchIsOpen() ? UI_TABSEARCH_ACTION_PAINT
+                                   : UI_TABSEARCH_ACTION_CLOSE;
 
-    case WM_MOUSEWHEEL:
-        tsWheel((int)(short)HIWORD(wParam));
-        return 0;
+    case UI_POINTER_WHEEL:
+        tsWheel((int)event->wheel);
+        return UI_TABSEARCH_ACTION_PAINT;
 
     default:
-        break;
+        return UI_TABSEARCH_ACTION_NONE;
     }
-
-    return DefWindowProcA(hwnd, message, wParam, lParam);
 }
 
-int uiTabSearchOpen(HWND owner, const UiTheme* theme,
-                    const UiTabSearchItem* items, int count,
-                    const UiTabSearchCallbacks* callbacks, int x, int y)
+int uiTabSearchTick(void)
 {
-    RECT work = { 0, 0, 0, 0 };
-    HMONITOR monitor;
-    MONITORINFO info;
+    if (!g_ts.open)
+        return 0;
+
+    g_ts.caret_on = !g_ts.caret_on;
+    return 1;
+}
+
+int uiTabSearchTakeDirty(void)
+{
+    int dirty = g_ts.dirty;
+
+    g_ts.dirty = 0;
+    return dirty;
+}
+int uiTabSearchOpen(const UiTheme* theme, const UiTabSearchItem* items,
+                    int count, const UiTabSearchCallbacks* callbacks,
+                    int x, int y, const UiRect* work_area)
+{
     int total;
     int max_h;
-    static int class_registered;
 
     if (!theme || !items || count <= 0)
         return 0;
 
     g_ts.theme = theme;
-    g_ts.owner = owner;
 
     if (callbacks)
         g_ts.cb = *callbacks;
@@ -1097,92 +991,38 @@ int uiTabSearchOpen(HWND owner, const UiTheme* theme,
     g_ts.focus_kind = TS_FOCUS_SEARCH;
     g_ts.hover_row = -1;
     g_ts.hover_close = 0;
+    g_ts.selected = -1;
+    g_ts.caret_on = 1;
     tsRebuildRows();
 
-    if (!g_ts.hwnd) {
-        WNDCLASSA wc;
-
-        if (!class_registered) {
-            memset(&wc, 0, sizeof(wc));
-            wc.lpfnWndProc = tsProc;
-            wc.hInstance = GetModuleHandleA(NULL);
-            wc.hCursor = LoadCursorA(NULL, (LPCSTR)IDC_ARROW);
-            wc.hbrBackground = NULL;
-            wc.lpszClassName = "AgaveShellTabSearch";
-            RegisterClassA(&wc);
-            class_registered = 1;
-        }
-
-        g_ts.hwnd = CreateWindowExA(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST |
-                                        WS_EX_NOACTIVATE,
-                                    "AgaveShellTabSearch", "", WS_POPUP,
-                                    0, 0, 0, 0, NULL, NULL,
-                                    GetModuleHandleA(NULL), NULL);
-
-        if (!g_ts.hwnd)
-            return 0;
-    }
-
-    /* As tall as the list needs, capped by the monitor's work area. */
+    /* As tall as the list needs, capped by the work area the orchestration
+     * handed over. */
     total = tsScale(TS_SEARCH_H) + tsListHeight();
-    monitor = MonitorFromWindow(owner ? owner : g_ts.hwnd, MONITOR_DEFAULTTONEAREST);
-    memset(&info, 0, sizeof(info));
-    info.cbSize = sizeof(info);
-
-    if (monitor && GetMonitorInfoA(monitor, &info))
-        work = info.rcWork;
-
-    max_h = (work.bottom - work.top) - 48;
+    max_h = work_area ? work_area->h - 48 : total;
     g_ts.height = total < max_h ? total : max_h;
     if (g_ts.height < tsScale(TS_SEARCH_H) + tsScale(TS_ROW_H))
         g_ts.height = tsScale(TS_SEARCH_H) + tsScale(TS_ROW_H);
     g_ts.width = tsScale(TS_WIDTH);
-    g_ts.scroll_y = 0;
 
     g_ts.open = 1;
-    g_ts.origin.x = x;
-    g_ts.origin.y = y;
+    g_ts.origin = uiRectMake(x, y, g_ts.width + TS_MARGIN * 2,
+                             g_ts.height + TS_MARGIN * 2);
 
-    if (g_ts.origin.x + g_ts.width + TS_MARGIN * 2 > work.right)
-        g_ts.origin.x = work.right - g_ts.width - TS_MARGIN * 2;
-    if (g_ts.origin.x < work.left)
-        g_ts.origin.x = work.left;
-    if (g_ts.origin.y + g_ts.height + TS_MARGIN * 2 > work.bottom)
-        g_ts.origin.y = work.bottom - g_ts.height - TS_MARGIN * 2;
-    if (g_ts.origin.y < work.top)
-        g_ts.origin.y = work.top;
-
-    {
-        /* Headless runs must not put the layered popup on the real desktop;
-         * the popup is still logically open so key forwarding can be tested. */
-        const char* hidden = getenv("AGB_SHELL_HIDDEN");
-        UINT flags = SWP_NOACTIVATE;
-
-        if (!(hidden && hidden[0] && !(hidden[0] == '0' && hidden[1] == 0)))
-            flags |= SWP_SHOWWINDOW;
-
-        SetWindowPos(g_ts.hwnd, HWND_TOPMOST, g_ts.origin.x, g_ts.origin.y,
-                     g_ts.width + TS_MARGIN * 2, g_ts.height + TS_MARGIN * 2,
-                     flags);
+    /* Keep the whole surface inside the monitor rectangle. */
+    if (work_area) {
+        if (g_ts.origin.x + g_ts.origin.w > work_area->x + work_area->w)
+            g_ts.origin.x = work_area->x + work_area->w - g_ts.origin.w;
+        if (g_ts.origin.x < work_area->x)
+            g_ts.origin.x = work_area->x;
+        if (g_ts.origin.y + g_ts.origin.h > work_area->y + work_area->h)
+            g_ts.origin.y = work_area->y + work_area->h - g_ts.origin.h;
+        if (g_ts.origin.y < work_area->y)
+            g_ts.origin.y = work_area->y;
     }
 
-    agbLog(AGB_LOG_SHELL, "tab search: open (tabs=%d hidden=%d pid=%lu)",
-           g_ts.item_count, IsWindowVisible(g_ts.hwnd) ? 0 : 1,
-           (unsigned long)GetCurrentProcessId());
-
-    g_ts.caret_on = 1;
-    tsRender();
-
-    if (!g_ts.captured) {
-        SetCapture(g_ts.hwnd);
-        g_ts.captured = 1;
-    }
-
-    SetTimer(g_ts.hwnd, 1, GetCaretBlinkTime() > 0 ? GetCaretBlinkTime() : 530, NULL);
-
+    g_ts.dirty = 1;
     return 1;
 }
-
 void uiTabSearchRefresh(const UiTabSearchItem* items, int count)
 {
     int keep;
@@ -1190,7 +1030,7 @@ void uiTabSearchRefresh(const UiTabSearchItem* items, int count)
     int found = 0;
     int i;
 
-    if (!g_ts.hwnd || !g_ts.theme || count <= 0)
+    if (!g_ts.open || !g_ts.theme || count <= 0)
         return;
 
     if (count > UI_TABSEARCH_MAX_ITEMS)
@@ -1223,51 +1063,27 @@ void uiTabSearchRefresh(const UiTabSearchItem* items, int count)
         g_ts.focus_kind = TS_FOCUS_SEARCH;
 
     tsClampScroll();
-    tsRender();
+    tsDirty();
 }
 
 void uiTabSearchClose(void)
 {
-    if (!g_ts.hwnd || !g_ts.open)
+    if (!g_ts.open)
         return;
 
-    agbLog(AGB_LOG_SHELL, "tab search: close (pid=%lu)",
-           (unsigned long)GetCurrentProcessId());
+    agbLog(AGB_LOG_SHELL, "tab search: close (pid=%lu)", agbLogProcessId());
 
     g_ts.open = 0;
-    KillTimer(g_ts.hwnd, 1);
 
-    if (g_ts.captured) {
-        g_ts.captured = 0;      /* before ReleaseCapture: WM_CAPTURECHANGED must not recurse */
-        ReleaseCapture();
-    }
-
-    ShowWindow(g_ts.hwnd, SW_HIDE);
-
-    /* The owner may have painted its "open" button as pressed (the popup took
-     * the mouse before the button saw the matching mouse-up/move). */
+    /* The owner may have painted its "open" button as pressed (the carrier
+     * took the mouse before the button saw the matching mouse-up/move). */
     if (g_ts.cb.closed)
         g_ts.cb.closed(g_ts.cb.user);
 }
 
 int uiTabSearchIsOpen(void)
 {
-    return g_ts.hwnd && g_ts.open;
-}
-
-int uiTabSearchSurface(const unsigned char** bits, int* width, int* height)
-{
-    if (!g_ts.bits || g_ts.surface_w <= 0 || g_ts.surface_h <= 0)
-        return 0;
-
-    if (bits)
-        *bits = (const unsigned char*)g_ts.bits;
-    if (width)
-        *width = g_ts.surface_w;
-    if (height)
-        *height = g_ts.surface_h;
-
-    return 1;
+    return g_ts.open;
 }
 
 /* --- editing the filter -------------------------------------------------- */
@@ -1278,10 +1094,10 @@ static void tsFilterChanged(void)
     g_ts.scroll_y = 0;      /* a new filter starts at the top */
     tsScrollToSelection();
     tsClampScroll();
-    tsRender();
+    tsDirty();
 
     agbLog(AGB_LOG_SHELL, "tab search: query=\"%s\" rows=%d (pid=%lu)",
-           g_ts.query.text, g_ts.row_count, (unsigned long)GetCurrentProcessId());
+           g_ts.query.text, g_ts.row_count, agbLogProcessId());
 }
 
 /* Clipboard for the filter's copy/cut/paste. The popup owns no clipboard state
@@ -1346,7 +1162,7 @@ static void tsAfterEdit(UiTextEditAction action)
         break;
     case UI_TEXTEDIT_ACTION_CARET:
         g_ts.caret_on = 1;
-        tsRender();
+        tsDirty();
         break;
     case UI_TEXTEDIT_ACTION_COPY:
         tsCopySelection(0);
@@ -1364,7 +1180,7 @@ static void tsAfterEdit(UiTextEditAction action)
 
 void uiTabSearchInsertText(const char* utf8)
 {
-    if (!g_ts.hwnd || !uiTabSearchIsOpen() || !utf8 || !utf8[0])
+    if (!uiTabSearchIsOpen() || !utf8 || !utf8[0])
         return;
 
     g_ts.focus_kind = TS_FOCUS_SEARCH;
@@ -1375,7 +1191,7 @@ void uiTabSearchInsertText(const char* utf8)
 
 void uiTabSearchComposition(const char* utf8, int commit)
 {
-    if (!g_ts.hwnd || !uiTabSearchIsOpen())
+    if (!uiTabSearchIsOpen())
         return;
 
     g_ts.focus_kind = TS_FOCUS_SEARCH;
@@ -1386,10 +1202,10 @@ void uiTabSearchComposition(const char* utf8, int commit)
         if (utf8 && utf8[0])
             uiTabSearchInsertText(utf8);
         else
-            tsRender();
+            tsDirty();
     } else {
         uiTextEditSetComposition(&g_ts.query, utf8);
-        tsRender();
+        tsDirty();
     }
 }
 
@@ -1402,40 +1218,42 @@ static UiRect tsFieldRect(void)
                       tsScale(TS_SEARCH_H) - tsScale(14));
 }
 
-/* The candidate window at the caret, in screen coordinates: the popup computes
- * the point from its own field; the host hands it to the platform's anchor
+/* The candidate window at the caret, in screen coordinates: the content only
+ * knows its surface-relative caret, so it adds the origin the orchestration
+ * handed it at open time. The host hands the point to the platform's anchor
  * (the IME context belongs to the owner window, because the popup is never
  * focused). */
 static void tsAnchorIme(void)
 {
     UiRect field;
-    POINT point;
+    int x;
+    int y;
 
     if (!g_ts.cb.ime_anchor)
         return;
 
     field = tsFieldRect();
-    point.x = field.x + uiTextEditCaretX(&g_ts.query, g_ts.theme, g_ts.theme->font_ui);
-    point.y = field.y + field.h;
-    ClientToScreen(g_ts.hwnd, &point);
+    x = g_ts.origin.x + field.x +
+        uiTextEditCaretX(&g_ts.query, g_ts.theme, g_ts.theme->font_ui);
+    y = g_ts.origin.y + field.y + field.h;
 
-    g_ts.cb.ime_anchor(g_ts.cb.user, point.x, point.y);
+    g_ts.cb.ime_anchor(g_ts.cb.user, x, y);
 }
 
 void uiTabSearchIme(int phase, const char* utf8, int committed)
 {
-    if (!g_ts.hwnd || !uiTabSearchIsOpen())
+    if (!uiTabSearchIsOpen())
         return;
 
     g_ts.focus_kind = TS_FOCUS_SEARCH;
 
     if (phase == UI_IME_START) {
         uiTextEditSetComposition(&g_ts.query, NULL);
-        tsRender();
+        tsDirty();
         /* fall through to place the candidate window */
     } else if (phase == UI_IME_END) {
         uiTextEditSetComposition(&g_ts.query, NULL);
-        tsRender();
+        tsDirty();
         return;
     } else if (phase != UI_IME_UPDATE) {
         return;
@@ -1448,7 +1266,7 @@ void uiTabSearchIme(int phase, const char* utf8, int committed)
 
 void uiTabSearchKey(const UiKeyEvent* event)
 {
-    if (!g_ts.hwnd || !uiTabSearchIsOpen() || !event)
+    if (!uiTabSearchIsOpen() || !event)
         return;
 
     g_ts.caret_on = 1;

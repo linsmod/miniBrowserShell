@@ -1627,6 +1627,13 @@ void platformTimerStop(HWND hwnd, unsigned id)
         KillTimer(hwnd, id);
 }
 
+unsigned platformCaretBlinkMs(void)
+{
+    DWORD ms = GetCaretBlinkTime();
+
+    return ms > 0 ? (unsigned)ms : 530u;
+}
+
 void* platformWindowUser(HWND hwnd)
 {
     ShellPlatform* p = platformForWindow(hwnd);
@@ -1793,6 +1800,13 @@ static LRESULT CALLBACK popupProc(HWND hwnd, UINT message, WPARAM wParam,
             p->ops.captureLost(p->ops.user);
         return 0;
 
+    /* A WS_EX_NOACTIVATE carrier (the tab search) must never take activation:
+     * the shell keeps the keyboard and forwards the keys to the component. */
+    case WM_MOUSEACTIVATE:
+        if (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOACTIVATE)
+            return MA_NOACTIVATE;
+        break;
+
     case WM_SETCURSOR:
         SetCursor(LoadCursorW(NULL, IDC_ARROW));
         return TRUE;
@@ -1826,6 +1840,14 @@ static LRESULT CALLBACK popupProc(HWND hwnd, UINT message, WPARAM wParam,
 
 HWND platformPopupCreate(const UiPopupOps* ops, HWND owner, int x, int y,
                          int w, int h)
+{
+    return platformPopupCreateEx(ops, owner, x, y, w, h,
+                                 WS_EX_LAYERED | WS_EX_TOOLWINDOW |
+                                     WS_EX_TOPMOST);
+}
+
+HWND platformPopupCreateEx(const UiPopupOps* ops, HWND owner, int x, int y,
+                           int w, int h, unsigned ex_style)
 {
     static const WCHAR* class_name = PLATFORM_POPUP_CLASS;
     WNDCLASSEXW cls;
@@ -1863,10 +1885,9 @@ HWND platformPopupCreate(const UiPopupOps* ops, HWND owner, int x, int y,
         return NULL;
 
     p->ops = *ops;
-    p->hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-                              class_name, L"", WS_POPUP, x, y, w, h,
-                              owner, NULL, (HINSTANCE)GetModuleHandleW(NULL),
-                              NULL);
+    p->hwnd = CreateWindowExW((DWORD)ex_style, class_name, L"", WS_POPUP,
+                              x, y, w, h, owner, NULL,
+                              (HINSTANCE)GetModuleHandleW(NULL), NULL);
 
     if (!p->hwnd) {
         free(p);
@@ -1890,6 +1911,15 @@ void platformPopupShow(HWND hwnd, int on)
 {
     if (hwnd)
         ShowWindow(hwnd, on ? SW_SHOWNOACTIVATE : SW_HIDE);
+}
+
+/* Re-place a carrier that is kept alive between openings; never activates and
+ * never changes the z-order (the creation style already made it topmost). */
+void platformPopupPlace(HWND hwnd, int x, int y, int w, int h)
+{
+    if (hwnd)
+        SetWindowPos(hwnd, NULL, x, y, w, h,
+                     SWP_NOACTIVATE | SWP_NOZORDER);
 }
 
 void platformPopupCapture(HWND hwnd, int on)

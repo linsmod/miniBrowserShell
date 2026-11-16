@@ -26,9 +26,9 @@ $root = Split-Path $PSScriptRoot -Parent
 
 # file -> highest number of platform symbols allowed (0 when not listed)
 $uiBaseline = @{
-    'ui_tabsearch.c' = 15   # P4: its own popup window (keys went in P3b)
     'ui_dialog.c'    = 0    # pure content since P4d-2: events in, no window
     'ui_menu.c'      = 0    # pure content since P4d: UiKey in, no window
+    'ui_tabsearch.c' = 0    # pure content since P4d-3
     'ui_chrome.c'    = 1    # the --ui-shot offscreen executor
     'ui_chrome.h'    = 1
 }

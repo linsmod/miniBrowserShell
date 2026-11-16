@@ -27,6 +27,9 @@ extern "C" {
 
 void agbLog(int channel, const char* fmt, ...);
 unsigned long agbLogElapsedMs(void);
+/* The current process id, so ui/ can attribute a log line to a shell instance
+ * without including <windows.h>. */
+unsigned long agbLogProcessId(void);
 void agbLogFlush(void);
 void agbLogSetFile(const char* path_or_null);
 

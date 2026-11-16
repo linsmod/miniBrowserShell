@@ -17,10 +17,10 @@
 
 | 文件 | 非空行 | 含 `WM_` 的代码行 | 说明 |
 |---|---|---|---|
-| `src/main.c` | 14,360 | 94（棘轮） | 壳 + 编排：`WinMain`、窗口过程剩余分支、`shell_menu.*` / `shell_dialog.*` 的 popup 编排（P4d-1/2） |
-| `src/platform_win32.c` | 1,635 | 103 | 唯一的消息翻译点 + 唯一的键表 + 剪贴板 + IME + **popup 载体**（P4d-1）+ **定时器原语**（P5a）；窗口创建/capture/focus/timer 的唯一调用点 |
-| `src/platform_win32.h` | 204 | 2 | `ShellPlatformOps` + `UiPopupOps` 契约、`platformTimerStart/Stop` |
-| `src/ui_tabsearch.c` | 1,235 | 9 | 还剩自己的窗口过程（P4d-3 收口；键/剪贴板/IME 已走事件与回调） |
+| `src/main.c` | 14,595 | 94（棘轮） | 壳 + 编排：`WinMain`、窗口过程剩余分支、`shell_menu.*` / `shell_dialog.*` / `shell_tabsearch.*` 的 popup 编排（P4d-1/2/3） |
+| `src/platform_win32.c` | 1,660 | 104 | 唯一的消息翻译点 + 唯一的键表 + 剪贴板 + IME + **popup 载体**（P4d）+ **定时器原语**（P5a）；窗口创建/capture/focus/timer 的唯一调用点 |
+| `src/platform_win32.h` | 214 | 2 | `ShellPlatformOps` + `UiPopupOps` 契约、`platformTimerStart/Stop`、`platformWorkAreaForWindow` |
+| `src/ui_tabsearch.c` | 1,091 | 0 | P4d-3 之后是纯内容：`UiPointerEvent`/`UiKeyEvent`/`UiImeEvent` 进，无窗口 |
 | `src/ui_dialog.c` | 197 | 0 | P4d-2 之后是纯内容：`UiPointerEvent`/`UiKeyEvent` 进，无窗口 |
 | `src/ui_menu.c` | 799 | 0 | P4d-1 之后是纯内容：`UiKey` 进，无窗口 |
 | `src/ui_textedit.c` | 481 | 0 | 键事件按 `UiKey`，不再 include `<windows.h>` |
@@ -34,9 +34,10 @@
 纯模型）、`ui_input.*`（只有 `uiInputHitTest` 与 `uiMouseEventFromPointer`，零 Win32）。
 `ui_menu.c` 在 P4d-1 归零：菜单的窗口机制已经搬进 `platform_win32.c` 的 popup 载体。
 
-已知的 `ui/` 残留（P4 消化，`tools/boundary-check.ps1` 记着上限）：只剩 `ui_tabsearch.c`
-仍然有窗口过程、`SetCapture`/`SetFocus`/`WM_*`，按 P4d-3 收口。`ui_dialog.c` 与
-`ui_menu.c` 在 P4d-1/2 归零。
+已知的 `ui/` 残留：**没有 popup 窗口了**。`ui_menu.c`（P4d-1）、`ui_dialog.c`（P4d-2）、
+`ui_tabsearch.c`（P4d-3）的边界符号全部归零，窗口类/过程、`CreateWindowEx`、capture、
+focus、`UpdateLayeredWindow`、工作区查询都在 `platform_win32.c` 的 popup 载体里。
+`ui_chrome.c` 那 1 处窗口调用在 `--ui-shot` 的离屏执行器里，不属于 popup。
 
 `main.c` 里平台相关的大块（按搬迁顺序）：
 
@@ -243,7 +244,30 @@ P4 是四件互不依赖的事，按这个顺序做（每片一次构建、一�
       1,294 → 1,596；`ui_menu.c` 边界符号 10 → 0；`main.c` 的 `WM_*` 代码行 94 不变
       （编排里没有新的 `WM_*`）。`--ui-shot` 224 checks 不变（菜单键盘断言改用 `UI_KEY_*`）；
       全套 30/30 绿（43.4 s）。
-  - P4d-2 dialog、P4d-3 tabsearch 待做（形状同上，载体复用，不需要新窗口代码）。
+    - **P4d-3 标签搜索（已完成，2026-11-16）**：`ui_tabsearch.c` 从 1,235 行的持窗口 popup
+    收成 1,091 行的纯内容，边界符号 9 → 0：
+    - 内容：保留快照/过滤/焦点环/滚动/绘制，新增 `uiTabSearchPaint(UiPainter*)`、
+      `uiTabSearchSize/Origin`、`uiTabSearchPointer`（返回 NONE/PAINT/CLOSE）、
+      `uiTabSearchTick`、`uiTabSearchTakeDirty`；内部 18 处直接 `tsRender()` 改成置
+      dirty 位，由编排在事件后统一重画。`tsProc`、类注册、`CreateWindowExA`、`SetCapture`、
+      `SetTimer`/`GetCaretBlinkTime`、`ShowWindow`、`SetWindowPos`、
+      `MonitorFromWindow`、`UpdateLayeredWindow`、DIB/DC、`ClientToScreen` 全部删除；
+      IME 候选窗位置改成"内容原点 + 字段 caret"（原点由编排在 open 时传入）。
+    - 载体补两个通用能力：`platformPopupCreateEx(..., ex_style)`（tab search 传
+      `WS_EX_NOACTIVATE`，载体对这类窗口回 `MA_NOACTIVATE`）、
+      `platformPopupPlace(hwnd, x, y, w, h)`（载体在两次打开之间保留，重新定位后再显示）；
+      `platformCaretBlinkMs()` 收走 `GetCaretBlinkTime`。
+    - 编排（新 `shell_tabsearch.h` + `main.c`）：`shellTabSearchOpen/Refresh/Close/IsOpen/
+      Surface` 与 `Key/Ime/InsertText/Composition/Wheel` 包装（内容不 open 时拆载体、
+      dirty 时重画）；光标闪烁用 P5a 的 `platformTimerStart` + `UiPopupOps::tick`；
+      捕获丢失日志 `tab search: capture lost to hwnd=...`、`open (tabs=N hidden=M)`、
+      `close`、`query="..."` 全部保持原样（`agb_log` 新增 `agbLogProcessId()`，让 `ui/`
+      打 pid 而不 include `<windows.h>`）。原 `shellTabSearchIme(HWND,UINT,LPARAM)`
+      这个平台消息处理器改名 `shellTabSearchImeMessage`，避免与新的内容转发同名。
+    - 行数：`main.c` 非空行 14,360 → 14,595；`platform_win32.c` 1,635 → 1,660；
+      `ui_tabsearch.c` 1,235 → 1,091（边界符号 9 → 0，`boundary-check` 上限改 0）。
+    - `--ui-shot` 224 checks 不变；`tabsearch-check`、`tabsearch-live-check`、
+      `shortcut-check`（Ctrl+Shift+A）绿；全套 30/30 绿（54.6 s）。
   - **P4d-2 对话框（已完成，2026-11-16）**：`ui_dialog.c` 从 556 行的持窗口 popup
     收成 197 行的纯内容：`uiDialogInit/Measure/Paint/Pointer/Key`，窗口过程、类注册、
     `CreateWindowEx`、`SetCapture`/`SetFocus`、`UpdateLayeredWindow`、`platform_win32.h`
@@ -345,7 +369,7 @@ pwsh -File tools\platform-split.ps1 -Source temp\funcmap\main-pre-pX.c
 | P4c IME | 完成（2026-11-16）：`platformImeEvent`（消息 → `UiImePhase` + UTF-8 文本 + committed）与 `platformImeAnchor`（候选窗定位）进平台；地址栏/查找栏/标签搜索不再出现 `Imm*`/`GCS_*`，标签搜索改收 phase+文本并经 `ime_anchor` 回调定位候选窗。棘轮 100 → 94；`--ui-shot` 224 checks；全套 30/30 绿（37.6 s） |
 | P4d-1 菜单 popup | 完成（2026-11-16）：`ui_menu_host.c/.h` 删除，拆成「平台载体 / 内容 / 编排」三段。载体（`platform_win32.c`）：`UiPopupOps` + `platformPopupCreate/Destroy/Show/Capture/Focus`、`platformPopupFocusSave/Restore`、`platformPopupSurface`/`platformPopupPresent`（`UpdateLayeredWindow` 唯一调用点）、`platformWorkAreaAt`，窗口类 `MiniShellPopupWindow`（layered/toolwindow/topmost + `SW_SHOWNOACTIVATE`），`WM_*`/`WM_APP` 全部翻成事件与组件消息；内容（`ui_menu.c`）：`uiMenuSessionKey` 收 `UiKey`，边界符号 10 → 0；编排（`shell_menu.h` + `main.c`）：`shellMenuShow/Cancel/Deliver/Pick/ReopenPoint`、捕获丢失/Alt-Tab/右键重开/隐藏运行。`--ui-shot` 224 checks 不变；`main.c` 的 `WM_*` 代码行 94 不变；全套 30/30 绿（43.4 s）。定向：`context-menu-check`、`window-leak-check` 绿 |
 | P4d-2 对话框 popup | 完成（2026-11-16）：`ui_dialog.c` 收成纯内容（`uiDialogInit/Measure/Paint/Pointer/Key`，`UiDialogAction` 三态），窗口过程/类/`CreateWindowEx`/capture/focus/上屏/`platform_win32.h` 过渡 include 全部删除，`ui_dialog.h` 不再 include `<windows.h>`；载体复用 P4d-1，新增 `platformWorkAreaForWindow`；编排新增 `shell_dialog.h`（`shellDialogShow/Cancel/Deliver`、`UI_DIALOG_MSG_DONE/CLOSE`）。`ui_dialog.c` 边界符号 18 → 0，`boundary-check` 上限改 0；`--ui-shot` 224 checks；全套 30/30 绿（41.6 s）；`shell-api-check` 的 dialog 路径绿 |
-| P4d-3 标签搜索 popup | 未开始（复用同一载体；完成后 `ui/` 的 popup 窗口机制归零） |
+| P4d-3 标签搜索 popup | 完成（2026-11-16）：`ui_tabsearch.c` 收成纯内容（`uiTabSearchPaint/Size/Origin/Pointer/Tick/TakeDirty`），窗口过程/类/`CreateWindowExA`/capture/timer/`SetWindowPos`/`MonitorFromWindow`/`UpdateLayeredWindow`/DIB/`ClientToScreen` 全部删除；载体补 `platformPopupCreateEx`（`WS_EX_NOACTIVATE` + `MA_NOACTIVATE`）、`platformPopupPlace`、`platformCaretBlinkMs`；编排新增 `shell_tabsearch.h`（Open/Refresh/Close/IsOpen/Surface + Key/Ime/Text/Wheel 包装、光标闪烁走 `platformTimerStart`+`tick`）。`ui_tabsearch.c` 边界符号 9 → 0（上限改 0），`ui/` 的 popup 窗口机制归零；`--ui-shot` 224 checks；`tabsearch-check`/`tabsearch-live-check`/`shortcut-check` 绿；全套 30/30 绿（54.6 s） |
 | P5a 定时器原语 | 完成（2026-11-16）：`platformTimerStart/Stop`（`SetTimer`/`KillTimer` 的唯一壳内调用点），`main.c` 45 处 `SetTimer` + 28 处 `KillTimer` 机械替换；popup 载体加 `UiPopupOps::tick` 转 `WM_TIMER`。`main.c` 的 `WM_*` 代码行 94 不变（`WM_TIMER` switch 留给 P5b）；全套 30/30 绿（45.9 s，另有一次 `newtab-slot-check` 日志读取竞态，重跑绿） |
 | P5b 探针/handoff + `WM_TIMER` 翻译 | 未开始（`handoffProbeMain`、`EnumWindows` 钩子、`AGB_TEST_*` 归属拆分、`--ui-shot` 独立成文件） |
 
