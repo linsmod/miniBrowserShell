@@ -19,16 +19,11 @@
 #include "ui_chrome.h"
 #include "ui_event.h"     /* UiPointerEvent, UI_MOD_* */
 
-/* Win32 pointer message -> UiPointerEvent. This translation is the platform
- * layer's job (docs/task-platform-boundary.md, P3) and disappears with it:
- * nothing that consumes the event reads WM_* / MK_* itself.
- * `keys` is the MK_* mask from wParam, `alt` comes from GetKeyState (there is
- * no MK_ALT), `wheelDelta` the WM_MOUSEWHEEL delta. Coordinates must already be
- * client-relative: WM_MOUSEWHEEL carries screen coordinates, so the caller
- * converts before calling.
- * Returns 1 when the message produced an event. */
-int uiInputEventFromMouse(unsigned msg, unsigned keys, int alt, int x, int y,
-                          int wheelDelta, UiPointerEvent* out);
+/* UiPointerEvent -> UiMouseEvent, the shape ui_chrome and the widgets take
+ * (ui_widgets.h). Two business types, so nothing about the platform leaks;
+ * the mapping is here because this module already is the input adapter.
+ * Wheel and leave have no chrome meaning (returns 0). */
+int uiMouseEventFromPointer(const UiPointerEvent* in, UiMouseEvent* out);
 
 /* Where the event goes. */
 typedef enum {

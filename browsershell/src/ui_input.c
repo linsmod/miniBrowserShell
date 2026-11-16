@@ -1,57 +1,32 @@
 /*
- * ui_input.c - pointer messages become UiPointerEvent, and a point becomes a
- * target (see ui_input.h and docs/design-input-routing.md).
+ * ui_input.c - where a pointer event goes and which shape the chrome takes it
+ * in (see ui_input.h and docs/design-input-routing.md).
  *
- * This file is the platform adapter: it is the one ui_* module that reads WM_*
- * / MK_* constants. Everything it does with them is arithmetic, so the mapping
- * can be asserted in --ui-shot without a mouse.
+ * Pure logic only: the platform layer turns messages into UiPointerEvent
+ * (docs/task-platform-boundary.md, P3), and this file never sees a WM_*.
  */
-
-#include <windows.h>
 
 #include "ui_input.h"
 
-int uiInputEventFromMouse(unsigned msg, unsigned keys, int alt, int x, int y,
-                          int wheelDelta, UiPointerEvent* out)
+int uiMouseEventFromPointer(const UiPointerEvent* in, UiMouseEvent* out)
 {
-    int kind = UI_POINTER_NONE;
-    int button = 0;
-
-    if (!out)
+    if (!in || !out)
         return 0;
 
-    switch (msg) {
-    case WM_MOUSEMOVE:      kind = UI_POINTER_MOVE;   break;
-    case WM_LBUTTONDOWN:    kind = UI_POINTER_DOWN;   button = 1; break;
-    case WM_LBUTTONUP:      kind = UI_POINTER_UP;     button = 1; break;
-    case WM_LBUTTONDBLCLK:  kind = UI_POINTER_DBLCLK; button = 1; break;
-    case WM_RBUTTONDOWN:    kind = UI_POINTER_DOWN;   button = 2; break;
-    case WM_RBUTTONUP:      kind = UI_POINTER_UP;     button = 2; break;
-    case WM_RBUTTONDBLCLK:  kind = UI_POINTER_DBLCLK; button = 2; break;
-    case WM_MBUTTONDOWN:    kind = UI_POINTER_DOWN;   button = 3; break;
-    case WM_MBUTTONUP:      kind = UI_POINTER_UP;     button = 3; break;
-    case WM_MBUTTONDBLCLK:  kind = UI_POINTER_DBLCLK; button = 3; break;
-    case WM_MOUSEWHEEL:     kind = UI_POINTER_WHEEL;  break;
+    switch (in->kind) {
+    case UI_POINTER_MOVE:  out->type = UI_MOUSE_MOVE;  break;
+    case UI_POINTER_DOWN:  out->type = UI_MOUSE_DOWN;  break;
+    case UI_POINTER_UP:    out->type = UI_MOUSE_UP;    break;
+    case UI_POINTER_LEAVE: out->type = UI_MOUSE_LEAVE; break;
+
+    /* The chrome has nothing to say about a double click or the wheel; the
+     * page (and the tab strip, through the shell) handle those. */
     default:
         return 0;
     }
 
-    if (!out)
-        return 0;
-
-    out->kind = kind;
-    out->button = button;
-    out->mods = 0;
-    if (keys & MK_CONTROL)
-        out->mods |= UI_MOD_CTRL;
-    if (keys & MK_SHIFT)
-        out->mods |= UI_MOD_SHIFT;
-    if (alt)
-        out->mods |= UI_MOD_ALT;
-    out->x = x;
-    out->y = y;
-    out->wheel = (kind == UI_POINTER_WHEEL) ? wheelDelta / WHEEL_DELTA : 0;
-
+    out->x = in->x;
+    out->y = in->y;
     return 1;
 }
 

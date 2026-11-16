@@ -26,6 +26,14 @@
 #define UI_MOD_SHIFT 0x02u
 #define UI_MOD_ALT   0x04u
 
+/* Buttons held while the event was produced (not "the button this event is
+ * about": a move during a selection drag carries UI_BUTTON_LEFT). Same reason
+ * as the modifiers: the platform reads them off the message, the receivers
+ * never ask the keyboard or the OS. */
+#define UI_BUTTON_LEFT   0x01u
+#define UI_BUTTON_RIGHT  0x02u
+#define UI_BUTTON_MIDDLE 0x04u
+
 /* What a pointer message means. */
 typedef enum {
     UI_POINTER_NONE = 0,
@@ -33,15 +41,27 @@ typedef enum {
     UI_POINTER_DOWN,
     UI_POINTER_UP,
     UI_POINTER_DBLCLK,
-    UI_POINTER_WHEEL
+    UI_POINTER_WHEEL,
+    /* The pointer left the window (or the area that reports it): x, y are -1.
+     * The platform resolves a leave that never really left (crossing onto a
+     * child, a capture-driven non-client leave) into a MOVE at the cursor
+     * position, so this means "really gone". */
+    UI_POINTER_LEAVE
 } UiPointerKind;
 
 typedef struct {
-    int kind;      /* UiPointerKind */
-    int button;    /* 0 none, 1 left, 2 right, 3 middle */
-    unsigned mods; /* UI_MOD_* held at the time of the event */
-    int x, y;      /* shell client coordinates (device pixels) */
-    int wheel;     /* notches: positive is away from the user */
+    int kind;       /* UiPointerKind */
+    int button;     /* 0 none, 1 left, 2 right, 3 middle */
+    unsigned mods;  /* UI_MOD_* held at the time of the event */
+    unsigned held;  /* UI_BUTTON_* held at the time of the event */
+    int x, y;       /* shell client coordinates (device pixels) */
+    int wheel;      /* wheel delta as the platform delivered it: multiples of
+                     * 120 are one notch, positive is away from the user. Kept
+                     * in platform units (a precision touchpad reports 30) so
+                     * the page sees exactly what the OS sent. */
+    int nonclient;  /* 1 when it came from the non-client area (caption buttons,
+                     * which the chrome owns but a click elsewhere in the window
+                     * must not be confused with) */
 } UiPointerEvent;
 
 /* Business key codes: what the shortcut table and the text fields switch on.

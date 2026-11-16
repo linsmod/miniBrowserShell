@@ -344,6 +344,378 @@ static LRESULT platformNcHitTest(ShellPlatform* p, HWND hwnd, LPARAM lp)
     return HTCLIENT;
 }
 
+/* ------------------------------------------------------------------------- */
+/* pointer input (P3a)                                                       */
+/* ------------------------------------------------------------------------- */
+
+/* Message -> event. This is the one place in the tree that reads WM_MOUSE* and
+ * MK_*: above it (the shell, ui/) only UiPointerEvent exists. */
+static int platformPointerEvent(UINT message, unsigned keys, int x, int y,
+                                int wheelDelta, UiPointerEvent* out)
+{
+    int kind = UI_POINTER_NONE;
+    int button = 0;
+
+    if (!out)
+        return 0;
+
+    switch (message) {
+    case WM_MOUSEMOVE:      kind = UI_POINTER_MOVE;   break;
+    case WM_LBUTTONDOWN:    kind = UI_POINTER_DOWN;   button = 1; break;
+    case WM_LBUTTONUP:      kind = UI_POINTER_UP;     button = 1; break;
+    case WM_LBUTTONDBLCLK:  kind = UI_POINTER_DBLCLK; button = 1; break;
+    case WM_RBUTTONDOWN:    kind = UI_POINTER_DOWN;   button = 2; break;
+    case WM_RBUTTONUP:      kind = UI_POINTER_UP;     button = 2; break;
+    case WM_RBUTTONDBLCLK:  kind = UI_POINTER_DBLCLK; button = 2; break;
+    case WM_MBUTTONDOWN:    kind = UI_POINTER_DOWN;   button = 3; break;
+    case WM_MBUTTONUP:      kind = UI_POINTER_UP;     button = 3; break;
+    case WM_MBUTTONDBLCLK:  kind = UI_POINTER_DBLCLK; button = 3; break;
+    case WM_MOUSEWHEEL:     kind = UI_POINTER_WHEEL;  break;
+    default:
+        return 0;
+    }
+
+    out->kind = kind;
+    out->button = button;
+    out->mods = 0;
+    out->held = 0;
+    out->x = x;
+    out->y = y;
+    /* Raw delta, not notches: a precision touchpad reports 30 and the page has
+     * to see the same number the message carried. */
+    out->wheel = (kind == UI_POINTER_WHEEL) ? wheelDelta : 0;
+    out->nonclient = 0;
+
+    if (keys & MK_CONTROL)
+        out->mods |= UI_MOD_CTRL;
+    if (keys & MK_SHIFT)
+        out->mods |= UI_MOD_SHIFT;
+    if (GetKeyState(VK_MENU) & 0x8000)     /* there is no MK_ALT */
+        out->mods |= UI_MOD_ALT;
+
+    if (keys & MK_LBUTTON)
+        out->held |= UI_BUTTON_LEFT;
+    if (keys & MK_RBUTTON)
+        out->held |= UI_BUTTON_RIGHT;
+    if (keys & MK_MBUTTON)
+        out->held |= UI_BUTTON_MIDDLE;
+
+    return 1;
+}
+
+/* Events that did not come from a button message (leave resolutions): no
+ * modifiers or held buttons to report, the old mouse event had none either. */
+static void platformPointerFill(UiPointerEvent* event, int kind, int x, int y)
+{
+    memset(event, 0, sizeof(*event));
+    event->kind = kind;
+    event->x = x;
+    event->y = y;
+}
+
+/* Mouse tracking is per window: crossing from the chrome onto a child (or back
+ * out of it) posts WM_MOUSELEAVE to the window being left even though the
+ * pointer never left the client area. Clearing the hover there and re-setting
+ * it from the other window's first move repainted the pill twice (normal, then
+ * hover) - the edge/inside flash. So a "leave" that is still inside the client
+ * becomes a move at the current cursor position. */
+static int platformCursorInClient(HWND hwnd, int* x, int* y)
+{
+    POINT point;
+    RECT client;
+
+    if (!hwnd || !GetCursorPos(&point) || !ScreenToClient(hwnd, &point))
+        return 0;
+
+    if (!GetClientRect(hwnd, &client))
+        return 0;
+
+    if (point.x < client.left || point.y < client.top ||
+        point.x >= client.right || point.y >= client.bottom)
+        return 0;
+
+    if (x)
+        *x = point.x;
+    if (y)
+        *y = point.y;
+
+    return 1;
+}
+
+/* Same, but against the whole window including the custom caption strip: the
+ * window buttons live in the non-client area, so a capture-driven "leave"
+ * during a press must be judged against the window rect. */
+static int platformCursorInWindow(HWND hwnd, int* x, int* y)
+{
+    POINT point;
+    RECT window;
+
+    if (!hwnd || !GetCursorPos(&point) || !GetWindowRect(hwnd, &window))
+        return 0;
+
+    if (point.x < window.left || point.y < window.top ||
+        point.x >= window.right || point.y >= window.bottom)
+        return 0;
+
+    if (ScreenToClient(hwnd, &point)) {
+        if (x)
+            *x = point.x;
+        if (y)
+            *y = point.y;
+    }
+
+    return 1;
+}
+
+static void platformTrackMouse(HWND hwnd, DWORD flags)
+{
+    TRACKMOUSEEVENT track;
+
+    memset(&track, 0, sizeof(track));
+    track.cbSize = sizeof(track);
+    track.dwFlags = flags;
+    track.hwndTrack = hwnd;
+    TrackMouseEvent(&track);
+}
+
+static int platformDeliverPointer(ShellPlatform* p, HWND hwnd,
+                                 const UiPointerEvent* event)
+{
+    if (p->ops.pointer && p->ops.user)
+        return p->ops.pointer(p->ops.user, hwnd, event);
+
+    return 0;
+}
+
+/* Returns 1 when the message was consumed (the procedure skips DefWindowProc). */
+static int platformMouseMessage(ShellPlatform* p, HWND hwnd, UINT message,
+                                WPARAM wp, LPARAM lp)
+{
+    UiPointerEvent event;
+    int x = (int)(short)LOWORD(lp);
+    int y = (int)(short)HIWORD(lp);
+
+    switch (message) {
+    case WM_MOUSEMOVE:
+        if (!platformPointerEvent(message, (unsigned)wp, x, y, 0, &event))
+            return 0;
+
+        /* Every client move was consumed by the old procedure, whether or not
+         * the chrome changed anything. */
+        platformDeliverPointer(p, hwnd, &event);
+        platformTrackMouse(hwnd, TME_LEAVE);
+        return 1;
+
+    case WM_MOUSELEAVE:
+        if (platformCursorInClient(hwnd, &x, &y))
+            platformPointerFill(&event, UI_POINTER_MOVE, x, y);
+        else
+            platformPointerFill(&event, UI_POINTER_LEAVE, -1, -1);
+
+        platformDeliverPointer(p, hwnd, &event);
+        return 1;
+
+    case WM_NCMOUSEMOVE: {
+        POINT point;
+
+        point.x = x;
+        point.y = y;
+        ScreenToClient(hwnd, &point);
+
+        platformPointerFill(&event, UI_POINTER_MOVE, point.x, point.y);
+        platformDeliverPointer(p, hwnd, &event);
+        platformTrackMouse(hwnd, TME_LEAVE | TME_NONCLIENT);
+        return 1;
+    }
+
+    case WM_NCMOUSELEAVE:
+        /* While the capture is ours and the cursor is still over the window, a
+         * non-client leave only means "moved a pixel inside the button"; a real
+         * leave is the only one that clears the pressed state. */
+        if (GetCapture() == hwnd && platformCursorInWindow(hwnd, &x, &y))
+            platformPointerFill(&event, UI_POINTER_MOVE, x, y);
+        else
+            platformPointerFill(&event, UI_POINTER_LEAVE, -1, -1);
+
+        platformDeliverPointer(p, hwnd, &event);
+        return 1;
+
+    case WM_MOUSEWHEEL: {
+        POINT point;
+
+        /* The wheel carries screen coordinates. */
+        point.x = x;
+        point.y = y;
+        ScreenToClient(hwnd, &point);
+
+        if (!platformPointerEvent(message, (unsigned)LOWORD(wp), point.x,
+                                  point.y, GET_WHEEL_DELTA_WPARAM(wp), &event))
+            return 0;
+
+        return platformDeliverPointer(p, hwnd, &event);
+    }
+
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONUP:
+    case WM_LBUTTONDBLCLK:
+    case WM_RBUTTONDOWN:
+    case WM_RBUTTONUP:
+    case WM_RBUTTONDBLCLK:
+    case WM_MBUTTONDOWN:
+    case WM_MBUTTONUP:
+    case WM_MBUTTONDBLCLK:
+        if (!platformPointerEvent(message, (unsigned)wp, x, y, 0, &event))
+            return 0;
+
+        return platformDeliverPointer(p, hwnd, &event);
+
+    case WM_CAPTURECHANGED:
+        /* The shell held the pointer for a page drag; something else took it,
+         * so moves must stop being a drag. */
+        if ((HWND)lp != hwnd && p->ops.captureLost && p->ops.user)
+            p->ops.captureLost(p->ops.user);
+        return 1;
+
+    case WM_NCLBUTTONDOWN:
+        /* Chromium's HWNDMessageHandler::OnNCLButtonDown does exactly this for
+         * FrameMode::CUSTOM_DRAWN: turn the non-client press into a client
+         * press so the shell's button owns capture and the following
+         * button-up. Letting DefWindowProc handle it paints the classic
+         * pressed caption button over our glyph. */
+        if (wp == HTMINBUTTON || wp == HTMAXBUTTON || wp == HTCLOSE) {
+            POINT point;
+
+            point.x = x;
+            point.y = y;
+            ScreenToClient(hwnd, &point);
+
+            platformPointerFill(&event, UI_POINTER_DOWN, point.x, point.y);
+            event.button = 1;
+            event.nonclient = 1;
+            platformDeliverPointer(p, hwnd, &event);
+
+            SetCapture(hwnd);
+            SetFocus(hwnd);
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 1;
+        }
+        return 0;
+
+    case WM_NCLBUTTONDBLCLK:
+        /* Double-click on our buttons must not fall through to DefWindowProc
+         * (it would paint the classic pressed caption button again). The empty
+         * tab-strip space hit-tests as the caption so it can drag the window -
+         * but the OS would maximize there, which is not the tab host's to give
+         * away: swallow it too. */
+        if (wp == HTMINBUTTON || wp == HTMAXBUTTON || wp == HTCLOSE ||
+            wp == HTCAPTION)
+            return 1;
+        return 0;
+
+    default:
+        return 0;
+    }
+}
+
+/* The view ABI still speaks Win32 (agave_webview.h, ABI 3). Mapping the other
+ * way is this layer's too, so the shell only says "this event, for a view". */
+int platformPointerToView(const UiPointerEvent* event, PlatformViewPointer* out)
+{
+    unsigned keys = 0;
+
+    if (!event || !out)
+        return 0;
+
+    switch (event->kind) {
+    case UI_POINTER_MOVE:
+        out->msg = WM_MOUSEMOVE;
+        break;
+
+    case UI_POINTER_DOWN:
+        out->msg = event->button == 2 ? WM_RBUTTONDOWN
+                  : event->button == 3 ? WM_MBUTTONDOWN : WM_LBUTTONDOWN;
+        break;
+
+    case UI_POINTER_UP:
+        out->msg = event->button == 2 ? WM_RBUTTONUP
+                  : event->button == 3 ? WM_MBUTTONUP : WM_LBUTTONUP;
+        break;
+
+    case UI_POINTER_DBLCLK:
+        out->msg = event->button == 2 ? WM_RBUTTONDBLCLK
+                  : event->button == 3 ? WM_MBUTTONDBLCLK : WM_LBUTTONDBLCLK;
+        break;
+
+    case UI_POINTER_WHEEL:
+        out->msg = WM_MOUSEWHEEL;
+        break;
+
+    default:
+        return 0;   /* a leave is not something the view takes */
+    }
+
+    if (event->held & UI_BUTTON_LEFT)
+        keys |= MK_LBUTTON;
+    if (event->held & UI_BUTTON_RIGHT)
+        keys |= MK_RBUTTON;
+    if (event->held & UI_BUTTON_MIDDLE)
+        keys |= MK_MBUTTON;
+    if (event->mods & UI_MOD_CTRL)
+        keys |= MK_CONTROL;
+    if (event->mods & UI_MOD_SHIFT)
+        keys |= MK_SHIFT;
+
+    out->keys = keys;
+    out->wheel = (event->kind == UI_POINTER_WHEEL) ? event->wheel : 0;
+    return 1;
+}
+
+void platformClientToScreen(HWND hwnd, int* x, int* y)
+{
+    POINT point;
+
+    if (!hwnd || !x || !y)
+        return;
+
+    point.x = *x;
+    point.y = *y;
+
+    if (ClientToScreen(hwnd, &point)) {
+        *x = point.x;
+        *y = point.y;
+    }
+}
+
+/* Test capability, not test policy: posts the messages the OS would post, so a
+ * headless run exercises the same translation a real click does. */
+void platformWindowPostPointer(HWND hwnd, const UiPointerEvent* event)
+{
+    PlatformViewPointer view;
+    LPARAM at;
+    WPARAM wp;
+
+    if (!hwnd || !platformPointerToView(event, &view))
+        return;
+
+    at = MAKELPARAM((short)event->x, (short)event->y);
+    wp = (WPARAM)view.keys;
+
+    if (view.msg == WM_MOUSEWHEEL) {
+        POINT point;
+
+        point.x = event->x;
+        point.y = event->y;
+
+        if (!ClientToScreen(hwnd, &point))
+            return;
+
+        at = MAKELPARAM((short)point.x, (short)point.y);
+        wp = MAKEWPARAM(view.keys, (WORD)(short)view.wheel);   /* delta in HIWORD */
+    }
+
+    PostMessageA(hwnd, view.msg, wp, at);
+}
+
 void platformWindowApplyFrame(HWND hwnd)
 {
     int extended = shellOps()->prepare_frame(NULL, hwnd);
@@ -510,6 +882,31 @@ static LRESULT CALLBACK platformProc(HWND hwnd, UINT message, WPARAM wParam,
     case WM_ERASEBKGND:
         return 1;
 
+    /* Pointer input: translated here, the shell only sees UiPointerEvent
+     * (docs/task-platform-boundary.md, P3a). */
+    case WM_MOUSEMOVE:
+    case WM_MOUSELEAVE:
+    case WM_NCMOUSEMOVE:
+    case WM_NCMOUSELEAVE:
+    case WM_MOUSEWHEEL:
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONUP:
+    case WM_LBUTTONDBLCLK:
+    case WM_RBUTTONDOWN:
+    case WM_RBUTTONUP:
+    case WM_RBUTTONDBLCLK:
+    case WM_MBUTTONDOWN:
+    case WM_MBUTTONUP:
+    case WM_MBUTTONDBLCLK:
+    case WM_CAPTURECHANGED:
+    case WM_NCLBUTTONDOWN:
+    case WM_NCLBUTTONDBLCLK:
+        /* Consumed -> 0 (never DefWindowProc: it paints the classic caption
+         * button). Not consumed -> the default handling, as before. */
+        return platformMouseMessage(p, hwnd, message, wParam, lParam)
+                   ? 0
+                   : DefWindowProcA(hwnd, message, wParam, lParam);
+
     case WM_SIZE:
         if (p->ops.resize && p->ops.user) {
             RECT client;
@@ -635,6 +1032,17 @@ void platformWindowInvalidate(HWND hwnd)
 {
     if (hwnd)
         InvalidateRect(hwnd, NULL, FALSE);
+}
+
+void platformWindowCapture(HWND hwnd, int on)
+{
+    if (!hwnd)
+        return;
+
+    if (on)
+        SetCapture(hwnd);
+    else if (GetCapture() == hwnd)
+        ReleaseCapture();
 }
 
 void* platformWindowUser(HWND hwnd)

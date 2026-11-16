@@ -94,6 +94,9 @@ MiniShell 是 miniblink 132 的桌面浏览器外壳（`src/` 下的 `agave_webv
   `agave_webview_paint_to()` 把 DIB 交给壳，`paintShell` 按 `chrome->content` 合成
   （`paintPageLayer`）。输入不再走窗口：壳把自己收到的鼠标/键/IME 经
   `agave_webview_input_mouse/_key/_ime`（ABI 3）交给 view，`input_capture`（inspect）也在这条路径里。
+  鼠标这一半已经过平台层（`docs/task-platform-boundary.md` P3a）：`platform_win32.c` 把
+  `WM_MOUSE*` 翻成 `UiPointerEvent`，业务只见事件；view 仍然要吃 Win32 参数，所以
+  "事件→view 参数"也归平台（`platformPointerToView`）。键盘/IME 还是原来的消息路径（P3b/P4）。
   后端内部仍有一个 **message-only** 窗口（`MiniShellViewHost` 类，父 `HWND_MESSAGE`）接引擎投递的回调，
   它永远不可见。`AGB_TEST_FB_DUMP=<png>` 存 view 的 DIB，`AGB_TEST_SHELL_DUMP=<png>` 存合成后的壳背板。
 - **overlay 也是层，没有窗口**：查找条卡片、状态气泡、inspect 标记由 `paintOverlays()` 画在页面层

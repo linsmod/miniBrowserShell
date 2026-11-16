@@ -1650,6 +1650,34 @@ static int shellCursorClient(HWND hwnd, POINT* point)
     return ScreenToClient(hwnd, point) ? 1 : 0;
 }
 
+/* Headless input for the AGB_TEST_* hooks (test capability, not test policy):
+ * the platform posts the messages the OS would post, so the same translation a
+ * real click goes through runs, and this file names no WM_*. */
+static void shellTestPointer(HWND hwnd, int kind, int button, unsigned held,
+                             int x, int y)
+{
+    UiPointerEvent event;
+
+    if (!hwnd)
+        return;
+
+    memset(&event, 0, sizeof(event));
+    event.kind = kind;
+    event.button = button;
+    event.held = held;
+    event.x = x;
+    event.y = y;
+    platformWindowPostPointer(hwnd, &event);
+}
+
+/* What a click is on the wire: move, press, release. */
+static void shellTestClick(HWND hwnd, int x, int y)
+{
+    shellTestPointer(hwnd, UI_POINTER_MOVE, 0, 0, x, y);
+    shellTestPointer(hwnd, UI_POINTER_DOWN, 1, UI_BUTTON_LEFT, x, y);
+    shellTestPointer(hwnd, UI_POINTER_UP, 1, 0, x, y);
+}
+
 /* 1 when the pointer is over a tab's close chip right now. The close slide is
  * armed from this, not from the command that closed the tab: a middle click on
  * the tab body or Ctrl+W must keep the normal relayout. */
@@ -3891,15 +3919,14 @@ static void pageMenuDone(void* ctx, int choice)
     if (choice == UI_MENU_REOPEN) {
         HWND target = menuCtx->viewHwnd ? menuCtx->viewHwnd : g_hwnd;
         POINT reopen;
-        LPARAM at;
 
         uiMenuHostReopenPoint(&reopen);
         ScreenToClient(target, &reopen);
-        at = MAKELPARAM((short)reopen.x, (short)reopen.y);
 
         agbLog(AGB_LOG_SHELL, "context menu re-open at %d,%d", reopen.x, reopen.y);
-        PostMessageA(target, WM_RBUTTONDOWN, MK_RBUTTON, at);
-        PostMessageA(target, WM_RBUTTONUP, 0, at);
+        shellTestPointer(target, UI_POINTER_DOWN, 2, UI_BUTTON_RIGHT, reopen.x,
+                         reopen.y);
+        shellTestPointer(target, UI_POINTER_UP, 2, 0, reopen.x, reopen.y);
         return;
     }
 
@@ -5356,22 +5383,17 @@ static void menuTestOpen(void)
 static void tabSearchClickTest(void)
 {
     UiRect button;
-    LPARAM at;
 
     if (!g_cur || !g_hwnd)
         return;
 
     button = CHROME->tabstrip.search;
-    at = MAKELPARAM((short)(button.x + button.w / 2),
-                    (short)(button.y + button.h / 2));
 
     agbLog(AGB_LOG_SHELL, "test: click tab search at %d,%d (%dx%d) (pid=%lu)",
            button.x + button.w / 2, button.y + button.h / 2, button.w, button.h,
            (unsigned long)GetCurrentProcessId());
 
-    PostMessageA(g_hwnd, WM_MOUSEMOVE, 0, at);
-    PostMessageA(g_hwnd, WM_LBUTTONDOWN, MK_LBUTTON, at);
-    PostMessageA(g_hwnd, WM_LBUTTONUP, 0, at);
+    shellTestClick(g_hwnd, button.x + button.w / 2, button.y + button.h / 2);
 }
 
 static void forwardActive(const char* source){
@@ -5558,26 +5580,26 @@ static void doFind(int forward)
 
 /* Mouse over the find field: place the caret (the same nested-pump reason as
  * addressFieldMouse). */
-static int findFieldMouse(ShellWindow* win, LPARAM lParam)
+static int findFieldMouse(ShellWindow* win, const UiPointerEvent* event)
 {
-    POINT point;
     UiRect field;
     UiRect box;
 
-    if (!win || !win->findActive || !g_findVisible)
+    if (!win || !win->findActive || !g_findVisible || !event)
+        return 0;
+
+    if (event->kind != UI_POINTER_DOWN || event->button != 1)
         return 0;
 
     field = CHROME->findbar.field;
-    point.x = (int)(short)LOWORD(lParam);
-    point.y = (int)(short)HIWORD(lParam);
 
-    if (!uiRectContains(field, point.x, point.y))
+    if (!uiRectContains(field, event->x, event->y))
         return 0;
 
     box = CHROME->findbar.edit;
     uiTextEditClick(&win->findField, &CHROME->theme, CHROME->theme.font_ui,
-                    point.x - box.x + win->findField.scroll_x,
-                    (GetKeyState(VK_SHIFT) & 0x8000) != 0);
+                    event->x - box.x + win->findField.scroll_x,
+                    (event->mods & UI_MOD_SHIFT) != 0);
     invalidateFindOverlay();
     return 1;
 }
@@ -6759,34 +6781,43 @@ static unsigned shellModifiers(void)
     return mods;
 }
 
+/* Business mods (UiPointerEvent/UiKeyEvent) -> the view ABI's mod bits. The
+ * view is an engine adapter and speaks its own dialect; this is the only place
+ * the two meet. */
+static unsigned pageMods(unsigned ui_mods)
+{
+    unsigned mods = 0;
+
+    if (ui_mods & UI_MOD_CTRL) mods |= AGW_MOD_CTRL;
+    if (ui_mods & UI_MOD_SHIFT) mods |= AGW_MOD_SHIFT;
+    if (ui_mods & UI_MOD_ALT) mods |= AGW_MOD_ALT;
+
+    return mods;
+}
+
 /* Set while the page owns the pointer (a press landed inside it). A selection
  * drag keeps receiving moves after it leaves the content rect; without a page
  * window there is no window capture to provide that. */
 static int g_pagePointer;
 
-static int pageForwardMouse(UINT message, WPARAM wp, LPARAM lp, HWND hwnd)
+/* Returns 1 when the page consumed the event. The decision is business ("is
+ * this inside the page, or a drag that started there"); the shape the view API
+ * needs comes from the platform (platformPointerToView). */
+static int pageForwardPointer(const UiPointerEvent* event)
 {
     Tab* tab = &g_tabs[g_activeTab];
-    POINT point;
+    PlatformViewPointer view;
     int px = 0;
     int py = 0;
-    int wheel = 0;
     int inside;
 
-    if (!g_cur || !pageInputActive())
+    if (!g_cur || !pageInputActive() || !event)
         return 0;
 
-    point.x = (int)(short)LOWORD(lp);
-    point.y = (int)(short)HIWORD(lp);
+    if (!platformPointerToView(event, &view))
+        return 0;
 
-    if (message == WM_MOUSEWHEEL) {
-        if (!ScreenToClient(hwnd, &point))
-            return 0;
-
-        wheel = GET_WHEEL_DELTA_WPARAM(wp);
-    }
-
-    inside = pageInputPoint(point.x, point.y, &px, &py);
+    inside = pageInputPoint(event->x, event->y, &px, &py);
 
     if (!inside) {
         if (!g_pagePointer)
@@ -6794,33 +6825,32 @@ static int pageForwardMouse(UINT message, WPARAM wp, LPARAM lp, HWND hwnd)
 
         /* Keep page-local coordinates (they can be negative): the engine's own
          * window did the same while a button was down. */
-        px = point.x - CHROME->content.x;
-        py = point.y - CHROME->content.y;
+        px = event->x - CHROME->content.x;
+        py = event->y - CHROME->content.y;
     }
 
-    if (message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK ||
-        message == WM_MBUTTONDOWN) {
-        g_pagePointer = 1;
-        /* The page is not a window, so the shell has to hold the pointer for
-         * it: a selection drag keeps delivering moves after it leaves the
-         * window, exactly like a page window's own capture did. */
-        SetCapture(hwnd);
+    if (event->kind == UI_POINTER_DOWN ||
+        event->kind == UI_POINTER_DBLCLK) {
+        if (event->button == 1 || event->button == 3) {
+            g_pagePointer = 1;
+            /* The page is not a window, so the shell has to hold the pointer
+             * for it: a selection drag keeps delivering moves after it leaves
+             * the window, exactly like a page window's own capture did. */
+            platformWindowCapture(g_cur->hwnd, 1);
+        }
     }
 
-    agave_webview_input_mouse(tab->view, message, px, py, (unsigned)wp,
-                              shellModifiers(), wheel);
+    agave_webview_input_mouse(tab->view, view.msg, px, py, view.keys,
+                              pageMods(event->mods), view.wheel);
 
-    if (message == WM_LBUTTONUP || message == WM_MBUTTONUP ||
-        message == WM_RBUTTONUP) {
+    if (event->kind == UI_POINTER_UP) {
         g_pagePointer = 0;
-
-        if (GetCapture() == hwnd)
-            ReleaseCapture();
+        platformWindowCapture(g_cur->hwnd, 0);
     }
 
     if (getenv("AGB_TEST_PAGE_INPUT")) {
         agbLog(AGB_LOG_SHELL, "page input: mouse msg=0x%x %d,%d wheel=%d (pid=%lu)",
-               (unsigned)message, px, py, wheel,
+               view.msg, px, py, view.wheel,
                (unsigned long)GetCurrentProcessId());
     }
 
@@ -6906,61 +6936,6 @@ static void enterFindRingPart(int part)
 
     invalidateChromeDirty(g_hwnd);
     invalidateFindOverlay();
-}
-
-/* Mouse tracking is per window: crossing from the chrome onto the native EDIT
- * (or back out of it) posts WM_MOUSELEAVE to the window being left even though
- * the pointer never left the pill. Clearing the hover there and re-setting it
- * from the other window's first WM_MOUSEMOVE repainted the pill twice (normal,
- * then hover), which showed up as a flash on the edge/inside boundary. So a
- * "leave" that is still inside the shell client is turned into a move at the
- * current cursor position - the hover then simply never changes. */
-static int cursorInClient(HWND hwnd, int* x, int* y)
-{
-    POINT point;
-    RECT client;
-
-    if (!hwnd || !GetCursorPos(&point) || !ScreenToClient(hwnd, &point))
-        return 0;
-
-    if (!GetClientRect(hwnd, &client))
-        return 0;
-
-    if (point.x < client.left || point.y < client.top ||
-        point.x >= client.right || point.y >= client.bottom)
-        return 0;
-
-    if (x)
-        *x = point.x;
-    if (y)
-        *y = point.y;
-
-    return 1;
-}
-
-/* Same, but the whole window including the custom caption strip: the window
- * buttons live in the non-client area, so a capture-driven "leave" during a
- * press must be judged against the window rect, not the client rect. */
-static int cursorInWindow(HWND hwnd, int* x, int* y)
-{
-    POINT point;
-    RECT window;
-
-    if (!hwnd || !GetCursorPos(&point) || !GetWindowRect(hwnd, &window))
-        return 0;
-
-    if (point.x < window.left || point.y < window.top ||
-        point.x >= window.right || point.y >= window.bottom)
-        return 0;
-
-    if (ScreenToClient(hwnd, &point)) {
-        if (x)
-            *x = point.x;
-        if (y)
-            *y = point.y;
-    }
-
-    return 1;
 }
 
 /* The address and find fields are native EDITs: mouse moves over the text go to
@@ -7244,26 +7219,23 @@ static void addressFieldRepaint(ShellWindow* win)
  * straight to this window proc (issues/ui-edit-focus-deadlock.md), so a click
  * during a load never placed the caret and dragging never selected. Returns 1
  * when the message was consumed by the field. */
-static int addressFieldMouse(ShellWindow* win, UINT message, LPARAM lParam)
+static int addressFieldMouse(ShellWindow* win, const UiPointerEvent* event)
 {
-    POINT point;
     UiRect box;
 
-    if (!win || !win->addressActive)
+    if (!win || !win->addressActive || !event)
         return 0;
 
-    box = CHROME->toolbar.edit;
-    point.x = (int)(short)LOWORD(lParam);
-    point.y = (int)(short)HIWORD(lParam);
+    if (event->kind == UI_POINTER_DOWN && event->button == 1) {
+        box = CHROME->toolbar.edit;
 
-    if (message == WM_LBUTTONDOWN) {
-        if (uiRectContains(CHROME->toolbar.address, point.x, point.y)) {
+        if (uiRectContains(CHROME->toolbar.address, event->x, event->y)) {
             uiTextEditClick(&win->addressEdit, &CHROME->theme,
                             CHROME->theme.font_address,
-                            point.x - box.x + win->addressEdit.scroll_x,
-                            (GetKeyState(VK_SHIFT) & 0x8000) != 0);
+                            event->x - box.x + win->addressEdit.scroll_x,
+                            (event->mods & UI_MOD_SHIFT) != 0);
             win->addressDragging = 1;
-            SetCapture(win->hwnd);
+            platformWindowCapture(win->hwnd, 1);
             InvalidateRect(win->hwnd, &CHROME->toolbar.address, FALSE);
             return 1;
         }
@@ -7273,17 +7245,18 @@ static int addressFieldMouse(ShellWindow* win, UINT message, LPARAM lParam)
         return 0;
     }
 
-    if (message == WM_MOUSEMOVE && win->addressDragging) {
+    if (event->kind == UI_POINTER_MOVE && win->addressDragging) {
+        box = CHROME->toolbar.edit;
         uiTextEditDrag(&win->addressEdit, &CHROME->theme,
                        CHROME->theme.font_address,
-                       point.x - box.x + win->addressEdit.scroll_x);
+                       event->x - box.x + win->addressEdit.scroll_x);
         InvalidateRect(win->hwnd, &CHROME->toolbar.address, FALSE);
         return 1;
     }
 
-    if (message == WM_LBUTTONUP && win->addressDragging) {
+    if (event->kind == UI_POINTER_UP && win->addressDragging) {
         win->addressDragging = 0;
-        ReleaseCapture();
+        platformWindowCapture(win->hwnd, 0);
         return 1;
     }
 
@@ -7329,8 +7302,7 @@ static void closeAddressField(ShellWindow* win)
 
     if (win->addressDragging) {
         win->addressDragging = 0;
-        if (GetCapture() == win->hwnd)
-            ReleaseCapture();
+        platformWindowCapture(win->hwnd, 0);
     }
 
     uiTextEditSetComposition(&win->addressEdit, NULL);
@@ -7746,31 +7718,9 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
             return 0;
     }
 
-    /* The offscreen address/find fields take their *mouse* here for the same
-     * reason as their keys: the engine's nested pumps dispatch straight to this
-     * window proc, so the WinMain loop (where this used to live) never sees
-     * them and a click during a load never placed the caret. */
-    if (g_cur && (message == WM_LBUTTONDOWN || message == WM_MOUSEMOVE ||
-                  message == WM_LBUTTONUP)) {
-        if (addressFieldMouse(g_cur, message, lParam))
-            return 0;
-
-        if (message == WM_LBUTTONDOWN && findFieldMouse(g_cur, lParam))
-            return 0;
-    }
-
-    /* B7 P2: the shell owns the window, so the page region's input is forwarded
-     * to the view (surface stack and chrome keep the paths below; the two
-     * regions do not overlap). Reachable before P2b.3 through the test hook. */
-    if (g_cur && (message == WM_MOUSEMOVE || message == WM_LBUTTONDOWN ||
-                  message == WM_LBUTTONUP || message == WM_LBUTTONDBLCLK ||
-                  message == WM_RBUTTONDOWN || message == WM_RBUTTONUP ||
-                  message == WM_RBUTTONDBLCLK || message == WM_MBUTTONDOWN ||
-                  message == WM_MBUTTONUP || message == WM_MBUTTONDBLCLK ||
-                  message == WM_MOUSEWHEEL)) {
-        if (pageForwardMouse(message, wParam, lParam, hwnd))
-            return 0;
-    }
+    /* Pointer input does not arrive here any more: the platform translates it
+     * into UiPointerEvent and calls shellPointer (P3a). The order it runs in
+     * (address field, find field, page, chrome) is documented there. */
 
     if (g_cur && (message == WM_KEYDOWN || message == WM_KEYUP ||
                   message == WM_SYSKEYDOWN || message == WM_SYSKEYUP ||
@@ -7894,14 +7844,6 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
         }
         break;
 
-    case WM_CAPTURECHANGED:
-        /* The shell holds the pointer while a press that started on the page is
-         * down (there is no page window to capture it). If something else takes
-         * the capture, stop treating moves as a drag. */
-        if ((HWND)lParam != hwnd)
-            g_pagePointer = 0;
-        return 0;
-
     case WM_TIMER:
         if (wParam == TEST_TAB_SEARCH_TIMER) {
             KillTimer(hwnd, TEST_TAB_SEARCH_TIMER);
@@ -7941,21 +7883,16 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
 
         if (wParam == TEST_PAGE_INPUT_TIMER) {
             UiRect content = CHROME->content;
-            LPARAM at;
+            int x = content.x + content.w / 2;
+            int y = content.y + content.h / 2;
             const char* keys = g_testPageKeys;
 
             KillTimer(hwnd, TEST_PAGE_INPUT_TIMER);
 
-            at = MAKELPARAM((short)(content.x + content.w / 2),
-                            (short)(content.y + content.h / 2));
-
-            agbLog(AGB_LOG_SHELL, "test: page click at %d,%d (pid=%lu)",
-                   (int)(short)LOWORD(at), (int)(short)HIWORD(at),
+            agbLog(AGB_LOG_SHELL, "test: page click at %d,%d (pid=%lu)", x, y,
                    (unsigned long)GetCurrentProcessId());
 
-            PostMessageA(hwnd, WM_MOUSEMOVE, 0, at);
-            PostMessageA(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, at);
-            PostMessageA(hwnd, WM_LBUTTONUP, 0, at);
+            shellTestClick(hwnd, x, y);
 
             for (; keys && *keys; ++keys)
                 PostMessageA(hwnd, WM_CHAR, (WPARAM)(unsigned char)*keys, 1);
@@ -8153,11 +8090,8 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
              * instead of replacing the selected URL. */
             if (getenv("AGB_TEST_UI_EDIT_CLICK")) {
                 UiRect pill = CHROME->toolbar.address;
-                LPARAM at = MAKELPARAM(pill.x + pill.w - 60, pill.y + pill.h / 2);
 
-                PostMessageA(hwnd, WM_MOUSEMOVE, 0, at);
-                PostMessageA(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, at);
-                PostMessageA(hwnd, WM_LBUTTONUP, 0, at);
+                shellTestClick(hwnd, pill.x + pill.w - 60, pill.y + pill.h / 2);
             }
 
             /* AGB_TEST_UI_EDIT_COMPOSE=<ascii>: drive the composition path the
@@ -8185,18 +8119,16 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
                 int x1 = pill.x + pill.w - 20;
                 int step;
 
-                PostMessageA(hwnd, WM_MOUSEMOVE, 0, MAKELPARAM((short)x0, (short)y));
-                PostMessageA(hwnd, WM_LBUTTONDOWN, MK_LBUTTON,
-                             MAKELPARAM((short)x0, (short)y));
+                shellTestPointer(hwnd, UI_POINTER_MOVE, 0, 0, x0, y);
+                shellTestPointer(hwnd, UI_POINTER_DOWN, 1, UI_BUTTON_LEFT, x0, y);
 
                 for (step = 1; step <= 12; ++step) {
                     int x = x0 + (x1 - x0) * step / 12;
 
-                    PostMessageA(hwnd, WM_MOUSEMOVE, MK_LBUTTON,
-                                 MAKELPARAM((short)x, (short)y));
+                    shellTestPointer(hwnd, UI_POINTER_MOVE, 0, UI_BUTTON_LEFT, x, y);
                 }
 
-                PostMessageA(hwnd, WM_LBUTTONUP, 0, MAKELPARAM((short)x1, (short)y));
+                shellTestPointer(hwnd, UI_POINTER_UP, 1, 0, x1, y);
                 agbLog(AGB_LOG_SHELL, "test: address drag %d->%d (pid=%lu)", x0, x1,
                        (unsigned long)GetCurrentProcessId());
             }
@@ -8222,230 +8154,11 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
             g_testCursor.y = host.y + host.h + 30;
             agbLog(AGB_LOG_SHELL, "test: fake cursor leaves the tab strip %d,%d",
                    g_testCursor.x, g_testCursor.y);
-            PostMessageA(hwnd, WM_MOUSEMOVE, 0,
-                         MAKELPARAM(g_testCursor.x, g_testCursor.y));
+            shellTestPointer(hwnd, UI_POINTER_MOVE, 0, 0, g_testCursor.x,
+                             g_testCursor.y);
             return 0;
         }
         break;
-
-    case WM_MOUSEMOVE: {
-        UiMouseEvent event;
-        TRACKMOUSEEVENT track;
-
-        shellCheckCloseSlide(hwnd);
-
-        event.type = UI_MOUSE_MOVE;
-        event.x = (short)LOWORD(lParam);
-        event.y = (short)HIWORD(lParam);
-        uiChromeStamp(CHROME, (unsigned)GetTickCount64());
-        uiChromeMouse(CHROME, &event);
-        armChromeAnimation(hwnd);
-        invalidateChromeDirty(hwnd);
-
-        memset(&track, 0, sizeof(track));
-        track.cbSize = sizeof(track);
-        track.dwFlags = TME_LEAVE;
-        track.hwndTrack = hwnd;
-        TrackMouseEvent(&track);
-
-        return 0;
-    }
-
-    case WM_MOUSELEAVE: {
-        UiMouseEvent event;
-
-        shellCheckCloseSlide(hwnd);
-
-        /* The pointer may only have moved onto a child (the native EDIT keeps
-         * its pill hovered). If the cursor is still inside the shell, report a
-         * move at that point instead of clearing the hover: clearing it here
-         * and letting the EDIT's forwarded move set it again repainted the pill
-         * twice (normal, then hover) - the edge/inside flash. */
-        if (cursorInClient(hwnd, &event.x, &event.y)) {
-            event.type = UI_MOUSE_MOVE;
-        } else {
-            event.type = UI_MOUSE_LEAVE;
-            event.x = -1;
-            event.y = -1;
-        }
-
-        uiChromeStamp(CHROME, (unsigned)GetTickCount64());
-        uiChromeMouse(CHROME, &event);
-        armChromeAnimation(hwnd);
-        invalidateChromeDirty(hwnd);
-        /* Leaving the window clears the hover; the native field keeps its own
-         * background, so it needs the repaint even when the dirty region does
-         * not reach the pill. */
-        syncFieldBackgrounds();
-        return 0;
-    }
-
-    case WM_NCMOUSEMOVE: {
-        POINT point = { (short)LOWORD(lParam), (short)HIWORD(lParam) };
-        UiMouseEvent event;
-        TRACKMOUSEEVENT track;
-
-        ScreenToClient(hwnd, &point);
-        event.type = UI_MOUSE_MOVE;
-        event.x = point.x;
-        event.y = point.y;
-        uiChromeStamp(CHROME, (unsigned)GetTickCount64());
-        uiChromeMouse(CHROME, &event);
-        armChromeAnimation(hwnd);
-        invalidateChromeDirty(hwnd);
-
-        memset(&track, 0, sizeof(track));
-        track.cbSize = sizeof(track);
-        track.dwFlags = TME_LEAVE | TME_NONCLIENT;
-        track.hwndTrack = hwnd;
-        TrackMouseEvent(&track);
-
-        return 0;
-    }
-
-    case WM_NCMOUSELEAVE: {
-        UiMouseEvent event;
-
-        /* A caption-button press is turned into a client press with capture
-         * (see WM_NCLBUTTONDOWN).  While captured, Windows reports the pointer
-         * leaving the *non-client* area as soon as it moves a single pixel inside
-         * the button - and a LEAVE here resets every pressed window button, so
-         * "press, nudge the mouse, release" never fired.  While the capture is
-         * ours and the cursor is still over the window, report a move at the
-         * current point; only a real exit is a leave. */
-        if (GetCapture() == hwnd && cursorInWindow(hwnd, &event.x, &event.y)) {
-            event.type = UI_MOUSE_MOVE;
-        } else {
-            event.type = UI_MOUSE_LEAVE;
-            event.x = -1;
-            event.y = -1;
-        }
-
-        uiChromeStamp(CHROME, (unsigned)GetTickCount64());
-        uiChromeMouse(CHROME, &event);
-        armChromeAnimation(hwnd);
-        invalidateChromeDirty(hwnd);
-        return 0;
-    }
-
-    case WM_NCLBUTTONDOWN: {
-        /* Chromium's HWNDMessageHandler::OnNCLButtonDown does exactly this for
-         * FrameMode::CUSTOM_DRAWN: turn the non-client press into a client
-         * press so our button owns capture and the subsequent WM_LBUTTONUP.
-         * Letting DefWindowProc handle it paints the classic pressed caption
-         * button over our glyph (the offset white square in the bug report). */
-        if (wParam == HTMINBUTTON || wParam == HTMAXBUTTON || wParam == HTCLOSE) {
-            POINT point = { (short)LOWORD(lParam), (short)HIWORD(lParam) };
-            UiMouseEvent event;
-
-            /* Pressing a caption button is a click outside the page. */
-            releasePageFocus();
-            g_focusOwner = FOCUS_CHROME;
-            uiChromeFocusClear(CHROME);
-
-            ScreenToClient(hwnd, &point);
-            event.type = UI_MOUSE_DOWN;
-            event.x = point.x;
-            event.y = point.y;
-            uiChromeStamp(CHROME, (unsigned)GetTickCount64());
-        uiChromeMouse(CHROME, &event);
-        armChromeAnimation(hwnd);
-
-            SetCapture(hwnd);
-            SetFocus(hwnd);
-            InvalidateRect(hwnd, NULL, FALSE);
-            return 0;
-        }
-        break;
-    }
-
-    case WM_NCLBUTTONDBLCLK:
-        /* Double-click on our buttons must not fall through to DefWindowProc
-         * (it would paint the classic pressed caption button again). The empty
-         * tab-strip space hit-tests as the caption so it can drag the window -
-         * but that also means the OS would maximize on a double-click there,
-         * which is not the tab host's to give away: swallow it too. */
-        if (wParam == HTMINBUTTON || wParam == HTMAXBUTTON || wParam == HTCLOSE ||
-            wParam == HTCAPTION)
-            return 0;
-        break;
-
-    case WM_LBUTTONDOWN: {
-        UiMouseEvent event;
-
-        /* A click takes the keyboard back from the tab-stop ring and from the
-         * page: only one of them may believe it owns the keyboard. */
-        uiChromeFocusClear(CHROME);
-        releasePageFocus();
-        g_focusOwner = FOCUS_CHROME;
-
-        event.type = UI_MOUSE_DOWN;
-        event.x = (short)LOWORD(lParam);
-        event.y = (short)HIWORD(lParam);
-
-        uiChromeStamp(CHROME, (unsigned)GetTickCount64());
-
-        if (uiChromeMouse(CHROME, &event)) {
-            armChromeAnimation(hwnd);
-            invalidateChromeDirty(hwnd);
-            SetCapture(hwnd);
-            return 0;
-        }
-        break;
-    }
-
-    case WM_LBUTTONUP: {
-        UiMouseEvent event;
-
-        event.type = UI_MOUSE_UP;
-        event.x = (short)LOWORD(lParam);
-        event.y = (short)HIWORD(lParam);
-
-        if (GetCapture() == hwnd)
-            ReleaseCapture();
-
-        uiChromeStamp(CHROME, (unsigned)GetTickCount64());
-        uiChromeMouse(CHROME, &event);
-        armChromeAnimation(hwnd);
-        invalidateChromeDirty(hwnd);
-        return 0;
-    }
-
-    /* Middle click closes the tab under the pointer, like Chrome. The engine
-     * only ever sees clicks that land on the page, so this lives in the shell's
-     * own tab strip (uiChromeTabAt also answers for the close chip). */
-    case WM_MBUTTONUP: {
-        int index = uiChromeTabAt(CHROME, (short)LOWORD(lParam), (short)HIWORD(lParam));
-
-        if (index >= 0) {
-            agbLog(AGB_LOG_SHELL, "middle click closes tab index=%d", index);
-            closeTab(index);
-            return 0;
-        }
-        break;
-    }
-
-    /* Right click on a tab opens the tab strip's own menu. The page's menu never
-     * applies to the chrome, and a right click anywhere else in the chrome keeps
-     * whatever the default handler does. The menu acts on the tab under the
-     * pointer, which is not necessarily the active one (Chrome behaves the same
-     * way: the row you right clicked is the row the commands hit). */
-    case WM_RBUTTONUP: {
-        int index = uiChromeTabAt(CHROME, (short)LOWORD(lParam), (short)HIWORD(lParam));
-
-        if (index >= 0) {
-            POINT point;
-
-            point.x = (short)LOWORD(lParam);
-            point.y = (short)HIWORD(lParam);
-            ClientToScreen(hwnd, &point);
-
-            agbLog(AGB_LOG_SHELL, "right click on tab index=%d", index);
-            showTabMenu(index, point.x, point.y);
-            return 0;
-        }
-        break;
-    }
 
     case WM_SETCURSOR:
         if (LOWORD(lParam) == HTCLIENT && g_cur) {            POINT point;
@@ -8603,6 +8316,169 @@ static void shellMove(void* user, HWND hwnd)
     g_cur = previous;
 }
 
+/* Pointer input (platform_win32.h, P3a): the platform has already turned the
+ * message into a UiPointerEvent, this decides where it goes, in the order the
+ * separate windows used to produce it:
+ *
+ *   address field -> find field -> page -> chrome
+ *
+ * Returns 1 when the shell consumed it (the platform then skips
+ * DefWindowProc, exactly like the old window procedure did). */
+static int shellPointer(void* user, HWND hwnd, const UiPointerEvent* event)
+{
+    ShellWindow* previous = g_cur;
+    ShellWindow* win = (ShellWindow*)user;
+    UiMouseEvent chromeEvent;
+    int consumed = 0;
+
+    if (win) {
+        win->hwnd = hwnd;
+        g_cur = win;
+    }
+
+    if (!g_cur || !event) {
+        g_cur = previous;
+        return 0;
+    }
+
+    /* A caption-button press (the platform marks non-client presses) is a click
+     * in the chrome and nowhere else: the address field must not close and the
+     * page must not see it. */
+    if (!event->nonclient) {
+        /* The offscreen address/find fields take their *mouse* here for the
+         * same reason as their keys: the engine's nested pumps dispatch
+         * straight to this window procedure, so the WinMain loop never sees
+         * them and a click during a load never placed the caret. */
+        if (addressFieldMouse(g_cur, event)) {
+            g_cur = previous;
+            return 1;
+        }
+
+        if (findFieldMouse(g_cur, event)) {
+            g_cur = previous;
+            return 1;
+        }
+
+        /* B7 P2: the page is a layer, so its region's input is forwarded to the
+         * view (the chrome keeps the paths below; the regions do not overlap). */
+        if (pageForwardPointer(event)) {
+            g_cur = previous;
+            return 1;
+        }
+    }
+
+    switch (event->kind) {
+    case UI_POINTER_MOVE:
+        shellCheckCloseSlide(hwnd);
+
+        if (uiMouseEventFromPointer(event, &chromeEvent)) {
+            uiChromeStamp(CHROME, (unsigned)GetTickCount64());
+            uiChromeMouse(CHROME, &chromeEvent);
+            armChromeAnimation(hwnd);
+            invalidateChromeDirty(hwnd);
+        }
+
+        consumed = 1;
+        break;
+
+    case UI_POINTER_LEAVE:
+        shellCheckCloseSlide(hwnd);
+
+        if (uiMouseEventFromPointer(event, &chromeEvent)) {
+            uiChromeStamp(CHROME, (unsigned)GetTickCount64());
+            uiChromeMouse(CHROME, &chromeEvent);
+            armChromeAnimation(hwnd);
+            invalidateChromeDirty(hwnd);
+        }
+
+        /* Leaving the window clears the hover; the field keeps its own
+         * background, so it needs the repaint even when the dirty region does
+         * not reach the pill. */
+        syncFieldBackgrounds();
+        consumed = 1;
+        break;
+
+    case UI_POINTER_DOWN:
+        if (event->button == 1) {
+            /* A click takes the keyboard back from the tab-stop ring and from
+             * the page: only one of them may believe it owns the keyboard. */
+            uiChromeFocusClear(CHROME);
+            releasePageFocus();
+            g_focusOwner = FOCUS_CHROME;
+
+            if (uiMouseEventFromPointer(event, &chromeEvent)) {
+                uiChromeStamp(CHROME, (unsigned)GetTickCount64());
+
+                if (uiChromeMouse(CHROME, &chromeEvent)) {
+                    armChromeAnimation(hwnd);
+                    invalidateChromeDirty(hwnd);
+                    platformWindowCapture(hwnd, 1);
+                    consumed = 1;
+                }
+            }
+        }
+        break;
+
+    case UI_POINTER_UP:
+        if (event->button == 1) {
+            platformWindowCapture(hwnd, 0);
+
+            if (uiMouseEventFromPointer(event, &chromeEvent)) {
+                uiChromeStamp(CHROME, (unsigned)GetTickCount64());
+                uiChromeMouse(CHROME, &chromeEvent);
+                armChromeAnimation(hwnd);
+                invalidateChromeDirty(hwnd);
+            }
+
+            consumed = 1;
+        } else if (event->button == 3) {
+            /* Middle click closes the tab under the pointer, like Chrome. The
+             * engine only ever sees clicks that land on the page, so this lives
+             * in the shell's own tab strip (uiChromeTabAt answers for the close
+             * chip too). */
+            int index = uiChromeTabAt(CHROME, event->x, event->y);
+
+            if (index >= 0) {
+                agbLog(AGB_LOG_SHELL, "middle click closes tab index=%d", index);
+                closeTab(index);
+                consumed = 1;
+            }
+        } else if (event->button == 2) {
+            /* Right click on a tab opens the tab strip's own menu. The page's
+             * menu never applies to the chrome, and a right click anywhere else
+             * keeps whatever the default handler does. The menu acts on the tab
+             * under the pointer, which is not necessarily the active one. */
+            int index = uiChromeTabAt(CHROME, event->x, event->y);
+
+            if (index >= 0) {
+                int x = event->x;
+                int y = event->y;
+
+                platformClientToScreen(hwnd, &x, &y);
+                agbLog(AGB_LOG_SHELL, "right click on tab index=%d", index);
+                showTabMenu(index, x, y);
+                consumed = 1;
+            }
+        }
+        break;
+
+    default:
+        break;
+    }
+
+    g_cur = previous;
+    return consumed;
+}
+
+/* Something else took the pointer: the shell holds it while a press that
+ * started on the page is down (there is no page window to capture it), so a
+ * drag that lost it must stop being treated as one. */
+static void shellCaptureLost(void* user)
+{
+    (void)user;
+    g_pagePointer = 0;
+}
+
 /* Client half of WM_NCHITTEST: the resize border is the platform's, the
  * caption buttons and the empty tab-strip drag area are the chrome's. */
 static LRESULT shellHitTest(void* user, int x, int y)
@@ -8689,6 +8565,8 @@ static const ShellPlatformOps kShellPlatformOps = {
     platformPaintChrome,
     platformPaintPage,
     platformPaintOverlays,
+    shellPointer,
+    shellCaptureLost,
     shellWindowMessage,
     shellResize,
     shellMove,
@@ -12610,7 +12488,6 @@ static int uiShotMain(void)
              * compositor will rely on. */
             {
                 UiInputHit hit;
-                UiPointerEvent event;
                 UiRect page = chrome.content;
                 int ax = chrome.toolbar.address.x + 10;
                 int ay = chrome.toolbar.address.y + chrome.toolbar.address.h / 2;
@@ -12664,24 +12541,41 @@ static int uiShotMain(void)
                 uiSurfaceDeclare(&chrome.surfaces, UI_FOCUS_SURFACE_TABSEARCH,
                                  UI_SURFACE_KIND_POPUP, 0);
 
-                /* Platform flattening: buttons, mods, wheel notches. */
-                uiCheck("input-event-move",
-                        uiInputEventFromMouse(WM_MOUSEMOVE, 0, 0, 12, 34, 0,
-                                              &event) == 1 &&
-                        event.kind == UI_POINTER_MOVE && event.button == 0 &&
-                        event.x == 12 && event.y == 34 && event.mods == 0);
-                uiCheck("input-event-dblclk",
-                        uiInputEventFromMouse(WM_LBUTTONDBLCLK, MK_SHIFT, 0, 1, 2, 0,
-                                              &event) == 1 &&
-                        event.kind == UI_POINTER_DBLCLK && event.button == 1 &&
-                        event.mods == UI_MOD_SHIFT);
-                uiCheck("input-event-wheel",
-                        uiInputEventFromMouse(WM_MOUSEWHEEL, MK_CONTROL, 1, 5, 6,
-                                              WHEEL_DELTA * 2, &event) == 1 &&
-                        event.kind == UI_POINTER_WHEEL && event.wheel == 2 &&
-                        event.mods == (UI_MOD_CTRL | UI_MOD_ALT));
-                uiCheck("input-event-ignored",
-                        uiInputEventFromMouse(WM_PAINT, 0, 0, 0, 0, 0, &event) == 0);
+                /* The chrome's shape of a pointer event. Hand-built events only:
+                 * turning messages into events is the platform's job, and the
+                 * end-to-end checks that post real messages cover that side. */
+                {
+                    UiPointerEvent pointer;
+                    UiMouseEvent mouse;
+
+                    memset(&pointer, 0, sizeof(pointer));
+                    pointer.kind = UI_POINTER_MOVE;
+                    pointer.x = 12;
+                    pointer.y = 34;
+                    uiCheck("input-pointer-move",
+                            uiMouseEventFromPointer(&pointer, &mouse) == 1 &&
+                            mouse.type == UI_MOUSE_MOVE && mouse.x == 12 &&
+                            mouse.y == 34);
+
+                    pointer.kind = UI_POINTER_DOWN;
+                    pointer.button = 1;
+                    uiCheck("input-pointer-down",
+                            uiMouseEventFromPointer(&pointer, &mouse) == 1 &&
+                            mouse.type == UI_MOUSE_DOWN);
+
+                    pointer.kind = UI_POINTER_LEAVE;
+                    pointer.x = -1;
+                    pointer.y = -1;
+                    uiCheck("input-pointer-leave",
+                            uiMouseEventFromPointer(&pointer, &mouse) == 1 &&
+                            mouse.type == UI_MOUSE_LEAVE && mouse.x == -1);
+
+                    /* The wheel belongs to the page, not to the chrome. */
+                    pointer.kind = UI_POINTER_WHEEL;
+                    pointer.wheel = 2;
+                    uiCheck("input-pointer-wheel-not-chrome",
+                            uiMouseEventFromPointer(&pointer, &mouse) == 0);
+                }
             }
 
             /* Popup surfaces are bookkeeping; the window path is unchanged. */

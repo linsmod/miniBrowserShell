@@ -42,7 +42,8 @@ $seeds = @(
 $stays = @(
     # 窗口创建的业务部分：平台只负责 HWND，chrome/字段/tab 仍在这里装配
     'createShellWindow',
-    # 光标几何：WM_MOUSELEAVE / WM_NCMOUSELEAVE 还是业务分支，P3 搬输入时一起走
+    # 光标几何：WM_MOUSELEAVE / WM_NCMOUSELEAVE 的判定（P3a 已随鼠标一起搬进平台，
+    # 留在表里只为能对 P2 之前的版本复现清单）
     'cursorInClient', 'cursorInWindow',
     # 标签 / 导航 / 会话（平台只发回调）
     'focusPage', 'releasePageFocus', 'shellStateInit', 'saveSession', 'loadSession',

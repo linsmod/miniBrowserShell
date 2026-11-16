@@ -55,7 +55,8 @@ $suite = @(
     'page-layer-check',
     'find-layer-check',
     'backend-abi-check',
-    'agave-internal-page-check'
+    'agave-internal-page-check',
+    'boundary-check'
 )
 
 if ($List) {

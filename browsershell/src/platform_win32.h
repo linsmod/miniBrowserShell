@@ -23,11 +23,21 @@
 
 #include <windows.h>
 
+#include "ui_event.h"
 #include "ui_paint.h"
 #include "ui_theme.h"
 
 /* Opaque per-window platform state (paint cache, callback table). */
 typedef struct ShellPlatform ShellPlatform;
+
+/* The view ABI still speaks Win32 (agave_webview.h, ABI 3: `msg` is a WM_* id
+ * and `keys` the MK_* mask). Translation in that direction belongs here too, so
+ * the shell only ever says "this pointer event, for a view". */
+typedef struct {
+    unsigned msg;   /* WM_* the view API expects */
+    unsigned keys;  /* MK_* mask the message would carry */
+    int      wheel; /* WM_MOUSEWHEEL delta, 0 for the other messages */
+} PlatformViewPointer;
 
 typedef struct ShellPlatformOps {
     /* Business object this window belongs to (the shell's window struct). */
@@ -48,8 +58,21 @@ typedef struct ShellPlatformOps {
     void (*paintPage)(void* user, HDC dc, const UiRect* clip);
     void (*paintOverlays)(void* user, HDC dc, const UiRect* clip);
 
-    /* Messages this layer does not own: WM_TIMER, input, IME, activation
-     * cursor, DPI, WM_COMMAND, posted app messages. Returns 1 when the shell
+    /* Pointer input, already translated: shell client coordinates, business
+     * kinds, modifiers and held buttons read off the message. Mouse-leave
+     * tracking, coordinate spaces and WM_CAPTURECHANGED stay on this side.
+     * Returns 1 when the shell consumed the event (the platform then skips
+     * DefWindowProc, exactly like the old single window procedure). */
+    int (*pointer)(void* user, HWND hwnd, const UiPointerEvent* event);
+
+    /* Pointer capture, business half: the shell decides *when* it has to keep
+     * receiving moves after a press left the window (a chrome drag, a page
+     * selection) and calls platformWindowCapture; this side only reports that
+     * someone else took it, so moves stop being a drag. */
+    void (*captureLost)(void* user);
+
+    /* Messages this layer does not own: WM_TIMER, IME, activation, cursor,
+     * DPI, WM_COMMAND, posted app messages. Returns 1 when the shell
      * consumed the message (the platform then skips DefWindowProc). */
     int (*message)(void* user, HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
                    LRESULT* result);
@@ -80,6 +103,11 @@ HWND platformWindowCreate(const ShellPlatformOps* ops, const char* title,
 void  platformWindowShow(HWND hwnd, int show);
 void  platformWindowInvalidate(HWND hwnd);
 
+/* Pointer capture: on = SetCapture, off = ReleaseCapture (only when it is
+ * ours). `on` is set while a press that has to keep receiving moves leaves the
+ * client area; the shell decides when, this layer does the window call. */
+void  platformWindowCapture(HWND hwnd, int on);
+
 /* DWM frame + maximized region: the two window-manager calls the shell still
  * triggers from its DPI/size handlers. */
 void  platformWindowApplyFrame(HWND hwnd);
@@ -96,5 +124,19 @@ void  platformWindowDump(HWND hwnd, const char* path, int withLayers);
 /* The business object behind a window (NULL for anything this layer did not
  * create, e.g. the menu/dialog popups). */
 void* platformWindowUser(HWND hwnd);
+
+/* Client point -> screen point (the popups the chrome opens are positioned in
+ * screen coordinates). */
+void platformClientToScreen(HWND hwnd, int* x, int* y);
+
+/* The view-side shape of a pointer event (see PlatformViewPointer). Returns 0
+ * when the event has no view message (a leave, or an unknown kind). */
+int  platformPointerToView(const UiPointerEvent* event, PlatformViewPointer* out);
+
+/* Headless input (test capability, docs/task-platform-boundary.md): post the
+ * messages the OS would post for this event, so the app sees exactly what a
+ * real click produces - through the same translation. Inert unless a test
+ * calls it; it never reads business state. */
+void platformWindowPostPointer(HWND hwnd, const UiPointerEvent* event);
 
 #endif /* AGAVE_PLATFORM_WIN32_H */
