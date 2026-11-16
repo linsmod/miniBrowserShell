@@ -1609,6 +1609,24 @@ void platformWindowCapture(HWND hwnd, int on)
         ReleaseCapture();
 }
 
+/* Timers (P5a): the shell and the popup orchestrations arm clocks through
+ * these, so SetTimer/KillTimer has one call site. The WM_TIMER still lands in
+ * the window procedure that owns the window - that split is deliberate until
+ * P5 translates the shell's branch into ShellPlatformOps::tick. */
+int platformTimerStart(HWND hwnd, unsigned id, unsigned ms)
+{
+    if (!hwnd || id == 0)
+        return 0;
+
+    return SetTimer(hwnd, id, ms, NULL) != 0;
+}
+
+void platformTimerStop(HWND hwnd, unsigned id)
+{
+    if (hwnd && id != 0)
+        KillTimer(hwnd, id);
+}
+
 void* platformWindowUser(HWND hwnd)
 {
     ShellPlatform* p = platformForWindow(hwnd);
@@ -1778,6 +1796,13 @@ static LRESULT CALLBACK popupProc(HWND hwnd, UINT message, WPARAM wParam,
     case WM_SETCURSOR:
         SetCursor(LoadCursorW(NULL, IDC_ARROW));
         return TRUE;
+
+    /* The component's clock (caret blink): the orchestration armed it with
+     * platformTimerStart on this window, so the id is the component's. */
+    case WM_TIMER:
+        if (p->ops.tick && p->ops.user)
+            p->ops.tick(p->ops.user, (unsigned)wParam);
+        return 0;
 
     case WM_ERASEBKGND:
         return 1;

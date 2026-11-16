@@ -78,9 +78,10 @@ typedef struct ShellPlatformOps {
      * ScreenToClient stay on this side. DEFAULT leaves the cursor alone. */
     int (*cursor)(void* user, HWND hwnd, int x, int y);
 
-    /* Messages this layer does not own: WM_TIMER, IME, activation, cursor,
-     * DPI, WM_COMMAND, posted app messages. Returns 1 when the shell
-     * consumed the message (the platform then skips DefWindowProc). */
+    /* Messages this layer does not own yet: WM_TIMER (P5 turns it into a tick
+     * callback), WM_COMMAND, posted app messages, the remaining activation/DPI
+     * branches. Returns 1 when the shell consumed the message (the platform
+     * then skips DefWindowProc). */
     int (*message)(void* user, HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
                    LRESULT* result);
 
@@ -149,6 +150,10 @@ typedef struct UiPopupOps {
     int  (*key)(void* user, const UiKeyEvent* event);
     void (*activate)(void* user, int active);   /* foreground gained/lost */
     void (*captureLost)(void* user);            /* an outside click took it */
+    /* Any WM_TIMER the orchestration armed on this window (platformTimerStart),
+     * with the id it passed. This is how an animated component gets its clock
+     * without owning a window. */
+    void (*tick)(void* user, unsigned id);
     void (*appMessage)(void* user, unsigned id, WPARAM wp, LPARAM lp);
 } UiPopupOps;
 
@@ -173,6 +178,12 @@ UiRect platformWorkAreaAt(int x, int y);
 /* Work area of the monitor a window is on - the foreground window when `hwnd`
  * is NULL. Where a centered popup (the dialog) opens. */
 UiRect platformWorkAreaForWindow(HWND hwnd);
+
+/* Timers: the only place SetTimer/KillTimer is called. The shell's window and
+ * the popup carriers still receive WM_TIMER themselves (main.c's switch and
+ * UiPopupOps::tick); turning that message into ShellPlatformOps::tick is P5. */
+int  platformTimerStart(HWND hwnd, unsigned id, unsigned ms);
+void platformTimerStop(HWND hwnd, unsigned id);
 
 /* Resize hit-test thickness for this window's DPI (WM_NCHITTEST decides with
  * it; the chrome keeps the same number for its own frame padding). */

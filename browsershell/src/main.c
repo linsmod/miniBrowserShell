@@ -1552,7 +1552,7 @@ static void cancelWarmSwitch(void)
     g_warmTab = -1;
 
     if (g_hwnd)
-        KillTimer(g_hwnd, WARM_TAB_TIMER);
+        platformTimerStop(g_hwnd, WARM_TAB_TIMER);
 }
 
 static void finishWarmSwitch(void)
@@ -1597,7 +1597,7 @@ static void switchTabWarm(int index)
     agbLog(AGB_LOG_SHELL, "tab switch warm index=%d (no frame yet)", index);
 
     if (g_hwnd)
-        SetTimer(g_hwnd, WARM_TAB_TIMER, WARM_TAB_POLL_MS, NULL);
+        platformTimerStart(g_hwnd, WARM_TAB_TIMER, WARM_TAB_POLL_MS);
 }
 
 static int anyTabOpen(void)
@@ -1738,7 +1738,7 @@ static void shellMenuRender(void)
     /* The carrier's surface changes with the menu's size; the GDI+ view of it
      * is rebuilt with it. */
     if (g_shellMenu.bitmap) {
-        GdipDisposeImage(g_shellMenu.bitmap);
+        GdipDisposeImage((GpImage*)g_shellMenu.bitmap);
         g_shellMenu.bitmap = NULL;
     }
 
@@ -1825,7 +1825,7 @@ static void shellMenuFinish(void)
     /* The GDI+ view wraps the carrier's surface: it must go before the carrier
      * frees that memory. */
     if (g_shellMenu.bitmap) {
-        GdipDisposeImage(g_shellMenu.bitmap);
+        GdipDisposeImage((GpImage*)g_shellMenu.bitmap);
         g_shellMenu.bitmap = NULL;
     }
 
@@ -2145,7 +2145,7 @@ static void shellDialogRender(void)
     memset(bits, 0, (size_t)width * (size_t)height * 4);
 
     if (g_shellDialog.bitmap) {
-        GdipDisposeImage(g_shellDialog.bitmap);
+        GdipDisposeImage((GpImage*)g_shellDialog.bitmap);
         g_shellDialog.bitmap = NULL;
     }
 
@@ -2206,7 +2206,7 @@ static void shellDialogFinish(void)
     /* The GDI+ view wraps the carrier's surface: it must go before the
      * carrier frees that memory. */
     if (g_shellDialog.bitmap) {
-        GdipDisposeImage(g_shellDialog.bitmap);
+        GdipDisposeImage((GpImage*)g_shellDialog.bitmap);
         g_shellDialog.bitmap = NULL;
     }
 
@@ -5612,7 +5612,7 @@ static void armNavGuard(void)
         return;
 
     g_navGuardOn = 1;
-    SetTimer(g_hwnd, NAV_GUARD_TIMER, NAV_GUARD_POLL_MS, NULL);
+    platformTimerStart(g_hwnd, NAV_GUARD_TIMER, NAV_GUARD_POLL_MS);
 }
 
 static void navGuardSettled(Tab* tab)
@@ -5719,7 +5719,7 @@ static void navGuardTick(void)
     if (!pending && g_navGuardOn) {
         g_navGuardOn = 0;
         if (g_hwnd)
-            KillTimer(g_hwnd, NAV_GUARD_TIMER);
+            platformTimerStop(g_hwnd, NAV_GUARD_TIMER);
     }
 }
 
@@ -7502,7 +7502,7 @@ static void invalidateChromeDirty(HWND hwnd)
 static void armChromeAnimation(HWND hwnd)
 {
     if (hwnd && g_cur && g_cur->chrome.animate)
-        SetTimer(hwnd, CHROME_ANIM_TIMER, 16, NULL);
+        platformTimerStart(hwnd, CHROME_ANIM_TIMER, 16);
 }
 
 /* The find bar's keyboard ring (field / prev / next / close). It is separate
@@ -8335,13 +8335,13 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
 
     case WM_TIMER:
         if (wParam == TEST_TAB_SEARCH_TIMER) {
-            KillTimer(hwnd, TEST_TAB_SEARCH_TIMER);
+            platformTimerStop(hwnd, TEST_TAB_SEARCH_TIMER);
             tabSearchClickTest();
             return 0;
         }
 
         if (wParam == TEST_CHROME_SHOT_TIMER) {
-            KillTimer(hwnd, TEST_CHROME_SHOT_TIMER);
+            platformTimerStop(hwnd, TEST_CHROME_SHOT_TIMER);
 
             /* Chrome only, or the whole composited surface (chrome, page,
              * overlays): the platform owns the DIB the dump paints into. */
@@ -8355,7 +8355,7 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
             char message[512];
             ShellWindow* previous = g_cur;
 
-            KillTimer(hwnd, TEST_HOST_ACTION_TIMER);
+            platformTimerStop(hwnd, TEST_HOST_ACTION_TIMER);
 
             _snprintf(message, sizeof(message), "host:action:0:%s", g_testHostAction);
             message[sizeof(message) - 1] = 0;
@@ -8376,7 +8376,7 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
             int y = content.y + content.h / 2;
             const char* keys = g_testPageKeys;
 
-            KillTimer(hwnd, TEST_PAGE_INPUT_TIMER);
+            platformTimerStop(hwnd, TEST_PAGE_INPUT_TIMER);
 
             agbLog(AGB_LOG_SHELL, "test: page click at %d,%d (pid=%lu)", x, y,
                    (unsigned long)GetCurrentProcessId());
@@ -8390,7 +8390,7 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
         }
 
         if (wParam == TEST_MENU_OPEN_TIMER) {
-            KillTimer(hwnd, TEST_MENU_OPEN_TIMER);
+            platformTimerStop(hwnd, TEST_MENU_OPEN_TIMER);
             menuTestOpen();
             return 0;
         }
@@ -8398,7 +8398,7 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
         if (wParam == STATUS_HIDE_TIMER) {
             Tab* tab = &g_tabs[g_activeTab];
 
-            KillTimer(hwnd, STATUS_HIDE_TIMER);
+            platformTimerStop(hwnd, STATUS_HIDE_TIMER);
 
             /* Only clear the message this timer belongs to: the user may have
              * hovered a link since, and that bubble has its own reason to live. */
@@ -8414,7 +8414,7 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
 
         if (wParam == CHROME_ANIM_TIMER) {
             if (!uiChromeTick(CHROME, (unsigned)GetTickCount64()))
-                KillTimer(hwnd, CHROME_ANIM_TIMER);
+                platformTimerStop(hwnd, CHROME_ANIM_TIMER);
 
             /* invalidateChromeDirty() consumes the dirty union itself. Calling
              * uiChromeTakeDirty() here first would swallow the frame: the tick
@@ -8462,7 +8462,7 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
         if (wParam == TEST_CLOSE_TAB_TIMER) {
             const char* chip = getenv("AGB_TEST_CLOSE_CHIP");
 
-            KillTimer(hwnd, TEST_CLOSE_TAB_TIMER);
+            platformTimerStop(hwnd, TEST_CLOSE_TAB_TIMER);
 
             if (chip && chip[0]) {
                 /* Synthetic "click on the active tab's X", repeatable: the slide
@@ -8489,9 +8489,9 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
                 g_testCloseLeft = --left;
 
                 if (left > 0 && countUsedTabs() > 1)
-                    SetTimer(hwnd, TEST_CLOSE_TAB_TIMER, 400, NULL);
+                    platformTimerStart(hwnd, TEST_CLOSE_TAB_TIMER, 400);
                 else
-                    SetTimer(hwnd, TEST_SLIDE_END_TIMER, 400, NULL);
+                    platformTimerStart(hwnd, TEST_SLIDE_END_TIMER, 400);
                 return 0;
             }
 
@@ -8499,14 +8499,14 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
             closeTab(g_activeTab);
 
             if (g_testCursorSet)
-                SetTimer(hwnd, TEST_SLIDE_END_TIMER, 400, NULL);
+                platformTimerStart(hwnd, TEST_SLIDE_END_TIMER, 400);
             return 0;
         }
 
         if (wParam == TEST_SHORTCUT_TIMER) {
             UiKeyEvent key;
 
-            KillTimer(hwnd, TEST_SHORTCUT_TIMER);
+            platformTimerStop(hwnd, TEST_SHORTCUT_TIMER);
 
             if (g_testKey == UI_KEY_NONE)
                 return 0;
@@ -8523,7 +8523,7 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
         }
 
         if (wParam == TEST_DIALOG_TIMER) {
-            KillTimer(hwnd, TEST_DIALOG_TIMER);
+            platformTimerStop(hwnd, TEST_DIALOG_TIMER);
             agbLog(AGB_LOG_SHELL, "test: cancelling the host dialog (pid=%lu)",
                    (unsigned long)GetCurrentProcessId());
             shellDialogCancel();
@@ -8531,7 +8531,7 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
         }
 
         if (wParam == TEST_MENU_TIMER) {
-            KillTimer(hwnd, TEST_MENU_TIMER);
+            platformTimerStop(hwnd, TEST_MENU_TIMER);
             agbLog(AGB_LOG_SHELL, "test: cancelling the host menu (pid=%lu)",
                    (unsigned long)GetCurrentProcessId());
             shellMenuCancel();
@@ -8541,7 +8541,7 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
         if (wParam == TEST_NULL_DUMP_TIMER) {
             const char* path = getenv("AGB_TEST_NULL_DUMP");
 
-            KillTimer(hwnd, TEST_NULL_DUMP_TIMER);
+            platformTimerStop(hwnd, TEST_NULL_DUMP_TIMER);
 
             if (path && path[0])
                 dumpNullSurface(path);
@@ -8553,7 +8553,7 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
             ShellWindow* win = g_cur;
             int i;
 
-            KillTimer(hwnd, TEST_UI_EDIT_TIMER);
+            platformTimerStop(hwnd, TEST_UI_EDIT_TIMER);
 
             if (!win)
                 return 0;
@@ -8633,7 +8633,7 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
         }
 
         if (wParam == TEST_NEW_TAB_TIMER) {
-            KillTimer(hwnd, TEST_NEW_TAB_TIMER);
+            platformTimerStop(hwnd, TEST_NEW_TAB_TIMER);
             agbLog(AGB_LOG_SHELL,
                    "test: opening a new tab (createTab path, Ctrl+T / +)");
             createTab(NEW_TAB_URL);
@@ -8643,7 +8643,7 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
         if (wParam == TEST_SLIDE_END_TIMER) {
             UiRect host = CHROME->tabstrip.rect;
 
-            KillTimer(hwnd, TEST_SLIDE_END_TIMER);
+            platformTimerStop(hwnd, TEST_SLIDE_END_TIMER);
             g_testCursor.x = host.x + 20;
             g_testCursor.y = host.y + host.h + 30;
             agbLog(AGB_LOG_SHELL, "test: fake cursor leaves the tab strip %d,%d",
@@ -10038,8 +10038,7 @@ static void probeOnError(AgaveWebView* view, int code, const char* url, void* us
          * that never came up) never reports eval-done: bound the run so an
          * error is an error and not a --timeout. A healthy run's eval re-arms
          * this timer in AGW_PROBE_EVALDONE. */
-        SetTimer(g_probeWnd, PROBE_TIMER_SETTLE,
-                 (UINT)(g_probeWaitMs + g_probeSettleMs + 600), NULL);
+        platformTimerStart(g_probeWnd, PROBE_TIMER_SETTLE, (UINT)(g_probeWaitMs + g_probeSettleMs + 600));
     }
 }
 
@@ -10306,14 +10305,13 @@ static LRESULT CALLBACK probeWndProc(HWND hwnd, UINT message, WPARAM wParam, LPA
         /* Engine thread asks for the eval timer; wParam carries the delay.
          * Also stops the post-reload readyState poll: the first
          * __agb_loaded__ means the new document is done. */
-        KillTimer(g_probeWnd, PROBE_TIMER_POLL);
+        platformTimerStop(g_probeWnd, PROBE_TIMER_POLL);
 
         if (!g_probeFinished) {
             g_probeFinished = 1;
             /* Reload rounds: the document is already parsed, the extra
              * wait only exists for pages that paint after load. */
-            SetTimer(g_probeWnd, PROBE_TIMER_EVAL,
-                     (UINT)(g_probeRound > 1 ? 150 : wParam), NULL);
+            platformTimerStart(g_probeWnd, PROBE_TIMER_EVAL, (UINT)(g_probeRound > 1 ? 150 : wParam));
         }
         return 0;
     }
@@ -10322,8 +10320,8 @@ static LRESULT CALLBACK probeWndProc(HWND hwnd, UINT message, WPARAM wParam, LPA
         /* The eval finished. A probeExit()/sanity abort already closed the
          * window; otherwise the settle delay starts here. */
         if (!g_probeGotExit && !g_probeSanityFailed) {
-            KillTimer(g_probeWnd, PROBE_TIMER_SETTLE);
-            SetTimer(g_probeWnd, PROBE_TIMER_SETTLE, g_probeSettleMs, NULL);
+            platformTimerStop(g_probeWnd, PROBE_TIMER_SETTLE);
+            platformTimerStart(g_probeWnd, PROBE_TIMER_SETTLE, g_probeSettleMs);
         }
         return 0;
     }
@@ -10681,17 +10679,17 @@ static int probeRun(const char* url)
            g_probeVisible ? "window shown (AGB_PROBE_SHOW)" : "window hidden, AGB_PROBE_SHOW=1 to show",
            (unsigned long)GetCurrentProcessId());
 
-    SetTimer(g_probeWnd, PROBE_TIMER_TIMEOUT, g_probeTimeoutMs, NULL);
+    platformTimerStart(g_probeWnd, PROBE_TIMER_TIMEOUT, g_probeTimeoutMs);
     if (g_probeInterruptAfterMs > 0)
-        SetTimer(g_probeWnd, PROBE_TIMER_INTERRUPT, (UINT)g_probeInterruptAfterMs, NULL);
+        platformTimerStart(g_probeWnd, PROBE_TIMER_INTERRUPT, (UINT)g_probeInterruptAfterMs);
     if (g_probeNavAfterMs > 0)
-        SetTimer(g_probeWnd, PROBE_TIMER_NAV, (UINT)g_probeNavAfterMs, NULL);
+        platformTimerStart(g_probeWnd, PROBE_TIMER_NAV, (UINT)g_probeNavAfterMs);
     if (g_probeHideAfterMs > 0)
-        SetTimer(g_probeWnd, PROBE_TIMER_HIDE, (UINT)g_probeHideAfterMs, NULL);
+        platformTimerStart(g_probeWnd, PROBE_TIMER_HIDE, (UINT)g_probeHideAfterMs);
     if (g_probeShowAfterMs > 0)
-        SetTimer(g_probeWnd, PROBE_TIMER_SHOW, (UINT)g_probeShowAfterMs, NULL);
+        platformTimerStart(g_probeWnd, PROBE_TIMER_SHOW, (UINT)g_probeShowAfterMs);
     if (g_probeReloadEveryMs > 0)
-        SetTimer(g_probeWnd, PROBE_TIMER_RELOAD, (UINT)g_probeReloadEveryMs, NULL);
+        platformTimerStart(g_probeWnd, PROBE_TIMER_RELOAD, (UINT)g_probeReloadEveryMs);
 
     /* Focus only makes sense for a visible window; a hidden control that grabs
      * focus activates a window nobody can see. */
@@ -10727,7 +10725,7 @@ static int probeRun(const char* url)
 
             if (msg.wParam == PROBE_TIMER_RELOAD) {
                 if (g_probeReloadCount-- <= 0) {
-                    KillTimer(g_probeWnd, PROBE_TIMER_RELOAD);
+                    platformTimerStop(g_probeWnd, PROBE_TIMER_RELOAD);
                 } else if (g_probeView) {
                     probePrint("[probe]", "reload-every: posting reload");
                     agbLog(AGB_LOG_PROBE, "reload (hammer) %d left", g_probeReloadCount);
@@ -10737,7 +10735,7 @@ static int probeRun(const char* url)
             }
 
             if (msg.wParam == PROBE_TIMER_NAV) {
-                KillTimer(g_probeWnd, PROBE_TIMER_NAV);
+                platformTimerStop(g_probeWnd, PROBE_TIMER_NAV);
                 if (g_probeView) {
                     probePrint("[probe]", "nav-after: navigating while the page is busy");
                     agave_webview_navigate(g_probeView,
@@ -10753,7 +10751,7 @@ static int probeRun(const char* url)
             }
 
             if (msg.wParam == PROBE_TIMER_HIDE) {
-                KillTimer(g_probeWnd, PROBE_TIMER_HIDE);
+                platformTimerStop(g_probeWnd, PROBE_TIMER_HIDE);
                 if (g_probeView) {
                     probePrint("[probe]", "hide-after: tab hidden");
                     agave_webview_set_visible(g_probeView, 0);
@@ -10762,7 +10760,7 @@ static int probeRun(const char* url)
             }
 
             if (msg.wParam == PROBE_TIMER_SHOW) {
-                KillTimer(g_probeWnd, PROBE_TIMER_SHOW);
+                platformTimerStop(g_probeWnd, PROBE_TIMER_SHOW);
                 if (g_probeView) {
                     probePrint("[probe]", "show-after: tab visible again");
                     agave_webview_set_visible(g_probeView, 1);
@@ -10771,7 +10769,7 @@ static int probeRun(const char* url)
             }
 
             if (msg.wParam == PROBE_TIMER_INTERRUPT) {
-                KillTimer(g_probeWnd, PROBE_TIMER_INTERRUPT);
+                platformTimerStop(g_probeWnd, PROBE_TIMER_INTERRUPT);
                 if (g_probeView) {
                     probePrint("[probe]", "interrupt-after: aborting the page script");
                     agave_webview_interrupt(g_probeView);
@@ -10780,7 +10778,7 @@ static int probeRun(const char* url)
             }
 
             if (msg.wParam == PROBE_TIMER_EVAL) {
-                KillTimer(g_probeWnd, PROBE_TIMER_EVAL);
+                platformTimerStop(g_probeWnd, PROBE_TIMER_EVAL);
 
                 /* agave_webview_eval pumps the control's queue, which can
                  * re-enter this message loop while the EVAL timer message is
@@ -10798,7 +10796,7 @@ static int probeRun(const char* url)
                     /* inspect.js resolves to the copy embedded in the exe; any
                      * other name is a file next to the exe or in the cwd. */
                     injectScriptFile(g_probeView, g_probeInject, NULL);
-                    SetTimer(g_probeWnd, PROBE_TIMER_EVAL, 250, NULL);
+                    platformTimerStart(g_probeWnd, PROBE_TIMER_EVAL, 250);
                     continue;
                 }
 
@@ -10823,7 +10821,7 @@ static int probeRun(const char* url)
                         PostMessageA(target, WM_LBUTTONDOWN, MK_LBUTTON, at);
                         PostMessageA(target, WM_LBUTTONUP, 0, at);
                     }
-                    SetTimer(g_probeWnd, PROBE_TIMER_EVAL, 400, NULL);
+                    platformTimerStart(g_probeWnd, PROBE_TIMER_EVAL, 400);
                     continue;
                 }
 
@@ -10858,7 +10856,7 @@ static int probeRun(const char* url)
                         }
                         PostMessageA(target, WM_LBUTTONUP, 0, MAKELPARAM(x2, y2));
                     }
-                    SetTimer(g_probeWnd, PROBE_TIMER_EVAL, 400, NULL);
+                    platformTimerStart(g_probeWnd, PROBE_TIMER_EVAL, 400);
                     continue;
                 }
 
@@ -10884,7 +10882,7 @@ static int probeRun(const char* url)
                         SendMessageA(target, WM_LBUTTONUP, 0, at);
                         agave_webview_set_probe_modifiers(0);
                     }
-                    SetTimer(g_probeWnd, PROBE_TIMER_EVAL, 400, NULL);
+                    platformTimerStart(g_probeWnd, PROBE_TIMER_EVAL, 400);
                     continue;
                 }
 
@@ -10898,7 +10896,7 @@ static int probeRun(const char* url)
                     agbLog(AGB_LOG_PROBE, "editor command %s", g_probeEditor);
                     if (g_probeView)
                         agave_webview_editor_command(g_probeView, g_probeEditor);
-                    SetTimer(g_probeWnd, PROBE_TIMER_EVAL, 500, NULL);
+                    platformTimerStart(g_probeWnd, PROBE_TIMER_EVAL, 500);
                     continue;
                 }
 
@@ -10919,7 +10917,7 @@ static int probeRun(const char* url)
                         PostMessageA(target, WM_RBUTTONDOWN, MK_RBUTTON, at);
                         PostMessageA(target, WM_RBUTTONUP, 0, at);
                     }
-                    SetTimer(g_probeWnd, PROBE_TIMER_EVAL, 400, NULL);
+                    platformTimerStart(g_probeWnd, PROBE_TIMER_EVAL, 400);
                     continue;
                 }
 
@@ -10940,12 +10938,12 @@ static int probeRun(const char* url)
                         agave_webview_set_focus(g_probeView);
                         if (g_probePreScript[0]) {
                             agave_webview_eval(g_probeView, g_probePreScript);
-                            SetTimer(g_probeWnd, PROBE_TIMER_EVAL, 200, NULL);
+                            platformTimerStart(g_probeWnd, PROBE_TIMER_EVAL, 200);
                             continue;
                         }
                     }
                     if (probeSendNextKey()) {
-                        SetTimer(g_probeWnd, PROBE_TIMER_EVAL, 60, NULL);
+                        platformTimerStart(g_probeWnd, PROBE_TIMER_EVAL, 60);
                         continue;
                     }
                     g_probeKeysDone = 1;
@@ -10954,7 +10952,7 @@ static int probeRun(const char* url)
                      * idle machine but flaked under load (grayscale text AA
                      * made the first paints slower): a key case would
                      * occasionally report a short/empty value. */
-                    SetTimer(g_probeWnd, PROBE_TIMER_EVAL, 800, NULL);
+                    platformTimerStart(g_probeWnd, PROBE_TIMER_EVAL, 800);
                     continue;
                 }
 
@@ -10966,7 +10964,7 @@ static int probeRun(const char* url)
                     probePrint("[probe]", "applying zoom");
                     agbLog(AGB_LOG_PROBE, "zoom %d%%", g_probeZoom);
                     agave_webview_set_zoom(g_probeView, g_probeZoom);
-                    SetTimer(g_probeWnd, PROBE_TIMER_EVAL, 400, NULL);
+                    platformTimerStart(g_probeWnd, PROBE_TIMER_EVAL, 400);
                     continue;
                 }
 
@@ -10984,7 +10982,7 @@ static int probeRun(const char* url)
                                  SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
                     agave_webview_set_rect(g_probeView, 0, 0,
                                            g_probeResizeW, g_probeResizeH);
-                    SetTimer(g_probeWnd, PROBE_TIMER_EVAL, 400, NULL);
+                    platformTimerStart(g_probeWnd, PROBE_TIMER_EVAL, 400);
                     continue;
                 }
 
@@ -11002,7 +11000,7 @@ static int probeRun(const char* url)
                     if (!g_probeShotSettled) {
                         g_probeShotSettled = 1;
                         g_probeEvalDone = 0;
-                        SetTimer(g_probeWnd, PROBE_TIMER_EVAL, 300, NULL);
+                        platformTimerStart(g_probeWnd, PROBE_TIMER_EVAL, 300);
                         continue;
                     }
                     if (probeCapture(g_probeShot))
@@ -11116,7 +11114,7 @@ static int probeRun(const char* url)
             }
 
             if (msg.wParam == PROBE_TIMER_SETTLE) {
-                KillTimer(g_probeWnd, PROBE_TIMER_SETTLE);
+                platformTimerStop(g_probeWnd, PROBE_TIMER_SETTLE);
 
                 /* --reload: start the next round; its load reports through
                  * on_progress(finished) like any other load. */
@@ -11151,7 +11149,7 @@ static int probeRun(const char* url)
                 if (g_probeShot[0]) {
                     if (!g_probeShotSettled) {
                         g_probeShotSettled = 1;
-                        SetTimer(g_probeWnd, PROBE_TIMER_SETTLE, 300, NULL);
+                        platformTimerStart(g_probeWnd, PROBE_TIMER_SETTLE, 300);
                         continue;
                     }
                     if (probeCapture(g_probeShot))
@@ -11171,7 +11169,7 @@ static int probeRun(const char* url)
                 /* Give up waiting for a new document: arm the eval anyway so
                  * the round still reports what the frame holds. */
                 if (g_probePollCount > 30) {
-                    KillTimer(g_probeWnd, PROBE_TIMER_POLL);
+                    platformTimerStop(g_probeWnd, PROBE_TIMER_POLL);
                     probePrint("[probe]", "poll exhausted, arming eval anyway");
                     PostMessageA(g_probeWnd, AGW_PROBE_MSG, 0, 0);
                     continue;
@@ -16477,9 +16475,9 @@ int shellStatePopup(const char* text, int kind, int ms)
     updateStatus();
 
     if (g_hwnd) {
-        KillTimer(g_hwnd, STATUS_HIDE_TIMER);
+        platformTimerStop(g_hwnd, STATUS_HIDE_TIMER);
         if (ms > 0)
-            SetTimer(g_hwnd, STATUS_HIDE_TIMER, (UINT)ms, NULL);
+            platformTimerStart(g_hwnd, STATUS_HIDE_TIMER, (UINT)ms);
     }
 
     return 0;
@@ -16826,13 +16824,13 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
 
         if (tabMenu && tabMenu[0]) {
             g_testTabMenu = atoi(tabMenu);
-            SetTimer(g_hwnd, TEST_MENU_OPEN_TIMER, 400, NULL);
+            platformTimerStart(g_hwnd, TEST_MENU_OPEN_TIMER, 400);
         } else if (pageMenu && pageMenu[0]) {
             g_testPageMenu = 1;
-            SetTimer(g_hwnd, TEST_MENU_OPEN_TIMER, 400, NULL);
+            platformTimerStart(g_hwnd, TEST_MENU_OPEN_TIMER, 400);
         } else if (inspectMenu && inspectMenu[0]) {
             g_testInspectMenu = 1;
-            SetTimer(g_hwnd, TEST_MENU_OPEN_TIMER, 400, NULL);
+            platformTimerStart(g_hwnd, TEST_MENU_OPEN_TIMER, 400);
         }
     }
 
@@ -16858,7 +16856,7 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
             agbLog(AGB_LOG_SHELL, "test: ui-edit typing %s (pid=%lu)",
                    g_testUiEditText, (unsigned long)GetCurrentProcessId());
 
-            SetTimer(g_hwnd, TEST_UI_EDIT_TIMER, 300, NULL);
+            platformTimerStart(g_hwnd, TEST_UI_EDIT_TIMER, 300);
         }
     }
 
@@ -16868,7 +16866,7 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
         const char* click = getenv("AGB_TEST_TAB_SEARCH_CLICK");
 
         if (click && click[0])
-            SetTimer(g_hwnd, TEST_TAB_SEARCH_TIMER, 500, NULL);
+            platformTimerStart(g_hwnd, TEST_TAB_SEARCH_TIMER, 500);
     }
 
     /* Headless: dump the live chrome after the posted input had time to be
@@ -16882,11 +16880,11 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
             g_testShellSurface = 1;
             _snprintf(g_testChromeShot, sizeof(g_testChromeShot), "%s", surface);
             g_testChromeShot[sizeof(g_testChromeShot) - 1] = 0;
-            SetTimer(g_hwnd, TEST_CHROME_SHOT_TIMER, 900, NULL);
+            platformTimerStart(g_hwnd, TEST_CHROME_SHOT_TIMER, 900);
         } else if (shot && shot[0]) {
             _snprintf(g_testChromeShot, sizeof(g_testChromeShot), "%s", shot);
             g_testChromeShot[sizeof(g_testChromeShot) - 1] = 0;
-            SetTimer(g_hwnd, TEST_CHROME_SHOT_TIMER, 900, NULL);
+            platformTimerStart(g_hwnd, TEST_CHROME_SHOT_TIMER, 900);
         }
     }
 
@@ -16897,7 +16895,7 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
         if (action && action[0]) {
             _snprintf(g_testHostAction, sizeof(g_testHostAction), "%s", action);
             g_testHostAction[sizeof(g_testHostAction) - 1] = 0;
-            SetTimer(g_hwnd, TEST_HOST_ACTION_TIMER, 700, NULL);
+            platformTimerStart(g_hwnd, TEST_HOST_ACTION_TIMER, 700);
         }
     }
 
@@ -16911,7 +16909,7 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
             g_testPageKeys[sizeof(g_testPageKeys) - 1] = 0;
         }
 
-        SetTimer(g_hwnd, TEST_PAGE_INPUT_TIMER, 1500, NULL);
+        platformTimerStart(g_hwnd, TEST_PAGE_INPUT_TIMER, 1500);
     }
 
     if (!g_shellHidden)
@@ -17043,7 +17041,7 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
                 ms = 50;
             agbLog(AGB_LOG_SHELL, "test: closing the active tab in %d ms (pid=%lu)",
                    ms, (unsigned long)GetCurrentProcessId());
-            SetTimer(g_hwnd, TEST_CLOSE_TAB_TIMER, (UINT)ms, NULL);
+            platformTimerStart(g_hwnd, TEST_CLOSE_TAB_TIMER, (UINT)ms);
         }
     }
 
@@ -17060,7 +17058,7 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
                 ms = 50;
             agbLog(AGB_LOG_SHELL, "test: opening a new tab in %d ms (pid=%lu)",
                    ms, (unsigned long)GetCurrentProcessId());
-            SetTimer(g_hwnd, TEST_NEW_TAB_TIMER, (UINT)ms, NULL);
+            platformTimerStart(g_hwnd, TEST_NEW_TAB_TIMER, (UINT)ms);
         }
     }
 
@@ -17086,7 +17084,7 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
             agbLog(AGB_LOG_SHELL,
                    "test: shortcut key %s mods=0x%X in %d ms (pid=%lu)",
                    key, mask, ms, (unsigned long)GetCurrentProcessId());
-            SetTimer(g_hwnd, TEST_SHORTCUT_TIMER, (UINT)ms, NULL);
+            platformTimerStart(g_hwnd, TEST_SHORTCUT_TIMER, (UINT)ms);
         }
     }
 
@@ -17101,7 +17099,7 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
             int ms = msEnv && msEnv[0] ? atoi(msEnv) : 0;
 
             if (ms > 0)
-                SetTimer(g_hwnd, TEST_NULL_DUMP_TIMER, (UINT)ms, NULL);
+                platformTimerStart(g_hwnd, TEST_NULL_DUMP_TIMER, (UINT)ms);
             else
                 dumpNullSurface(dump);
         }
@@ -17136,7 +17134,7 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
                (unsigned long)GetCurrentProcessId());
         agbLog(AGB_LOG_SHELL, "test: after show (pid=%lu)",
                (unsigned long)GetCurrentProcessId());
-        SetTimer(g_hwnd, TEST_MENU_TIMER, 400, NULL);
+        platformTimerStart(g_hwnd, TEST_MENU_TIMER, 400);
     }
 
     /* Test hook: the dialog surface is asynchronous too (prompt with initial
@@ -17149,7 +17147,7 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
                (unsigned long)GetCurrentProcessId());
         agbLog(AGB_LOG_SHELL, "test: after dialog show (pid=%lu)",
                (unsigned long)GetCurrentProcessId());
-        SetTimer(g_hwnd, TEST_DIALOG_TIMER, 350, NULL);
+        platformTimerStart(g_hwnd, TEST_DIALOG_TIMER, 350);
     }
 
     /* Test hook: the app menu itself is non-modal now. The proof is the same
@@ -17158,7 +17156,7 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
         showMainMenu();
         agbLog(AGB_LOG_SHELL, "test: after app menu (pid=%lu)",
                (unsigned long)GetCurrentProcessId());
-        SetTimer(g_hwnd, TEST_MENU_TIMER, 400, NULL);
+        platformTimerStart(g_hwnd, TEST_MENU_TIMER, 400);
     }
 
     agbLog(AGB_LOG_SHELL, "entering message loop");
