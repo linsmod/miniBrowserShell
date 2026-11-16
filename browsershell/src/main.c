@@ -37,7 +37,7 @@
 #include "ui_favicon.h"
 #include "ui_inspect.h"
 #include "ui_menu.h"
-#include "ui_menu_host.h"
+#include "shell_menu.h"
 #include "ui_dialog.h"
 #include "ui_tabsearch.h"
 #include "ui_textedit.h"
@@ -1676,6 +1676,415 @@ static void shellTestClick(HWND hwnd, int x, int y)
     shellTestPointer(hwnd, UI_POINTER_MOVE, 0, x, y);
     shellTestPointer(hwnd, UI_POINTER_DOWN, 1, x, y);
     shellTestPointer(hwnd, UI_POINTER_UP, 1, x, y);
+}
+
+/* ------------------------------------------------------------------------- */
+/* menu popup: content (ui_menu.c) on a carrier (platform_win32.c), P4d      */
+/* ------------------------------------------------------------------------- */
+
+/* The shell's half of the menu: when it is up, who dismisses it, and where the
+ * choice lands. The component knows nothing about the window; the carrier
+ * knows nothing about the menu. Events arrive in the carrier's client space,
+ * but the session's geometry is screen space (it opens at a screen anchor), so
+ * every event goes through ClientToScreen before the component sees it. */
+typedef struct {
+    UiMenuSession session;
+    const UiTheme* theme;
+    HWND hwnd;             /* the carrier, NULL while no menu is up */
+    HWND previous_focus;
+    int  shown;
+    /* 0 in a hidden run: the carrier exists and answers messages, but it was
+     * never put on screen (see uiHiddenRun). */
+    int  visible;
+    POINT reopen_point;    /* screen coords of the dismissing right click */
+    int  done;
+    int  chosen;
+    POINT origin;          /* surface origin, screen coords */
+    int  surface_w;
+    int  surface_h;
+    GpBitmap* bitmap;      /* the GDI+ view of the carrier's surface */
+} ShellMenu;
+
+static ShellMenu g_shellMenu;
+static void (*g_menuDone)(void* ctx, int id);
+static void* g_menuCtx;
+static HWND  g_menuOwner;
+static POINT g_menuReopenPoint;
+
+static void shellMenuRender(void)
+{
+    UiRect bounds = uiMenuSessionBounds(&g_shellMenu.session);
+    int margin = uiThemeScale(g_shellMenu.theme, 2);
+    int width = bounds.w + margin * 2;
+    int height = bounds.h + margin * 2;
+    int wx = bounds.x - margin;
+    int wy = bounds.y - margin;
+    GpGraphics* graphics = NULL;
+    UiPainter* painter;
+    void* bits;
+    unsigned char* pixels;
+    size_t count;
+    size_t i;
+
+    if (!g_shellMenu.hwnd || bounds.w <= 0 || bounds.h <= 0)
+        return;
+
+    if (!platformPopupSurface(g_shellMenu.hwnd, width, height, &bits))
+        return;
+
+    memset(bits, 0, (size_t)width * (size_t)height * 4);
+
+    /* The carrier's surface changes with the menu's size; the GDI+ view of it
+     * is rebuilt with it. */
+    if (g_shellMenu.bitmap) {
+        GdipDisposeImage(g_shellMenu.bitmap);
+        g_shellMenu.bitmap = NULL;
+    }
+
+    if (GdipCreateBitmapFromScan0(width, height, width * 4,
+                                  PixelFormat32bppPARGB, (BYTE*)bits,
+                                  &g_shellMenu.bitmap) != Ok)
+        return;
+
+    if (GdipGetImageGraphicsContext(g_shellMenu.bitmap, &graphics) != Ok ||
+        !graphics)
+        return;
+
+    painter = uiPaintBeginGraphics(graphics, g_shellMenu.theme, width, height);
+
+    if (!painter) {
+        GdipDeleteGraphics(graphics);
+        return;
+    }
+
+    uiMenuSessionPaint(&g_shellMenu.session, g_shellMenu.theme, painter,
+                       -wx, -wy);
+    uiPaintEnd(painter);
+
+    /* Opaque panels are already alpha=255; the AA edges have their own alpha.
+     * Everything else gets alpha 1 so the carrier sees the mouse there without
+     * visibly tinting the desktop. */
+    pixels = (unsigned char*)bits;
+    count = (size_t)width * (size_t)height;
+
+    for (i = 0; i < count; ++i) {
+        if (pixels[i * 4 + 3] == 0) {
+            pixels[i * 4 + 0] = 0;
+            pixels[i * 4 + 1] = 0;
+            pixels[i * 4 + 2] = 0;
+            pixels[i * 4 + 3] = 1;
+        }
+    }
+
+    platformPopupPresent(g_shellMenu.hwnd, wx, wy, width, height);
+
+    g_shellMenu.origin.x = wx;
+    g_shellMenu.origin.y = wy;
+    g_shellMenu.surface_w = width;
+    g_shellMenu.surface_h = height;
+}
+
+/* Session coordinates are screen coordinates. */
+static void shellMenuToScreen(const UiPointerEvent* event, POINT* out)
+{
+    out->x = event->x;
+    out->y = event->y;
+
+    if (g_shellMenu.hwnd)
+        platformClientToScreen(g_shellMenu.hwnd, &out->x, &out->y);
+}
+
+static void shellMenuDismiss(int chosen)
+{
+    if (!g_shellMenu.hwnd || g_shellMenu.done)
+        return;
+
+    g_shellMenu.chosen = chosen;
+    g_shellMenu.done = 1;
+
+    /* Close from a message instead of a nested teardown, so the click handler
+     * never destroys the window it is running on. */
+    PostMessageW(g_shellMenu.hwnd, UI_MENU_MSG_DONE, 0, 0);
+}
+
+static void shellMenuFinish(void)
+{
+    int chosen;
+    HWND owner = g_menuOwner;
+    HWND previous_focus = g_shellMenu.previous_focus;
+
+    chosen = g_shellMenu.chosen;
+
+    if (chosen == UI_MENU_REOPEN)
+        g_menuReopenPoint = g_shellMenu.reopen_point;
+
+    platformPopupCapture(g_shellMenu.hwnd, 0);
+    g_shellMenu.shown = 0;
+    platformPopupDestroy(g_shellMenu.hwnd);
+
+    memset(&g_shellMenu, 0, sizeof(g_shellMenu));
+    g_menuOwner = NULL;
+    platformPopupFocusRestore(previous_focus);
+
+    /* The completion stays pending until the owner handles UI_MENU_MSG_DONE:
+     * clearing it here would drop the callback. */
+    if (owner)
+        PostMessageW(owner, UI_MENU_MSG_DONE, (WPARAM)chosen, 0);
+}
+
+void shellMenuReopenPoint(POINT* out)
+{
+    if (out)
+        *out = g_menuReopenPoint;
+}
+
+int shellMenuPick(int id)
+{
+    int p;
+    int i;
+
+    if (!g_shellMenu.hwnd || g_shellMenu.done ||
+        g_shellMenu.session.count <= 0)
+        return 0;
+
+    for (p = 0; p < g_shellMenu.session.count; ++p) {
+        const UiMenuPanel* panel = uiMenuSessionPanel(&g_shellMenu.session, p);
+
+        if (!panel || !g_shellMenu.session.visible[p])
+            continue;
+
+        for (i = 0; i < panel->menu->count; ++i) {
+            const UiMenuItem* item = &panel->menu->items[i];
+            int x;
+            int y;
+            int chosen = 0;
+
+            if (!item->label || item->id != id ||
+                (item->flags & UI_MENU_ITEM_DISABLED))
+                continue;
+
+            /* Same path a click takes: session click -> chosen -> dismiss.
+             * item_top/bottom are absolute screen y. */
+            x = panel->rect.x + panel->rect.w / 2;
+            y = (panel->item_top[i] + panel->item_bottom[i]) / 2;
+
+            if (uiMenuSessionClick(&g_shellMenu.session, g_shellMenu.theme,
+                                   x, y, &chosen)) {
+                shellMenuDismiss(chosen);
+                return 1;
+            }
+        }
+    }
+
+    return 0;
+}
+
+static int shellMenuPointer(void* user, const UiPointerEvent* event)
+{
+    POINT point;
+    unsigned before;
+    int chosen = 0;
+
+    (void)user;
+
+    switch (event->kind) {
+    case UI_POINTER_MOVE:
+        shellMenuToScreen(event, &point);
+        before = uiMenuSessionSignature(&g_shellMenu.session);
+        uiMenuSessionMove(&g_shellMenu.session, g_shellMenu.theme,
+                          point.x, point.y);
+
+        if (before != uiMenuSessionSignature(&g_shellMenu.session))
+            shellMenuRender();
+        break;
+
+    case UI_POINTER_UP:
+        shellMenuToScreen(event, &point);
+
+        if (event->button == 1) {
+            if (uiMenuSessionClick(&g_shellMenu.session, g_shellMenu.theme,
+                                   point.x, point.y, &chosen))
+                shellMenuDismiss(chosen);
+            else
+                shellMenuRender();
+        } else if (event->button == 2) {
+            /* A right click closes the menu and asks the caller to re-open it
+             * where the pointer went: the click was captured by the carrier,
+             * so it never reached the window below, and swallowing it is what
+             * made "right click twice" look like show + hide. */
+            g_shellMenu.reopen_point = point;
+            shellMenuDismiss(UI_MENU_REOPEN);
+        } else {
+            /* Every other extra button or the wheel just closes it. */
+            shellMenuDismiss(0);
+        }
+        break;
+
+    case UI_POINTER_WHEEL:
+        shellMenuDismiss(0);
+        break;
+
+    default:
+        break;
+    }
+
+    return 1;
+}
+
+static int shellMenuKey(void* user, const UiKeyEvent* event)
+{
+    int chosen = 0;
+    int result;
+
+    (void)user;
+
+    if (!event || !event->down || event->typed)
+        return 1;
+
+    result = uiMenuSessionKey(&g_shellMenu.session, g_shellMenu.theme,
+                              event->key, &chosen);
+
+    if (result == 1)
+        shellMenuDismiss(chosen);
+    else if (result == 0)
+        shellMenuRender();
+
+    return 1;
+}
+
+static void shellMenuActivate(void* user, int active)
+{
+    (void)user;
+
+    /* Focus loss alone is not a dismiss: the popup is not the active window
+     * (SW_SHOWNOACTIVATE) and a hidden-owner test run never gives it focus.
+     * Alt-Tab is caught here, clicking elsewhere by the capture. */
+    if (!active)
+        shellMenuDismiss(0);
+}
+
+static void shellMenuCaptureLost(void* user)
+{
+    (void)user;
+
+    /* Only a popup the user could see loses the pointer to a click somewhere
+     * else; an off-screen popup (hidden test run) never had it. */
+    if (g_shellMenu.shown && g_shellMenu.visible)
+        shellMenuDismiss(0);
+}
+
+static void shellMenuAppMessage(void* user, unsigned id, WPARAM wp, LPARAM lp)
+{
+    (void)user;
+    (void)lp;
+
+    if (id == UI_MENU_MSG_DONE)
+        shellMenuFinish();
+    else if (id == UI_MENU_MSG_PICK)
+        shellMenuPick((int)wp);
+}
+
+int shellMenuShow(const UiTheme* theme, const UiMenu* root, int x, int y,
+                  UiMenuAlign align, HWND owner,
+                  void (*done)(void* ctx, int id), void* ctx)
+{
+    UiPopupOps ops;
+    UiRect work;
+    UiRect bounds;
+    int margin;
+    int width;
+    int height;
+    const char* pick;
+
+    if (!theme || !root || !done)
+        return 0;
+
+    if (g_shellMenu.hwnd)
+        return 0;   /* one non-modal menu at a time */
+
+    memset(&g_shellMenu, 0, sizeof(g_shellMenu));
+    g_shellMenu.theme = theme;
+
+    work = platformWorkAreaAt(x, y);
+    uiMenuSessionBegin(&g_shellMenu.session, root, theme, x, y, align, &work);
+
+    if (g_shellMenu.session.count <= 0)
+        return 0;
+
+    memset(&ops, 0, sizeof(ops));
+    ops.user = &g_shellMenu;   /* the callbacks read file state; non-NULL is
+                                * the carrier's "this popup is real" guard */
+    ops.pointer = shellMenuPointer;
+    ops.key = shellMenuKey;
+    ops.activate = shellMenuActivate;
+    ops.captureLost = shellMenuCaptureLost;
+    ops.appMessage = shellMenuAppMessage;
+
+    bounds = uiMenuSessionBounds(&g_shellMenu.session);
+    margin = uiThemeScale(theme, 2);
+    width = bounds.w + margin * 2;
+    height = bounds.h + margin * 2;
+
+    g_shellMenu.hwnd = platformPopupCreate(&ops, owner,
+                                           bounds.x - margin,
+                                           bounds.y - margin, width, height);
+
+    if (!g_shellMenu.hwnd)
+        return 0;
+
+    shellMenuRender();
+
+    g_shellMenu.previous_focus = platformPopupFocusSave();
+    g_shellMenu.shown = 1;
+    g_shellMenu.visible = !uiHiddenRun();
+
+    /* A headless run has no desktop window to dismiss the menu, and putting it
+     * on screen would be a popup the user did not ask for. It still answers
+     * UI_MENU_MSG_PICK / keys, which is what the menu tests drive. */
+    if (g_shellMenu.visible) {
+        platformPopupShow(g_shellMenu.hwnd, 1);
+        platformPopupCapture(g_shellMenu.hwnd, 1);
+        platformPopupFocus(g_shellMenu.hwnd);
+    } else {
+        agbLog(AGB_LOG_SHELL, "menu popup: off-screen run, built but not shown (pid=%lu)",
+               (unsigned long)GetCurrentProcessId());
+    }
+
+    g_menuDone = done;
+    g_menuCtx = ctx;
+    g_menuOwner = owner;
+
+    /* Headless menu tests: pick a row without touching the real mouse. */
+    pick = getenv("AGB_TEST_MENU_PICK");
+
+    if (pick && pick[0])
+        PostMessageW(g_shellMenu.hwnd, UI_MENU_MSG_PICK,
+                     (WPARAM)atoi(pick), 0);
+
+    return 1;
+}
+
+void shellMenuCancel(void)
+{
+    if (g_shellMenu.hwnd)
+        shellMenuDismiss(0);
+}
+
+void shellMenuDeliver(int id)
+{
+    /* The owner's UI_MENU_MSG_DONE turn: the popup posted the choice here
+     * after tearing itself down, so the completion never runs on the stack
+     * that dismissed it. */
+    {
+        void (*done)(void* ctx, int id) = g_menuDone;
+        void* ctx = g_menuCtx;
+
+        g_menuDone = NULL;
+        g_menuCtx = NULL;
+
+        if (done)
+            done(ctx, id);
+    }
 }
 
 /* 1 when the pointer is over a tab's close chip right now. The close slide is
@@ -3714,7 +4123,7 @@ static void inspectMenuAt(Tab* tab, int x, int y)
     agbLog(AGB_LOG_SHELL, "inspect menu open (pid=%lu)",
            (unsigned long)GetCurrentProcessId());
 
-    if (!uiMenuHostShow(&CHROME->theme, &s_inspectMenu, point.x, point.y,
+    if (!shellMenuShow(&CHROME->theme, &s_inspectMenu, point.x, point.y,
                         UI_MENU_ALIGN_LEFT, g_hwnd, inspectMenuDone,
                         &s_inspectMenuCtx)) {
         if (s_inspectMenuCtx.previous)
@@ -3896,7 +4305,7 @@ static void pageMenuDone(void* ctx, int choice)
         HWND target = menuCtx->viewHwnd ? menuCtx->viewHwnd : g_hwnd;
         POINT reopen;
 
-        uiMenuHostReopenPoint(&reopen);
+        shellMenuReopenPoint(&reopen);
         ScreenToClient(target, &reopen);
 
         agbLog(AGB_LOG_SHELL, "context menu re-open at %d,%d", reopen.x, reopen.y);
@@ -4091,7 +4500,7 @@ static void onContextMenu(AgaveWebView* view, int x, int y,
 
     /* Non-modal: returns with the popup on screen; pageMenuDone() applies the
      * choice from the shell's message handling. */
-    if (!uiMenuHostShow(&CHROME->theme, &s_pageMenu, point.x, point.y,
+    if (!shellMenuShow(&CHROME->theme, &s_pageMenu, point.x, point.y,
                         UI_MENU_ALIGN_LEFT, g_hwnd, pageMenuDone,
                         &s_pageMenuCtx)) {
         if (s_pageMenuCtx.previous)
@@ -4752,7 +5161,7 @@ static void createTab(const char* url)
 #define STATUS_HIDE_TIMER     12
 /* AGB_TEST_TAB_MENU=<index> / AGB_TEST_PAGE_MENU=1 / AGB_TEST_INSPECT_MENU=1:
  * open one of the shell's context menus from the message loop. Together with
- * AGB_TEST_MENU_PICK (read by ui_menu_host) this proves the non-modal order
+ * AGB_TEST_MENU_PICK (read by shell_menu.h) this proves the non-modal order
  * "open -> after open -> choice" without touching the real mouse. */
 #define TEST_MENU_OPEN_TIMER  13
 static int g_testTabMenu = -1;
@@ -5301,7 +5710,7 @@ static void showTabMenu(int index, int screenX, int screenY)
            index, others, right, (unsigned long)GetCurrentProcessId());
 
     /* Non-modal: returns with the popup on screen; tabMenuDone() dispatches. */
-    if (!uiMenuHostShow(&CHROME->theme, &s_tabMenu, screenX, screenY,
+    if (!shellMenuShow(&CHROME->theme, &s_tabMenu, screenX, screenY,
                         UI_MENU_ALIGN_LEFT, g_hwnd, tabMenuDone,
                         &s_tabMenuCtx)) {
         if (s_tabMenuCtx.previous)
@@ -6308,8 +6717,8 @@ static void showMainMenu(void)
         if (previous)
             uiChromePopupOpen(&previous->chrome, UI_FOCUS_SURFACE_MENU);
 
-        if (!uiMenuHostShow(&CHROME->theme, &root, anchor.x, anchor.y,
-                            UI_MENU_ALIGN_RIGHT, g_hwnd, mainMenuDone, previous)) {
+        if (!shellMenuShow(&CHROME->theme, &root, anchor.x, anchor.y,
+                           UI_MENU_ALIGN_RIGHT, g_hwnd, mainMenuDone, previous)) {
             if (previous)
                 uiChromePopupClose(&previous->chrome, UI_FOCUS_SURFACE_MENU);
             CHROME->toolbar.menu.toggled = 0;
@@ -7526,7 +7935,7 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
     /* A non-modal host menu finished: run its completion on this stack, not
      * inside the popup's own window procedure. */
     case UI_MENU_MSG_DONE:
-        uiMenuHostDeliver((int)wParam);
+        shellMenuDeliver((int)wParam);
         return 0;
 
     /* A shell dialog closed: run its completion here, not in the popup proc. */
@@ -7838,7 +8247,7 @@ static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, L
             KillTimer(hwnd, TEST_MENU_TIMER);
             agbLog(AGB_LOG_SHELL, "test: cancelling the host menu (pid=%lu)",
                    (unsigned long)GetCurrentProcessId());
-            uiMenuHostCancel();
+            shellMenuCancel();
             return 0;
         }
 
@@ -11756,13 +12165,14 @@ static int uiShotMain(void)
                     (g_shotMenuRoot.items[4].flags & UI_MENU_ITEM_SEPARATOR));
         }
 
-        /* Keyboard: Down starts at the first row and skips separators. */
+        /* Keyboard: Down starts at the first row and skips separators. The menu
+         * speaks UiKey (it is content, P4d); the platform translates keys. */
         g_shotMenu.key_panel = -1;
         g_shotMenu.key_item = -1;
-        uiMenuSessionKey(&g_shotMenu, &chrome.theme, VK_DOWN, &chosen);
+        uiMenuSessionKey(&g_shotMenu, &chrome.theme, UI_KEY_DOWN, &chosen);
 
         for (guard = 0; guard < 4; ++guard)
-            uiMenuSessionKey(&g_shotMenu, &chrome.theme, VK_DOWN, &chosen);
+            uiMenuSessionKey(&g_shotMenu, &chrome.theme, UI_KEY_DOWN, &chosen);
 
         /* Down from Downloads (3) jumps the separator (4) onto Zoom in (5). */
         uiCheck("menu-key-skips-separator",
@@ -11772,21 +12182,21 @@ static int uiShotMain(void)
          * menu has no disabled rows any more, the shell omits those entries
          * instead of greying them out. */
         for (guard = 0; guard < 8 && g_shotMenu.key_item != 10; ++guard)
-            uiMenuSessionKey(&g_shotMenu, &chrome.theme, VK_DOWN, &chosen);
+            uiMenuSessionKey(&g_shotMenu, &chrome.theme, UI_KEY_DOWN, &chosen);
 
-        uiMenuSessionKey(&g_shotMenu, &chrome.theme, VK_DOWN, &chosen);
+        uiMenuSessionKey(&g_shotMenu, &chrome.theme, UI_KEY_DOWN, &chosen);
         uiCheck("menu-key-steps",
                 g_shotMenu.key_panel == 0 && g_shotMenu.key_item == 11);
 
         /* Right opens the focused submenu; Left closes it again. */
         while (g_shotMenu.key_item != g_shotMenuHoverItem)
-            uiMenuSessionKey(&g_shotMenu, &chrome.theme, VK_UP, &chosen);
+            uiMenuSessionKey(&g_shotMenu, &chrome.theme, UI_KEY_UP, &chosen);
 
-        uiMenuSessionKey(&g_shotMenu, &chrome.theme, VK_RIGHT, &chosen);
+        uiMenuSessionKey(&g_shotMenu, &chrome.theme, UI_KEY_RIGHT, &chosen);
         uiCheck("menu-key-right", g_shotMenu.key_panel == sub_index &&
                                       g_shotMenu.key_item == 0);
 
-        uiMenuSessionKey(&g_shotMenu, &chrome.theme, VK_LEFT, &chosen);
+        uiMenuSessionKey(&g_shotMenu, &chrome.theme, UI_KEY_LEFT, &chosen);
         uiCheck("menu-key-left", g_shotMenu.key_panel == 0 &&
                                      g_shotMenu.key_item == g_shotMenuHoverItem);
 
@@ -15852,8 +16262,8 @@ int shellStateMenuShow(void* uiMenu, int x, int y,
 
     /* Non-modal: returns as soon as the popup is on screen. The choice arrives
      * in shellProcInner as UI_MENU_MSG_DONE and is delivered there. */
-    return uiMenuHostShow(&CHROME->theme, (const UiMenu*)uiMenu, x, y,
-                          UI_MENU_ALIGN_LEFT, g_hwnd, done, ctx)
+    return shellMenuShow(&CHROME->theme, (const UiMenu*)uiMenu, x, y,
+                         UI_MENU_ALIGN_LEFT, g_hwnd, done, ctx)
                ? 0
                : SHELL_ERR_UNSUPPORTED;
 }

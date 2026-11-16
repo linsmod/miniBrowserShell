@@ -35,7 +35,7 @@ int  shellStateClipboard(int get, char* text, int cap);
 void shellStateStatus(const char* text);
 
 /* Shows a menu non-modally (the UiMenu built by shell_api.c) and returns 0 when
- * it is on screen. The completion arrives through uiMenuHostDeliver(). */
+ * it is on screen. The completion arrives through shellMenuDeliver(). */
 int  shellStateMenuShow(void* uiMenu, int x, int y,
                         void (*done)(void* ctx, int id), void* ctx);
 

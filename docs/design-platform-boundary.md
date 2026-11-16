@@ -90,3 +90,23 @@ ui/                纯绘制 + 命中（B0–B2 已完成的部分）
 - 不做“跨平台可编译”承诺：只要求 `ui/` 和 `shell_app` 不依赖 Win32 API，
   平台层只有一份 Win32 实现。
 - 不在这一步改输入语义（命中顺序、模态、overlay 层级保持 B7 P3 之后的样子）。
+
+## 7. popup 也是内容（2026-11-16 补充，P4d 的决策）
+
+菜单 / 对话框 / 标签搜索是**内容组件**，不是窗口；窗口只是它们的载体之一。
+三段责任彻底分开：
+
+- **内容组件**（`ui/`，`ui_menu` / `ui_dialog` / `ui_tabsearch` 的内容部分）：
+  布局 + `UiPainter` 绘制 + `UiPointerEvent`/`UiKeyEvent` 语义 + dismiss/chosen
+  决策。零 Win32，不知道自己被画在哪。
+- **窗口载体**（`platform_win32.c` 的 popup 适配）：一个可复用的 owned popup
+  窗口——类注册、`CreateWindowEx`、过程、capture/focus、layered 上屏、
+  消息→事件翻译。它不知道上面画的是菜单还是对话框。
+- **编排**（`shell_app` / `main.c`）：何时打开哪个组件、接到哪个载体上、
+  dismiss 后恢复什么焦点、完成后跑哪个回调。
+
+同一组件将来可以换载体：画进主窗口 surface（overlay 层，`design-input-routing.md`
+B3b 的目标）而组件一行不改；测试同理——组件直接吃手工构造的事件、画到离屏
+位图断言（`--ui-shot` 的模式）。这是对第 3 节“`ui/` 不 ShowWindow、不
+SetCapture”的强化：popup 的窗口机制也不属于 `ui/`，`ui_menu_host.c` 这个
+“持窗口的 host”在 P4d 拆散。

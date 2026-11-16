@@ -537,7 +537,7 @@ static int nextSelectable(const UiMenu* menu, int from, int dir)
     }
 }
 
-int uiMenuSessionKey(UiMenuSession* session, const UiTheme* theme, int vk,
+int uiMenuSessionKey(UiMenuSession* session, const UiTheme* theme, int key,
                      int* chosen)
 {
     UiMenuPanel* panel;
@@ -552,7 +552,7 @@ int uiMenuSessionKey(UiMenuSession* session, const UiTheme* theme, int vk,
     if (!session || session->count <= 0)
         return -1;
 
-    if (vk == VK_ESCAPE)
+    if (key == UI_KEY_ESCAPE)
         return 1;
 
     if (session->key_panel < 0 || session->key_panel >= session->count) {
@@ -562,11 +562,11 @@ int uiMenuSessionKey(UiMenuSession* session, const UiTheme* theme, int vk,
 
     panel = &session->panels[session->key_panel];
 
-    switch (vk) {
-    case VK_DOWN:
-    case VK_UP:
+    switch (key) {
+    case UI_KEY_DOWN:
+    case UI_KEY_UP:
         session->key_item = nextSelectable(panel->menu, session->key_item,
-                                           vk == VK_DOWN ? 1 : -1);
+                                           key == UI_KEY_DOWN ? 1 : -1);
         if (session->key_item < 0)
             return 0;
         session->hover_panel = session->key_panel;
@@ -574,21 +574,21 @@ int uiMenuSessionKey(UiMenuSession* session, const UiTheme* theme, int vk,
         syncOpenPanels(session, session->key_panel, session->key_item);
         return 0;
 
-    case VK_HOME:
+    case UI_KEY_HOME:
         session->key_item = firstSelectable(panel->menu, 1);
         session->hover_panel = session->key_panel;
         session->hover_item = session->key_item;
         syncOpenPanels(session, session->key_panel, session->key_item);
         return 0;
 
-    case VK_END:
+    case UI_KEY_END:
         session->key_item = firstSelectable(panel->menu, -1);
         session->hover_panel = session->key_panel;
         session->hover_item = session->key_item;
         syncOpenPanels(session, session->key_panel, session->key_item);
         return 0;
 
-    case VK_RIGHT:
+    case UI_KEY_RIGHT:
         if (session->key_item < 0)
             return 0;
         item = &panel->menu->items[session->key_item];
@@ -603,7 +603,7 @@ int uiMenuSessionKey(UiMenuSession* session, const UiTheme* theme, int vk,
         }
         return 0;
 
-    case VK_LEFT: {
+    case UI_KEY_LEFT: {
         int parent;
 
         if (session->key_panel <= 0)
@@ -621,8 +621,8 @@ int uiMenuSessionKey(UiMenuSession* session, const UiTheme* theme, int vk,
         return 0;
     }
 
-    case VK_RETURN:
-    case VK_SPACE:
+    case UI_KEY_ENTER:
+    case UI_KEY_SPACE:
         if (session->key_item < 0 || session->key_item >= panel->menu->count)
             return 0;
         item = &panel->menu->items[session->key_item];

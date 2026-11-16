@@ -138,6 +138,38 @@ int   platformImeEvent(HWND hwnd, UINT message, LPARAM flags,
                        char* utf8, size_t cap, int* phase, int* committed);
 void  platformImeAnchor(HWND hwnd, int screen_x, int screen_y);
 
+/* Popup carrier (P4d, design-platform-boundary.md §7): a popup is content, not
+ * a window. The component paints an ARGB surface and answers already-translated
+ * business events; this is the reusable owned popup window that puts it on
+ * screen. It never learns which component it is showing, so the same component
+ * can later move onto another carrier (an overlay layer) unchanged. */
+typedef struct UiPopupOps {
+    void* user;
+    int  (*pointer)(void* user, const UiPointerEvent* event); /* 1 = consumed */
+    int  (*key)(void* user, const UiKeyEvent* event);
+    void (*activate)(void* user, int active);   /* foreground gained/lost */
+    void (*captureLost)(void* user);            /* an outside click took it */
+    void (*appMessage)(void* user, unsigned id, WPARAM wp, LPARAM lp);
+} UiPopupOps;
+
+HWND platformPopupCreate(const UiPopupOps* ops, HWND owner, int x, int y,
+                         int w, int h);
+void platformPopupDestroy(HWND hwnd);
+void platformPopupShow(HWND hwnd, int on);      /* SW_SHOWNOACTIVATE / hide */
+void platformPopupCapture(HWND hwnd, int on);
+void platformPopupFocus(HWND hwnd);
+HWND platformPopupFocusSave(void);              /* GetFocus() before showing */
+void platformPopupFocusRestore(HWND hwnd);
+
+/* The ARGB (32bpp top-down premultiplied) surface; the component paints it and
+ * calls Present with the surface's screen position. Surface memory lives in
+ * the carrier and is reused while the size matches. */
+int  platformPopupSurface(HWND hwnd, int w, int h, void** bits);
+void platformPopupPresent(HWND hwnd, int x, int y, int w, int h);
+
+/* Work area of the monitor a screen point falls on (where a popup may open). */
+UiRect platformWorkAreaAt(int x, int y);
+
 /* Resize hit-test thickness for this window's DPI (WM_NCHITTEST decides with
  * it; the chrome keeps the same number for its own frame padding). */
 int   platformFrameBorder(HWND hwnd);

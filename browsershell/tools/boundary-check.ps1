@@ -28,12 +28,10 @@ $root = Split-Path $PSScriptRoot -Parent
 $uiBaseline = @{
     'ui_tabsearch.c' = 15   # P4: its own popup window (keys went in P3b)
     'ui_dialog.c'    = 18   # P4: still its own window procedure
-    'ui_menu_host.c' = 16   # P4
-    'ui_menu.c'      = 10   # P4
+    'ui_menu.c'      = 0    # pure content since P4d: UiKey in, no window
     'ui_chrome.c'    = 1    # the --ui-shot offscreen executor
     'ui_chrome.h'    = 1
     'ui_dialog.h'    = 1
-    'ui_menu_host.h' = 1
 }
 
 # main.c: lines naming a platform message. Counted as lines, not occurrences:

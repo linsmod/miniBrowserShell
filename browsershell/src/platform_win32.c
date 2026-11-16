@@ -1616,3 +1616,376 @@ void* platformWindowUser(HWND hwnd)
     return p ? p->ops.user : NULL;
 }
 
+/* ------------------------------------------------------------------------- */
+/* popup carrier (P4d, design-platform-boundary.md §7)                       */
+/* ------------------------------------------------------------------------- */
+
+/* One reusable owned popup window. A popup is content, not a window: the
+ * component (menu, dialog, tab search) paints into the ARGB surface below and
+ * answers already-translated business events; the carrier only knows how to
+ * put such a surface on screen and how to feed it. It never learns which
+ * component is on it, so the same component can later move onto another
+ * carrier (an overlay layer in the shell surface) unchanged. */
+
+#define PLATFORM_POPUP_CLASS L"MiniShellPopupWindow"
+#define PLATFORM_POPUP_MAX   8
+
+typedef struct ShellPopup {
+    UiPopupOps ops;
+    HWND hwnd;
+    /* The layered surface: the component paints the bits, Present puts them
+     * on the screen (UpdateLayeredWindow is a window call, so it lives here). */
+    HDC     memdc;
+    HBITMAP dib;
+    HGDIOBJ old_bitmap;
+    void*   bits;
+    int     surface_w;
+    int     surface_h;
+    struct ShellPopup* next;
+} ShellPopup;
+
+static ShellPopup* g_popups;
+static int g_popupClassReady;
+
+static ShellPopup* popupForWindow(HWND hwnd)
+{
+    ShellPopup* p = g_popups;
+
+    while (p && p->hwnd != hwnd)
+        p = p->next;
+
+    return p;
+}
+
+static void popupSurfaceFree(ShellPopup* p)
+{
+    if (p->memdc) {
+        if (p->old_bitmap)
+            SelectObject(p->memdc, p->old_bitmap);
+        DeleteDC(p->memdc);
+        p->memdc = NULL;
+        p->old_bitmap = NULL;
+    }
+
+    if (p->dib) {
+        DeleteObject(p->dib);
+        p->dib = NULL;
+    }
+
+    p->bits = NULL;
+    p->surface_w = 0;
+    p->surface_h = 0;
+}
+
+static void popupDestroy(ShellPopup* p)
+{
+    ShellPopup** link = &g_popups;
+
+    while (*link && *link != p)
+        link = &(*link)->next;
+
+    if (*link)
+        *link = p->next;
+
+    popupSurfaceFree(p);
+
+    if (p->hwnd)
+        DestroyWindow(p->hwnd);
+
+    free(p);
+}
+
+static LRESULT CALLBACK popupProc(HWND hwnd, UINT message, WPARAM wParam,
+                                  LPARAM lParam)
+{
+    ShellPopup* p = popupForWindow(hwnd);
+    UiPointerEvent pointer;
+    UiKeyEvent key;
+
+    if (!p)
+        return DefWindowProcW(hwnd, message, wParam, lParam);
+
+    switch (message) {
+    /* Pointer input, same contract as the shell window (P3a): the component
+     * answers in business events. The popup holds the capture while visible,
+     * so moves outside its rect keep arriving. */
+    case WM_MOUSEMOVE:
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONUP:
+    case WM_LBUTTONDBLCLK:
+    case WM_RBUTTONDOWN:
+    case WM_RBUTTONUP:
+    case WM_RBUTTONDBLCLK:
+    case WM_MBUTTONDOWN:
+    case WM_MBUTTONUP:
+    case WM_MBUTTONDBLCLK:
+    case WM_MOUSEWHEEL: {
+        int x = (int)(short)LOWORD(lParam);
+        int y = (int)(short)HIWORD(lParam);
+        POINT point;
+
+        if (message == WM_MOUSEWHEEL) {
+            /* Screen coordinates on the wire; the surface is placed in screen
+             * space, so the event can stay in the same space as the click. */
+            point.x = x;
+            point.y = y;
+            ScreenToClient(hwnd, &point);
+            x = point.x;
+            y = point.y;
+
+            if (!platformPointerEvent(message, (unsigned)LOWORD(wParam),
+                                      x, y, GET_WHEEL_DELTA_WPARAM(wParam),
+                                      &pointer))
+                return 0;
+        } else if (!platformPointerEvent(message, (unsigned)wParam, x, y, 0,
+                                         &pointer)) {
+            return 0;
+        }
+
+        /* The component owns every pointer pixel of its surface; nothing here
+         * falls through to DefWindowProc. */
+        if (p->ops.pointer && p->ops.user)
+            p->ops.pointer(p->ops.user, &pointer);
+
+        return 0;
+    }
+
+    case WM_KEYDOWN:
+    case WM_KEYUP:
+    case WM_SYSKEYDOWN:
+    case WM_SYSKEYUP:
+    case WM_CHAR:
+    case WM_SYSCHAR:
+        if (platformKeyEvent(message, wParam, lParam, &key) &&
+            p->ops.key && p->ops.user)
+            p->ops.key(p->ops.user, &key);
+
+        return 0;
+
+    /* Focus loss alone is not a dismiss for every popup (the menu is not the
+     * active window and a hidden test run never gets focus); the component
+     * decides. */
+    case WM_ACTIVATEAPP:
+        if (p->ops.activate && p->ops.user)
+            p->ops.activate(p->ops.user, wParam ? 1 : 0);
+        return 0;
+
+    case WM_CAPTURECHANGED:
+        if ((HWND)lParam != hwnd && p->ops.captureLost && p->ops.user)
+            p->ops.captureLost(p->ops.user);
+        return 0;
+
+    case WM_SETCURSOR:
+        SetCursor(LoadCursorW(NULL, IDC_ARROW));
+        return TRUE;
+
+    case WM_ERASEBKGND:
+        return 1;
+
+    default:
+        break;
+    }
+
+    /* The whole WM_APP range belongs to the component (async completion, test
+     * hooks); ids are component-private. This is how a dismiss reaches the
+     * orchestration - a DONE that lands here in DefWindowProc would leave the
+     * carrier up with the capture, and the shell would look dead. */
+    if (message >= WM_APP && message <= WM_APP + 0x3FFF) {
+        if (p->ops.appMessage && p->ops.user)
+            p->ops.appMessage(p->ops.user, message, wParam, lParam);
+        return 0;
+    }
+
+    return DefWindowProcW(hwnd, message, wParam, lParam);
+}
+
+HWND platformPopupCreate(const UiPopupOps* ops, HWND owner, int x, int y,
+                         int w, int h)
+{
+    static const WCHAR* class_name = PLATFORM_POPUP_CLASS;
+    WNDCLASSEXW cls;
+    ShellPopup* p;
+    int count = 0;
+
+    if (!ops || !ops->user)
+        return NULL;
+
+    if (!g_popupClassReady) {
+        memset(&cls, 0, sizeof(cls));
+        cls.cbSize = sizeof(cls);
+        cls.lpfnWndProc = popupProc;
+        cls.hInstance = (HINSTANCE)GetModuleHandleW(NULL);
+        cls.hCursor = LoadCursorW(NULL, IDC_ARROW);
+        cls.hbrBackground = NULL;
+        cls.lpszClassName = class_name;
+
+        if (!RegisterClassExW(&cls) &&
+            GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+            return NULL;
+
+        g_popupClassReady = 1;
+    }
+
+    for (p = g_popups; p; p = p->next)
+        ++count;
+
+    if (count >= PLATFORM_POPUP_MAX)
+        return NULL;
+
+    p = (ShellPopup*)calloc(1, sizeof(*p));
+
+    if (!p)
+        return NULL;
+
+    p->ops = *ops;
+    p->hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                              class_name, L"", WS_POPUP, x, y, w, h,
+                              owner, NULL, (HINSTANCE)GetModuleHandleW(NULL),
+                              NULL);
+
+    if (!p->hwnd) {
+        free(p);
+        return NULL;
+    }
+
+    p->next = g_popups;
+    g_popups = p;
+    return p->hwnd;
+}
+
+void platformPopupDestroy(HWND hwnd)
+{
+    ShellPopup* p = popupForWindow(hwnd);
+
+    if (p)
+        popupDestroy(p);
+}
+
+void platformPopupShow(HWND hwnd, int on)
+{
+    if (hwnd)
+        ShowWindow(hwnd, on ? SW_SHOWNOACTIVATE : SW_HIDE);
+}
+
+void platformPopupCapture(HWND hwnd, int on)
+{
+    platformWindowCapture(hwnd, on);
+}
+
+void platformPopupFocus(HWND hwnd)
+{
+    if (hwnd)
+        SetFocus(hwnd);
+}
+
+HWND platformPopupFocusSave(void)
+{
+    return GetFocus();
+}
+
+void platformPopupFocusRestore(HWND hwnd)
+{
+    if (hwnd && IsWindow(hwnd))
+        SetFocus(hwnd);
+}
+
+int platformPopupSurface(HWND hwnd, int w, int h, void** bits)
+{
+    ShellPopup* p = popupForWindow(hwnd);
+    BITMAPINFO info;
+    HDC screen;
+    void* memory = NULL;
+
+    if (!p || w <= 0 || h <= 0 || !bits)
+        return 0;
+
+    if (p->memdc && p->surface_w == w && p->surface_h == h) {
+        *bits = p->bits;
+        return 1;
+    }
+
+    popupSurfaceFree(p);
+
+    screen = GetDC(NULL);
+    p->memdc = CreateCompatibleDC(screen);
+    ReleaseDC(NULL, screen);
+
+    if (!p->memdc)
+        return 0;
+
+    memset(&info, 0, sizeof(info));
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = w;
+    info.bmiHeader.biHeight = -h;   /* top-down: row 0 is the top */
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+
+    p->dib = CreateDIBSection(p->memdc, &info, DIB_RGB_COLORS, &memory, NULL, 0);
+
+    if (!p->dib || !memory) {
+        popupSurfaceFree(p);
+        return 0;
+    }
+
+    p->old_bitmap = SelectObject(p->memdc, p->dib);
+    p->bits = memory;
+    p->surface_w = w;
+    p->surface_h = h;
+
+    *bits = memory;
+    return 1;
+}
+
+void platformPopupPresent(HWND hwnd, int x, int y, int w, int h)
+{
+    ShellPopup* p = popupForWindow(hwnd);
+    POINT destination;
+    POINT source;
+    SIZE size;
+    BLENDFUNCTION blend;
+    HDC screen;
+
+    if (!p || !p->memdc)
+        return;
+
+    destination.x = x;
+    destination.y = y;
+    source.x = 0;
+    source.y = 0;
+    size.cx = w;
+    size.cy = h;
+    blend.BlendOp = AC_SRC_OVER;
+    blend.BlendFlags = 0;
+    blend.SourceConstantAlpha = 255;
+    blend.AlphaFormat = AC_SRC_ALPHA;
+
+    screen = GetDC(NULL);
+    UpdateLayeredWindow(hwnd, screen, &destination, &size, p->memdc, &source,
+                        0, &blend, ULW_ALPHA);
+    ReleaseDC(NULL, screen);
+}
+
+/* The work area of the monitor a screen point falls on (where a popup may
+ * open). Falls back to the primary screen metrics. */
+UiRect platformWorkAreaAt(int x, int y)
+{
+    POINT point;
+    HMONITOR monitor;
+    MONITORINFO info;
+
+    point.x = x;
+    point.y = y;
+    monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+    memset(&info, 0, sizeof(info));
+    info.cbSize = sizeof(info);
+
+    if (monitor && GetMonitorInfoW(monitor, &info))
+        return uiRectMake(info.rcWork.left, info.rcWork.top,
+                          info.rcWork.right - info.rcWork.left,
+                          info.rcWork.bottom - info.rcWork.top);
+
+    return uiRectMake(0, 0, GetSystemMetrics(SM_CXSCREEN),
+                      GetSystemMetrics(SM_CYSCREEN));
+}
+

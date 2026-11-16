@@ -1,14 +1,14 @@
 # tools/context-menu-check.ps1 - the shell's context menus are non-modal now.
 #
 # The three context menus (tab strip, page, inspect) used to run
-# uiMenuHostRun's nested loop. They now use the same async popup as the app
-# menu: the call returns with the popup on screen and the choice arrives in the
+# a nested message loop. They now use the same async popup as the app menu:
+# the call returns with the popup on screen and the choice arrives in the
 # shell's message handling. This script proves the order "open -> after open ->
 # choice" and that the chosen row still does its job.
 #
 # Headless: AGB_TEST_*_MENU opens a menu from the message loop and
 # AGB_TEST_MENU_PICK=<id> picks a row inside it, so the real mouse is never
-# touched (ui_menu_host runs the same session-click path a click takes).
+# touched (shellMenuPick runs the same session-click path a click takes).
 #
 #   pwsh -File tools\context-menu-check.ps1
 param(

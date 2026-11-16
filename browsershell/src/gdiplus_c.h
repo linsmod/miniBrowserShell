@@ -3,7 +3,7 @@
  *
  * MSVC's <gdiplus.h> only works as C++ (the whole header sits inside
  * `namespace Gdiplus`).  The shell UI is plain C, so this header declares just
- * the flat entry points and enums ui_theme.c/ui_widgets.c/ui_menu_host.c use.
+ * the flat entry points and enums the shell UI uses.
  * The DLL exports these names undecorated on x64, and gdiplus.lib imports
  * them, so nothing here needs C++.
  */

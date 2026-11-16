@@ -4,10 +4,11 @@
  *
  * Chrome context menus are flat rounded panels with 30 px rows, a hover
  * highlight that ignores separators/disabled rows, right-aligned shortcut
- * text and side-opening submenus. This module owns all of that in plain C so
- * `--ui-shot` can lay out, hit-test and paint a menu into the offscreen DIB
- * without a window; `ui_menu_host.c` adds the layered Win32 popup and the
- * modal message loop.
+ * text and side-opening submenus. This module owns all of that in plain C and
+ * knows nothing about a window: it lays out, hit-tests, paints into a
+ * UiPainter and answers UiPointerEvent/UiKey events, so `--ui-shot` can drive
+ * a menu with no window at all. The layered popup carrier is
+ * `platform_win32.c` (P4d); the shell's orchestration is `shell_menu.h`.
  *
  * Strings are borrowed: a menu (and every submenu it points at) must stay
  * alive while a UiMenuSession is in use.
@@ -16,6 +17,7 @@
 #ifndef AGAVE_UI_MENU_H
 #define AGAVE_UI_MENU_H
 
+#include "ui_event.h"     /* UiKey */
 #include "ui_theme.h"
 
 #define UI_MENU_MAX_ITEMS  24
@@ -104,9 +106,10 @@ void uiMenuSessionBegin(UiMenuSession* session, const UiMenu* root,
 /* Mouse: hover + open/close submenus. */
 void uiMenuSessionMove(UiMenuSession* session, const UiTheme* theme, int x, int y);
 
-/* Keyboard. Returns 1 = dismiss (see *chosen), 0 = handled and still open,
- * -1 = not a menu key. */
-int  uiMenuSessionKey(UiMenuSession* session, const UiTheme* theme, int vk,
+/* Keyboard, as a business key (UiKey, ui_event.h) — the menu is content and
+ * never sees a virtual key. Returns 1 = dismiss (see *chosen), 0 = handled and
+ * still open, -1 = not a menu key. */
+int  uiMenuSessionKey(UiMenuSession* session, const UiTheme* theme, int key,
                       int* chosen);
 
 /* Mouse click. Returns 1 = dismiss with *chosen (0 = cancelled/outside),

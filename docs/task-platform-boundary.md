@@ -10,30 +10,33 @@
 输入用业务事件（`UiPointerEvent` / `UiKeyEvent` / `UiImeEvent` / `UiCommand`），
 不再让 `ui/` 或业务代码读 `WM_*`。
 
-## 现状（2026-11-16，P4c 之后核对）
+## 现状（2026-11-16，P4d-1 之后核对）
 
-| 文件 | 行数 | 含 `WM_` 的行 | 创建/捕获/显示窗口的调用 |
+行数是**非空行**（`(Get-Content file | ? Trim).Count`），`WM_` 列是**代码行**（去掉注释行，
+和 `tools/boundary-check.ps1` 同口径）。
+
+| 文件 | 非空行 | 含 `WM_` 的代码行 | 说明 |
 |---|---|---|---|
-| `src/main.c` | 13,806 | 94（代码行，棘轮） | 5（挂起提示框、探针窗口、handoff 窗口：P4/P5） |
-| `src/platform_win32.c` | 1,294 | 81 | 0（唯一持有 `BeginPaint`/`BitBlt`，也是唯一的消息翻译点 + 唯一的键表 + 唯一的剪贴板 + IME） |
-| `src/platform_win32.h` | 163 | 11 | 0 |
-| `src/ui_tabsearch.c` | 1,235 | 14 | 4（键/剪贴板/IME 已走事件与回调，剩下的 `WM_*` 是它自己的窗口过程） |
-| `src/ui_menu_host.c` | 633 | 13 | 5 |
-| `src/ui_dialog.c` | 544 | 10 | 5 |
-| `src/ui_textedit.c` | 481 | 0 | 0（键事件按 `UiKey`，不再 include `<windows.h>`） |
-| `src/ui_input.c` | 74 | 0 | 0（不再 include `<windows.h>`，命中链就是线上路由） |
-| `src/ui_chrome.c` | 1,019 | 0 | 1 |
-| `src/ui_inspect.c` | 227 | 1（注释） | 0 |
+| `src/main.c` | 14,136 | 94（棘轮） | 壳 + 编排：`WinMain`、窗口过程剩余分支、`shell_menu.*` 的菜单编排（P4d-1） |
+| `src/platform_win32.c` | 1,596 | 102 | 唯一的消息翻译点 + 唯一的键表 + 剪贴板 + IME + **popup 载体**（P4d-1）；窗口创建/capture/focus 的唯一调用点 |
+| `src/platform_win32.h` | 191 | 2 | `ShellPlatformOps` + `UiPopupOps` 契约 |
+| `src/ui_tabsearch.c` | 1,235 | 9 | 还剩自己的窗口过程（P4d-3 收口；键/剪贴板/IME 已走事件与回调） |
+| `src/ui_dialog.c` | 444 | 12 | 还剩自己的窗口过程（P4d-2 收口；按键已走平台翻译） |
+| `src/ui_menu.c` | 799 | 0 | P4d-1 之后是纯内容：`UiKey` 进，无窗口 |
+| `src/ui_textedit.c` | 481 | 0 | 键事件按 `UiKey`，不再 include `<windows.h>` |
+| `src/ui_input.c` | 74 | 0 | 不再 include `<windows.h>`，命中链就是线上路由 |
+| `src/ui_chrome.c` | 826 | 0 | 1 处窗口调用在 `--ui-shot` 的离屏路径，属于执行器，可留 |
+| `src/ui_inspect.c` | 184 | 0 | 已干净 |
 
 已经干净的部分：`ui_paint.*`（命令录制）、`ui_chrome` / `ui_tabstrip` / `ui_toolbar` /
 `ui_findbar` / `ui_statusbar` / `ui_widgets`（收 `UiMouseEvent` + 时间戳参数）、
 `ui_surface` / `ui_focus` / `ui_ring` / `ui_shortcut` / `ui_anim` / `ui_textedit`（纯数据 /
 纯模型）、`ui_input.*`（只有 `uiInputHitTest` 与 `uiMouseEventFromPointer`，零 Win32）。
-`ui_chrome.c` 剩下的那一处窗口调用在 `--ui-shot` 的离屏路径里，属于执行器，可留。
+`ui_menu.c` 在 P4d-1 归零：菜单的窗口机制已经搬进 `platform_win32.c` 的 popup 载体。
 
-已知的 `ui/` 残留（P4 消化，`tools/boundary-check.ps1` 记着上限）：popup 三件套
-（tabsearch/menu/menu_host/dialog）仍然有窗口过程、`SetCapture`/`SetFocus`/`WM_*`。
-`ui_dialog.c` 的按键已经借平台翻译（`platformKeyEvent`），这是 P4 把它搬进平台之前的过渡。
+已知的 `ui/` 残留（P4 消化，`tools/boundary-check.ps1` 记着上限）：`ui_dialog.c` 与
+`ui_tabsearch.c` 仍然有窗口过程、`SetCapture`/`SetFocus`/`WM_*`，按 P4d-2（dialog）→
+P4d-3（tabsearch）收口。`ui_dialog.c` 的按键已经借平台翻译（`platformKeyEvent`）。
 
 `main.c` 里平台相关的大块（按搬迁顺序）：
 
@@ -208,11 +211,39 @@ P4 是四件互不依赖的事，按这个顺序做（每片一次构建、一�
   `uiTabSearchIme(phase, utf8, committed)`，候选窗位置经
   `UiTabSearchCallbacks::ime_anchor` 回调给宿主。页面转发保持原始消息
   （view ABI 说 Win32，见 P3a）。`main.c` 的 `WM_*` 行 100 → 94（棘轮下调）。
-- **P4d popup 窗口收口**：菜单/标签搜索/对话框保留窗口（它们要超出客户区），但窗口过程、
-  `SetCapture`、`SetFocus` 收进 `platform_win32.c` 的 popup 适配；`ui_menu_host`/`ui_dialog`/
-  `ui_tabsearch` 只暴露“绘制到给定 DC + 收 `UiPointerEvent`/`UiKeyEvent`”的接口
-  （B7 P4 的目标，按新事件类型重做，不再用 `main.c` 里的 `HTTRANSPARENT` 补丁）。
-  `ui_dialog.c` 的 `platform_win32.h` 过渡 include 在这一片清掉。
+- **P4d popup 收口**（形状见 `design-platform-boundary.md` §7：popup 是内容，
+  窗口是载体）。不再是“搬窗口过程”，而是把三个持窗口的 host 拆开：
+  - **内容组件**（`ui/`，零 Win32）：`ui_menu` / `ui_dialog` / `ui_tabsearch`
+    只留布局 + 绘制（painter 画进平台给的 ARGB 位图）+ 事件语义
+    （`UiPointerEvent`/`UiKeyEvent`，键全部 `UiKey`）+ dismiss/chosen 决策。
+  - **窗口载体**（平台，通用 popup 适配）：类注册/创建/过程/capture/focus/
+    `UpdateLayeredWindow` 上屏/消息翻译，`UiPopupOps` 回调（pointer/key/
+    activate/captureLost/appMessage）。载体不知道画的是谁。
+  - **编排**（`main.c`）：开/关、焦点保存恢复、完成回调、测试钩子
+    （`AGB_TEST_MENU_PICK` 等）。
+  - 拆分顺序：menu（最薄）→ dialog → tabsearch；`ui_dialog.c` 的
+    `platform_win32.h` 过渡 include 在 dialog 收口时清掉。
+  - **P4d-1 菜单（已完成，2026-11-16）**：`ui_menu_host.c/.h`（633 行的持窗口 host）
+    删除，拆成三段：
+    - 平台载体（`platform_win32.c`）：`UiPopupOps`（`pointer`/`key`/`activate`/
+      `captureLost`/`appMessage`）+ `platformPopupCreate/Destroy/Show/Capture/Focus`、
+      `platformPopupFocusSave/Restore`、`platformPopupSurface`（32bpp ARGB DIB，尺寸不变时复用）/
+      `platformPopupPresent`（`UpdateLayeredWindow` 的唯一调用点）、
+      `platformWorkAreaAt`（多显示器工作区）。窗口类 `MiniShellPopupWindow`，
+      `WS_EX_LAYERED|TOOLWINDOW|TOPMOST` + `SW_SHOWNOACTIVATE`，与旧 host 同构；
+      载体的 `WM_APP` 段转给组件的 `appMessage`（完成/测试消息），组件不知道载体存在。
+    - 内容（`ui_menu.c/.h`）：`uiMenuSessionKey` 的 `vk` 改成 `UiKey`，`ui_menu.c`
+      的边界符号归零——布局、绘制、`UiPointerEvent`/`UiKeyEvent` 语义、dismiss/chosen
+      决策全在这里，不再有窗口。
+    - 编排（`shell_menu.h` + `main.c`）：`shellMenuShow/Cancel/Deliver`、
+      `shellMenuPick`（`AGB_TEST_MENU_PICK` 的真实点击路径）、`shellMenuReopenPoint`；
+      捕获丢失/Alt-Tab/右键重开/隐藏运行（`uiHiddenRun()`，日志
+      `menu popup: off-screen run`）都在这里决策。
+    - 行数：`main.c` 非空行 13,806 → 14,136（编排 + 渲染 + 测试钩子）；`platform_win32.c`
+      1,294 → 1,596；`ui_menu.c` 边界符号 10 → 0；`main.c` 的 `WM_*` 代码行 94 不变
+      （编排里没有新的 `WM_*`）。`--ui-shot` 224 checks 不变（菜单键盘断言改用 `UI_KEY_*`）；
+      全套 30/30 绿（43.4 s）。
+  - P4d-2 dialog、P4d-3 tabsearch 待做（形状同上，载体复用，不需要新窗口代码）。
 
 验收：`ui/` 下 `rg "WM_|CreateWindow|SetCapture|SetFocus|Imm[A-Z]|OpenClipboard"` 为空
 （`ui_paint_gdiplus.c` 与 `--ui-shot` 的离屏 DC 除外）；`window-leak-check`、
@@ -282,7 +313,9 @@ pwsh -File tools\platform-split.ps1 -Source temp\funcmap\main-pre-pX.c
 | P4a 剪贴板 | 完成（2026-11-16）：新增 `platformClipboardSet/Get`（CF_UNICODETEXT + 宽窄转换）；`main.c` 的三处复制与 shell host API 都改成一行；标签搜索的过滤器改走 `UiTabSearchCallbacks::clipboard_get/set`，`ui_tabsearch.c` 不再开剪贴板。`main.c` 13,924 → 13,853，`ui_tabsearch.c` 1,311 → 1,277；`--ui-shot` 223 checks；全套 30/30 绿（42.4 s） |
 | P4b 光标 + DPI | 完成（2026-11-16）：`UiCursor` + `uiPartCursor`（ui_widgets/ui_chrome，纯数据）；`WM_SETCURSOR` 全部判定进平台（`ShellPlatformOps::cursor` 答形状），inspect 十字走 `platformCursorApply`；`WM_DPICHANGED` 的 suggested rect 由 `platformWindowApplySuggestedRect` 应用。`--ui-shot` 224 checks（新增 `cursor-shape-map`）；棘轮 101 → 100；全套 30/30 绿（37.1 s） |
 | P4c IME | 完成（2026-11-16）：`platformImeEvent`（消息 → `UiImePhase` + UTF-8 文本 + committed）与 `platformImeAnchor`（候选窗定位）进平台；地址栏/查找栏/标签搜索不再出现 `Imm*`/`GCS_*`，标签搜索改收 phase+文本并经 `ime_anchor` 回调定位候选窗。棘轮 100 → 94；`--ui-shot` 224 checks；全套 30/30 绿（37.6 s） |
-| P4d popup 窗口收口 | 未开始 |
+| P4d-1 菜单 popup | 完成（2026-11-16）：`ui_menu_host.c/.h` 删除，拆成「平台载体 / 内容 / 编排」三段。载体（`platform_win32.c`）：`UiPopupOps` + `platformPopupCreate/Destroy/Show/Capture/Focus`、`platformPopupFocusSave/Restore`、`platformPopupSurface`/`platformPopupPresent`（`UpdateLayeredWindow` 唯一调用点）、`platformWorkAreaAt`，窗口类 `MiniShellPopupWindow`（layered/toolwindow/topmost + `SW_SHOWNOACTIVATE`），`WM_*`/`WM_APP` 全部翻成事件与组件消息；内容（`ui_menu.c`）：`uiMenuSessionKey` 收 `UiKey`，边界符号 10 → 0；编排（`shell_menu.h` + `main.c`）：`shellMenuShow/Cancel/Deliver/Pick/ReopenPoint`、捕获丢失/Alt-Tab/右键重开/隐藏运行。`--ui-shot` 224 checks 不变；`main.c` 的 `WM_*` 代码行 94 不变；全套 30/30 绿（43.4 s）。定向：`context-menu-check`、`window-leak-check` 绿 |
+| P4d-2 对话框 popup | 未开始（复用同一载体；`ui_dialog.c` 的 `platform_win32.h` 过渡 include 在这一片清掉） |
+| P4d-3 标签搜索 popup | 未开始（复用同一载体；完成后 `ui/` 的 popup 窗口机制归零） |
 | P5 定时器/探针/handoff | 未开始 |
 
 ## 恢复指引

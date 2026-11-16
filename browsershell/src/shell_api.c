@@ -15,7 +15,7 @@
 #include "shell_api.h"
 #include "shell_host.h"
 #include "shell_pages.h"
-#include "ui_menu_host.h"
+#include "shell_menu.h"
 #include "ui_dialog.h"
 
 static int host_get(void* user, const char* key, char* out, int cap)
