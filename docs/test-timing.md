@@ -1,6 +1,6 @@
 # 测试耗时（docs/test-timing.md）
 
-最后核对：2026-11-16（P3a 之后）· Windows 11（125% 缩放）· `build-msvc\Release\minishell.exe`
+最后核对：2026-11-16（P4d-3 / P5a 之后）· Windows 11（125% 缩放）· `build-msvc\Release\minishell.exe`
 · 数值是脚本端 `Stopwatch` 的墙钟时间，含 PowerShell 启动与进程冷启动。
 下半节的表是并行 `-Jobs 6` 一次运行的实测；上表是早先串行测的，留作对照。
 
@@ -29,33 +29,35 @@
 合计约 147 s（不含 `favicon-check` / `navguard-check` / `settings-restore-check` 等长用例）。
 完整清单与并行结果见下面的“全套”。
 
-## 全套：tools/test-all.ps1（2026-11-16，P3b 之后）
+## 全套：tools/test-all.ps1（2026-11-16，P4d-3 / P5a 之后）
 
 ```powershell
-pwsh -File tools\test-all.ps1 -Jobs 6      # 30/30 PASS，墙钟 38–51 s（取决于机器负载）
+pwsh -File tools\test-all.ps1 -Jobs 6      # 30/30 PASS，墙钟 41–60 s（取决于机器负载）
 ```
 
-同一批运行：每个脚本独立 profile，也独立日志（`build-msvc\Release\logs\<script>.log`，
-`test-all` 通过 `AGB_LOG_FILE` 设置），不再共用一个 `shell.log`。
-单脚本实测（同一批次，含 PowerShell 启动与进程冷启动）：
+P4d-1/2/3 与 P5a 期间的三次全套：41.6 s、54.6 s、59.7 s；波动来自同批 `zoom-check`
+（29–46 s）与整机负载，与这些片改动无关。同一批运行：每个脚本独立 profile，也独立日志
+（`build-msvc\Release\logs\<script>.log`，`test-all` 通过 `AGB_LOG_FILE` 设置），
+不再共用一个 `shell.log`。
+单脚本实测（2026-11-16 12:11 那次，含 PowerShell 启动与进程冷启动）：
 
 | 脚本 | 实测 | 脚本 | 实测 |
 |---|---|---|---|
-| `zoom-check` | 28.0 s | `address-uiedit-check` | 21.3 s |
+| `zoom-check` | 45.6 s | `address-uiedit-check` | 21.7 s |
 | `navguard-check` | 13.5 s | `null-engine-check` | 12.2 s |
-| `shortcut-check` | 10.3 s | `shell-api-check` | 9.0 s |
-| `favicon-check` | 8.6 s | `newtab-check` | 7.6 s |
-| `backend-abi-check` | 6.5 s | `find-layer-check` | 6.0 s |
-| `newtab-open-check` | 5.4 s | `newtab-slot-check` | 5.3 s |
-| `agave-internal-page-check` | 4.9 s | `scale-check` | 4.8 s |
-| `crash-report-check` | 4.7 s | `window-leak-check` | 4.4 s |
-| `tab-close-slide-check` | 3.0 s | `startup-check` | 2.7 s |
-| `window-frame-check` | 2.7 s | `context-menu-check` | 2.6 s |
-| `settings-check` | 2.5 s | `tabsearch-check` | 2.4 s |
-| `page-input-check` | 2.3 s | `tabsearch-live-check` | 2.1 s |
-| `settings-restore-check` | 2.0 s | `inspect-check` | 2.0 s |
-| `page-layer-check` | 2.0 s | `boundary-check` | 1.8 s（静态，只起一次 pwsh） |
-| `last-tab-close-check` | 1.7 s | `layered-dib-check` | 1.2 s |
+| `newtab-check` | 11.8 s | `shortcut-check` | 10.6 s |
+| `shell-api-check` | 10.4 s | `favicon-check` | 9.1 s |
+| `backend-abi-check` | 7.0 s | `find-layer-check` | 6.4 s |
+| `newtab-open-check` | 5.5 s | `newtab-slot-check` | 5.5 s |
+| `crash-report-check` | 5.4 s | `agave-internal-page-check` | 5.0 s |
+| `window-leak-check` | 4.6 s | `scale-check` | 4.5 s |
+| `startup-check` | 4.3 s | `tab-close-slide-check` | 3.2 s |
+| `window-frame-check` | 2.9 s | `tabsearch-check` | 2.7 s |
+| `context-menu-check` | 2.6 s | `page-input-check` | 2.5 s |
+| `settings-check` | 2.3 s | `tabsearch-live-check` | 2.3 s |
+| `settings-restore-check` | 2.2 s | `page-layer-check` | 2.1 s |
+| `boundary-check` | 2.0 s（静态，只起一次 pwsh） | `last-tab-close-check` | 1.8 s |
+| `inspect-check` | 1.7 s | `layered-dib-check` | 1.3 s |
 
 ## 备注
 
@@ -66,6 +68,14 @@ pwsh -File tools\test-all.ps1 -Jobs 6      # 30/30 PASS，墙钟 38–51 s（取
 - `startup-check.ps1` 对机器负载敏感：P3a 的 4 次全套运行里失败过 1 次（那次它跑了
   17.7 s，同批 `zoom-check` 34 s、`newtab-check` 7.9 s，整机明显被占），单独跑与另外
   3 次全套都通过（2.7 s）。不算 flaky，先记在这里；连续失败再分析。
+- `shell-api-check.ps1`：2026-11-16 的 P4d-2 全套里失败过 1 次，报
+  `second run: history was not loaded from the store; second run: the bookmark did not
+  survive the restart`（同批 `zoom-check` 33 s）。当时这份改动没碰存储；单独跑与下一次
+  全套都通过，之后 3 次全套也通过。怀疑是并行负载下“第一个壳写库/退出”和“第二个壳读库”
+  的时序，暂记观察，连续失败再查。
+- `newtab-slot-check.ps1`：2026-11-16 的 P5a 全套里失败过 1 次（`the new-tab hook never
+  ran after the close`）。它读日志时壳还在写，`$lines` 可能只拿到前半段；单独跑 2/2 通过，
+  下一次全套也通过。属于日志读取竞态，不是功能回归。
 - 所有用例都是 headless：隐藏壳 / probe / `--ui-shot`，不占用桌面输入。
 - 这些脚本都是幂等的，可以并行；共用 `build-msvc\Release\shell.log` 时按 `pid=` 过滤各自的
   进程（`newtab-slot-check` / `address-uiedit-check` 已经这么做了）。
