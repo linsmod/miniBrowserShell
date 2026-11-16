@@ -36,3 +36,4 @@ cookies.dat
 
 # ---- local issue register (issues/ is not versioned) ----
 issues/
+/browsershell/temp/

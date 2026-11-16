@@ -46,6 +46,13 @@ MiniShell 的可执行脚本都在 `browsershell/tools/`（构建目录 `browser
 | `browsershell/tools/dlserver.ps1` | 下载/新窗口用的本地 HTTP 服务 |
 | `browsershell/tools/hangserver.ps1` | 只 accept 不响应的 TCP 服务（加载永不提交） |
 
+## 代码分析与搬迁
+
+| 脚本 | 用途 |
+|---|---|
+| `browsershell/tools/funcmap.py` | 单个 C 文件的函数清单：定义/声明、static、起止行、签名、一级调用依赖、`in_target` 标记；`--extern-out` 另出外部符号（win32/other）；`--emit-out` 把选中的函数逐字拼成草稿。用法见 `docs/task-platform-boundary.md` 的「拆分方法」 |
+| `browsershell/tools/platform-split.ps1` | 平台边界各片的 seed/stay 表 + 调用 `funcmap.py`，产出 `temp/funcmap/` 下的 CSV 与 `platform_win32.draft.c`。要复核就对片开始前的版本跑：`-Source temp\funcmap\main-pre-pX.c` |
+
 ## 构建辅助
 
 | 脚本 | 用途 |

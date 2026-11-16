@@ -43,6 +43,7 @@
 #include "ui_textedit.h"
 #include "ui_shortcut.h"
 #include "ui_input.h"
+#include "platform_win32.h"
 #include "shell_api.h"
 #include "shell_store.h"
 #include "shell_downloads.h"
@@ -252,12 +253,14 @@ static ShellWindow* windowForHwnd(HWND hwnd)
     if (!root)
         root = hwnd;
 
-    win = (ShellWindow*)GetWindowLongPtrA(root, GWLP_USERDATA);
+    /* The platform owns the window and its GWLP_USERDATA; what it hands back is
+     * the business object the window was created for. */
+    win = (ShellWindow*)platformWindowUser(root);
 
     /* Other windows on this thread (the menu/dialog popups) also keep a private
-     * pointer in GWLP_USERDATA. Reading `used` off one of those is how a pointer
-     * that is not a ShellWindow became g_cur - and the next mouse message
-     * dereferenced it. Only pointers into g_windows are ours. */
+     * pointer in their own window data. Reading `used` off one of those is how a
+     * pointer that is not a ShellWindow became g_cur - and the next mouse
+     * message dereferenced it. Only pointers into g_windows are ours. */
     if (!win || (uintptr_t)win < (uintptr_t)&g_windows[0] ||
         (uintptr_t)win >= (uintptr_t)&g_windows[MAX_SHELL_WINDOWS] ||
         !win->used)
@@ -1165,7 +1168,7 @@ static void syncChrome(void)
     syncTabSearch();
 }
 
-static int shellFrameBorder(HWND hwnd);
+
 
 static void layoutTab(int index)
 {
@@ -1187,7 +1190,7 @@ static void layoutTab(int index)
     /* The page covers the resize strip; the control hands those pixels back to
      * the shell's hit test (full-bleed rendering). Maximized: no resize. */
     agave_webview_set_resize_edge(g_tabs[index].view,
-                                  IsZoomed(g_hwnd) ? 0 : shellFrameBorder(g_hwnd));
+                                  IsZoomed(g_hwnd) ? 0 : platformFrameBorder(g_hwnd));
 }
 
 /* Windows DPI as "percent of 96" - the engine's device pixels per CSS pixel.
@@ -5346,7 +5349,7 @@ static void menuTestOpen(void)
 /* AGB_TEST_CHROME_SHOT: paint the live chrome (tab strip, toolbar, fields) into
  * an offscreen DIB and write it. Headless runs never show the window, so this
  * is the only way to see what the shell would draw. */
-static void dumpChromeShot(const char* path);
+
 
 /* AGB_TEST_TAB_SEARCH_CLICK: click the strip's tab-search entry through the same
  * mouse path a user takes. */
@@ -6458,43 +6461,76 @@ static void mainMenuDone(void* ctx, int choice)
 /* painting: UiChrome owns the pixels now                                     */
 /* ------------------------------------------------------------------------- */
 
-/* Double-buffered chrome paint: the tab strip, toolbar, find bar and status
- * bar are all GDI+ antialiased shapes, so painting straight to the window DC
- * would flash on every hover/resize. */
+/* Double-buffered chrome paint lives in platform_win32.c now: it owns the DIB,
+ * the damage rectangle and the BitBlt (B7 P2). This file supplies the layers
+ * and the document size; a frame is chrome, page, then overlays. */
 
-/* The backing store is kept across paints: a status-bubble text change
- * invalidates the whole window and a load produces several of them per second,
- * so allocating a 1100x800 DIB (and its DC) on every WM_PAINT was pure UI-thread
- * overhead. Recreated only when the client size or the window changes. */
-static HDC     g_paintDc;
-static HBITMAP g_paintBitmap;
-static HGDIOBJ g_paintOld;
-static HWND    g_paintHwnd;
-static int     g_paintW, g_paintH;
+static void paintPageLayer(UiChrome* chrome, HDC dc, const UiRect* clip);
+static void paintOverlays(UiChrome* chrome, HDC dc, const UiRect* clip);
 
-static void paintCacheFree(void)
+/* The platform paints any window, so each callback selects its own context and
+ * restores it: the paint may happen while g_cur points at another window. */
+static void platformPaintChrome(void* user, UiPainter* painter)
 {
-    if (g_paintDc) {
-        if (g_paintOld)
-            SelectObject(g_paintDc, g_paintOld);
-        DeleteDC(g_paintDc);
-    }
-    if (g_paintBitmap)
-        DeleteObject(g_paintBitmap);
+    ShellWindow* previous = g_cur;
 
-    g_paintDc = NULL;
-    g_paintBitmap = NULL;
-    g_paintOld = NULL;
-    g_paintHwnd = NULL;
-    g_paintW = 0;
-    g_paintH = 0;
+    if (user)
+        g_cur = (ShellWindow*)user;
+
+    /* A paint can be the first thing that observes a model change: the engine
+     * pumps messages inside a load, so no other hook may have run yet. */
+    if (g_cur) {
+        syncChrome();
+        uiChromePaint(CHROME, painter);
+    }
+
+    g_cur = previous;
 }
 
-/* The chrome only sees an opaque painter (ui_paint.h); every HDC-shaped step
- * stays in this platform file. These three wrap the begin/end around the
- * component paint call, so the call sites below stay one line each.
- * `clip` limits the pixels actually rasterized: the backing store already holds
- * the rest of the last frame (see paintShell). */
+static void platformPaintPage(void* user, HDC dc, const UiRect* clip)
+{
+    ShellWindow* previous = g_cur;
+
+    if (user)
+        g_cur = (ShellWindow*)user;
+
+    if (g_cur)
+        paintPageLayer(CHROME, dc, clip);
+
+    g_cur = previous;
+}
+
+static void platformPaintOverlays(void* user, HDC dc, const UiRect* clip)
+{
+    ShellWindow* previous = g_cur;
+
+    if (user)
+        g_cur = (ShellWindow*)user;
+
+    if (g_cur)
+        paintOverlays(CHROME, dc, clip);
+
+    g_cur = previous;
+}
+
+static void platformMeasure(void* user, int* width, int* height)
+{
+    ShellWindow* win = (ShellWindow*)user;
+
+    *width = win ? win->chrome.width : 0;
+    *height = win ? win->chrome.height : 0;
+}
+
+static const UiTheme* platformTheme(void* user)
+{
+    ShellWindow* win = (ShellWindow*)user;
+
+    return win ? &win->chrome.theme : NULL;
+}
+
+/* --ui-shot renders the chrome into its own DIBs without a window (it is the
+ * offscreen executor, not the window's paint path), so it still needs the
+ * painter-over-DC wrapper. The window's frame is platform_win32.c's. */
 static void paintChromeToDc(UiChrome* chrome, HDC dc, const UiRect* clip)
 {
     UiPainter* painter;
@@ -6546,225 +6582,6 @@ static void paintStatusOverlayToDc(UiChrome* chrome, HDC dc, int width, int heig
     uiChromePaintStatusOverlay(chrome, painter, -chrome->statusbar.rect.x,
                                -chrome->statusbar.rect.y);
     uiPaintEnd(painter);
-}
-
-/* The live chrome into an offscreen DIB: the headless equivalent of looking at
- * the window (AGB_TEST_CHROME_SHOT). */
-static void dumpChromeShot(const char* path)
-{
-    BITMAPINFO info;
-    HDC screen;
-    HDC dc;
-    HBITMAP bitmap;
-    HGDIOBJ old;
-    void* bits = NULL;
-    int w;
-    int h;
-    int ok = 0;
-
-    if (!path || !path[0] || !g_cur || !g_hwnd)
-        return;
-
-    syncChrome();
-
-    w = CHROME->width;
-    h = CHROME->height;
-
-    if (w <= 0 || h <= 0)
-        return;
-
-    memset(&info, 0, sizeof(info));
-    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    info.bmiHeader.biWidth = w;
-    info.bmiHeader.biHeight = -h;          /* top-down: PNG row order */
-    info.bmiHeader.biPlanes = 1;
-    info.bmiHeader.biBitCount = 32;
-    info.bmiHeader.biCompression = BI_RGB;
-
-    screen = GetDC(NULL);
-    dc = CreateCompatibleDC(screen);
-    bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, NULL, 0);
-    old = NULL;
-
-    if (dc && bitmap && bits) {
-        old = SelectObject(dc, bitmap);
-        paintChromeToDc(CHROME, dc, NULL);
-        GdiFlush();
-        ok = shotWritePng(path, (const unsigned char*)bits, w, h, w * 4) == 1;
-    }
-
-    if (old)
-        SelectObject(dc, old);
-    if (bitmap)
-        DeleteObject(bitmap);
-    if (dc)
-        DeleteDC(dc);
-    ReleaseDC(NULL, screen);
-
-    agbLog(AGB_LOG_SHELL, "test: chrome shot %dx%d -> %s (ok=%d pid=%lu)", w, h,
-           path, ok, (unsigned long)GetCurrentProcessId());
-}
-
-/* The compositor's own output: the same two layers paintShell() draws (chrome,
- * then the page DIB) into one surface. A hidden window gets no WM_PAINT, so
- * this is how a headless run can see what the window would show. */
-static void paintPageLayer(UiChrome* chrome, HDC dc, const UiRect* clip);
-static void paintOverlays(UiChrome* chrome, HDC dc, const UiRect* clip);
-static void dumpShellSurface(const char* path)
-{
-    BITMAPINFO info;
-    HDC screen;
-    HDC dc;
-    HBITMAP bitmap;
-    HGDIOBJ old;
-    void* bits = NULL;
-    int w;
-    int h;
-    int ok = 0;
-
-    if (!path || !path[0] || !g_cur || !g_hwnd)
-        return;
-
-    syncChrome();
-
-    w = CHROME->width;
-    h = CHROME->height;
-
-    if (w <= 0 || h <= 0)
-        return;
-
-    memset(&info, 0, sizeof(info));
-    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    info.bmiHeader.biWidth = w;
-    info.bmiHeader.biHeight = -h;          /* top-down: PNG row order */
-    info.bmiHeader.biPlanes = 1;
-    info.bmiHeader.biBitCount = 32;
-    info.bmiHeader.biCompression = BI_RGB;
-
-    screen = GetDC(NULL);
-    dc = CreateCompatibleDC(screen);
-    bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, NULL, 0);
-    old = NULL;
-
-    if (dc && bitmap && bits) {
-        UiRect full;
-
-        full = uiRectMake(0, 0, w, h);
-        old = SelectObject(dc, bitmap);
-        paintChromeToDc(CHROME, dc, NULL);
-        paintPageLayer(CHROME, dc, &full);
-        paintOverlays(CHROME, dc, &full);
-        GdiFlush();
-        ok = shotWritePng(path, (const unsigned char*)bits, w, h, w * 4) == 1;
-    }
-
-    if (old)
-        SelectObject(dc, old);
-    if (bitmap)
-        DeleteObject(bitmap);
-    if (dc)
-        DeleteDC(dc);
-    ReleaseDC(NULL, screen);
-
-    agbLog(AGB_LOG_SHELL, "test: shell surface %dx%d -> %s (ok=%d pid=%lu)", w, h,
-           path, ok, (unsigned long)GetCurrentProcessId());
-}
-
-static void paintShell(HWND hwnd)
-{
-    PAINTSTRUCT ps;
-    RECT client;
-    RECT update;
-    HDC hdc;
-    int fresh = 0;
-
-    hdc = BeginPaint(hwnd, &ps);
-    GetClientRect(hwnd, &client);
-
-    if (client.right <= 0 || client.bottom <= 0) {
-        EndPaint(hwnd, &ps);
-        return;
-    }
-
-    syncChrome();
-
-    if (g_paintHwnd != hwnd || g_paintW != client.right || g_paintH != client.bottom) {
-        paintCacheFree();
-        g_paintDc = CreateCompatibleDC(hdc);
-        g_paintBitmap = CreateCompatibleBitmap(hdc, client.right, client.bottom);
-        if (g_paintDc && g_paintBitmap) {
-            g_paintOld = SelectObject(g_paintDc, g_paintBitmap);
-            g_paintHwnd = hwnd;
-            g_paintW = client.right;
-            g_paintH = client.bottom;
-            fresh = 1;
-        } else {
-            paintCacheFree();
-        }
-    }
-
-    /* P1 of docs/design-compositor.md: the backing store survives paints, so
-     * only the rectangle Windows marked dirty has to be re-rasterized - a hover,
-     * a tab slide or a caret blink costs one small rect instead of the whole
-     * scene. A freshly allocated DIB (first paint, resize) has undefined
-     * content, so it always gets the full frame. */
-    update = ps.rcPaint;
-
-    if (fresh) {
-        update.left = 0;
-        update.top = 0;
-        update.right = client.right;
-        update.bottom = client.bottom;
-    }
-
-    if (update.left >= update.right || update.top >= update.bottom) {
-        EndPaint(hwnd, &ps);
-        return;
-    }
-
-    if (g_paintDc) {
-        UiRect clip;
-
-        clip.x = update.left;
-        clip.y = update.top;
-        clip.w = update.right - update.left;
-        clip.h = update.bottom - update.top;
-
-        paintChromeToDc(CHROME, g_paintDc, fresh ? NULL : &clip);
-
-        /* The page, then everything that floats above it (B7 P2/P3). */
-        paintPageLayer(CHROME, g_paintDc, &clip);
-        paintOverlays(CHROME, g_paintDc, &clip);
-
-        BitBlt(hdc, clip.x, clip.y, clip.w, clip.h, g_paintDc, clip.x, clip.y,
-               SRCCOPY);
-
-        /* AGB_TEST_PAINT_STATS: prove the damage path actually engages (how many
-         * paints were partial, and the total area vs. whole-frame repaint). */
-        {
-            static int stats = -1;
-            static unsigned long paints;
-            static unsigned long dirtyPx;
-            static unsigned long fullPx;
-
-            if (stats < 0)
-                stats = getenv("AGB_TEST_PAINT_STATS") != NULL;
-
-            if (stats) {
-                ++paints;
-                dirtyPx += (unsigned long)clip.w * (unsigned long)clip.h;
-                fullPx += (unsigned long)client.right * (unsigned long)client.bottom;
-
-                agbLog(AGB_LOG_SHELL,
-                       "paint: %ldx%ld of %ldx%ld frames=%lu area=%lu/%lu (pid=%lu)",
-                       (long)clip.w, (long)clip.h, (long)client.right,
-                       (long)client.bottom, paints, dirtyPx, fullPx,
-                       (unsigned long)GetCurrentProcessId());
-            }
-        }
-    }
-
-    EndPaint(hwnd, &ps);
 }
 
 /* Repaint only the chrome parts the last mouse event changed. Called from
@@ -7290,72 +7107,9 @@ static void applyEditFonts(void)
     syncFieldBackgrounds();
 }
 
-/* Native window frame: keep WS_THICKFRAME | WS_CAPTION and let DWM draw the
- * shadow/rounded frame, while WM_NCCALCSIZE gives the client the whole window
- * rectangle. The DWM frame is not extended into the client (an extended band is
- * what showed as a transparent edge on a maximized custom-frame window); the
- * Win11 corner preference rounds the top; DWMWA_BORDER_COLOR is set to "none"
- * so the light-mode 1px frame border cannot show as a white rim. No caption
- * dark/light color is forced here. */
-static void applyWindowFrame(ShellWindow* win)
-{
-    int extended;
-
-    if (!win || !win->hwnd)
-        return;
-
-    extended = shellOps()->prepare_frame(NULL, win->hwnd);
-
-    agbLog(AGB_LOG_SHELL, "window frame extended=%d", extended);
-}
-
-/* Chromium's maximized custom frame also clips the window region to the
- * monitor work area (ResetWindowRegion). Maximized window rects overscan the
- * work area by the invisible frame thickness; the region keeps the DWM frame
- * outside the visible surface. Restored windows have
- * no region (the full window rect is client). */
-static void updateWindowRegion(HWND hwnd)
-{
-    RECT window;
-    HMONITOR monitor;
-    MONITORINFO info;
-    RECT work;
-    HRGN region;
-
-    if (!hwnd)
-        return;
-
-    if (!IsZoomed(hwnd) || !GetWindowRect(hwnd, &window)) {
-        SetWindowRgn(hwnd, NULL, TRUE);
-        return;
-    }
-
-    monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-    memset(&info, 0, sizeof(info));
-    info.cbSize = sizeof(info);
-
-    if (!monitor || !GetMonitorInfoA(monitor, &info)) {
-        SetWindowRgn(hwnd, NULL, TRUE);
-        return;
-    }
-
-    work = info.rcWork;
-    OffsetRect(&work, -window.left, -window.top);
-
-    region = CreateRectRgnIndirect(&work);
-    if (region)
-        SetWindowRgn(hwnd, region, TRUE);   /* the window owns the region */
-}
-
-/* Resize hit-test thickness for this window's DPI (WM_NCHITTEST only; the
- * client itself covers the full window, including the DWM 1px frame). */
-static int shellFrameBorder(HWND hwnd)
-{
-    unsigned dpi = shellOps()->dpi_for_window(NULL, hwnd);
-    int frame = GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
-
-    return MulDiv(frame, (int)dpi, 96);
-}
+/* The DWM frame, the maximized region and the resize border all belong to the
+ * window manager: platform_win32.c owns them now (platformWindowApplyFrame /
+ * platformWindowUpdateRegion / platformFrameBorder). */
 
 static void updateWindowTitle(void)
 {
@@ -7401,7 +7155,7 @@ static void rethemeShellWindow(ShellWindow* win)
 
     g_cur = win;
     applyEditFonts();
-    applyWindowFrame(win);
+    platformWindowApplyFrame(win->hwnd);
     layoutAll();
 
     /* The chrome object was rebuilt from scratch, so every pixel on the window is
@@ -7904,9 +7658,42 @@ static void onChromeFocusField(void* user, int field)
     }
 }
 
-static LRESULT CALLBACK shellProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
+static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam,
+                                       LPARAM lParam);
+static void    shellResize(void* user, HWND hwnd, int width, int height,
+                           int minimized);
+static void    shellMove(void* user, HWND hwnd);
+static LRESULT shellHitTest(void* user, int x, int y);
+static int     shellDestroying(void* user);
 
-static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
+/* Everything the platform (platform_win32.c) does not own itself: input, IME,
+ * timers, activation, cursor, DPI, WM_COMMAND and the posted app messages.
+ * Answers 1 when the shell consumed the message.
+ *
+ * Transitional shape: the body still ends in DefWindowProcA and reports
+ * "consumed" on those paths, so this slice moves the window procedure and the
+ * paint path without changing any message semantics. The remaining cases leave
+ * one at a time (P3 input, P4 IME/DPI, P5 timers/probes). */
+static int shellWindowMessage(void* user, HWND hwnd, UINT message, WPARAM wParam,
+                              LPARAM lParam, LRESULT* result)
+{
+    ShellWindow* previous = g_cur;
+    ShellWindow* win = (ShellWindow*)user;
+
+    /* Every shell message selects the window it belongs to and restores the
+     * previous context afterwards: handlers (and modal loops inside them) may
+     * dispatch messages for another window. */
+    if (win) {
+        win->hwnd = hwnd;
+        g_cur = win;
+    }
+
+    *result = shellWindowMessageInner(hwnd, message, wParam, lParam);
+    g_cur = previous;
+    return 1;
+}
+
+static LRESULT shellWindowMessageInner(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
     /* The offscreen address/find fields own the keyboard while active, and this
      * has to live in the window proc - not in the message loop. The engine runs
@@ -8059,44 +7846,6 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
         return 0;
     }
 
-    /* Chrome-style frame: the client area covers the whole window, so the tab
-     * strip is the title bar. WS_THICKFRAME | WS_CAPTION stay (shadow, snap,
-     * resize semantics); the DWM frame is not extended into the client, so
-     * there is no frame band that a maximized window could expose over the
-     * shell. WM_NCCALCSIZE paints over the NC area. */
-    case WM_NCCALCSIZE:
-        if (wParam) {
-            NCCALCSIZE_PARAMS* params = (NCCALCSIZE_PARAMS*)lParam;
-
-            if (IsZoomed(hwnd)) {
-                HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-                MONITORINFO info;
-
-                memset(&info, 0, sizeof(info));
-                info.cbSize = sizeof(info);
-
-                if (monitor && GetMonitorInfoA(monitor, &info))
-                    params->rgrc[0] = info.rcWork;
-            }
-            /* Normal window: rgrc[0] already is the full window rectangle. */
-
-            return 0;
-        } else {
-            /* Win32 sends the RECT form (wParam == FALSE) during creation and
-             * some resizes; leaving it to DefWindowProc would put the native
-             * caption back (the shell would show two title rows). */
-            RECT* client = (RECT*)lParam;
-            RECT window;
-
-            GetWindowRect(hwnd, &window);
-            *client = window;
-            return 0;
-        }
-
-    case WM_NCACTIVATE:
-        /* No native caption to repaint; the chrome is the caption. */
-        return TRUE;
-
     case WM_SETFOCUS:
         /* The frame itself got the focus: activation, Alt+Tab, or a caption
          * button press that called SetFocus(hwnd). The address/find fields are
@@ -8104,64 +7853,6 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
          * so only the page needs the focus handed back. */
         if (g_focusOwner == FOCUS_PAGE)
             focusPage();
-        return 0;
-
-    case WM_NCHITTEST: {
-        POINT screen = { (short)LOWORD(lParam), (short)HIWORD(lParam) };
-        POINT client = screen;
-        RECT window;
-        int border;
-        int x, y, w, h;
-
-        GetWindowRect(hwnd, &window);
-        border = shellFrameBorder(hwnd);
-        x = screen.x - window.left;
-        y = screen.y - window.top;
-        w = window.right - window.left;
-        h = window.bottom - window.top;
-
-        if (!IsZoomed(hwnd)) {
-            int left = x < border;
-            int right = x >= w - border;
-            int top = y < border;
-            int bottom = y >= h - border;
-
-            if (top && left) return HTTOPLEFT;
-            if (top && right) return HTTOPRIGHT;
-            if (bottom && left) return HTBOTTOMLEFT;
-            if (bottom && right) return HTBOTTOMRIGHT;
-            if (left) return HTLEFT;
-            if (right) return HTRIGHT;
-            if (top) return HTTOP;
-            if (bottom) return HTBOTTOM;
-        }
-
-        ScreenToClient(hwnd, &client);
-
-        if (client.y >= 0 && client.y < CHROME->theme.tabstrip_h) {
-            /* Same shape as Chromium's BrowserCaptionButtonContainer: the
-             * buttons report system non-client codes (that is what gives
-             * HTMAXBUTTON its Win11 Snap Layouts), but WM_NCLBUTTONDOWN is
-             * intercepted below so DefWindowProc never paints the classic
-             * pressed button over our glyph. Tabs stay HTCLIENT. */
-            if (uiRectContains(CHROME->windowctrl.max.rect, client.x, client.y))
-                return HTMAXBUTTON;
-            if (uiRectContains(CHROME->windowctrl.min.rect, client.x, client.y))
-                return HTMINBUTTON;
-            if (uiRectContains(CHROME->windowctrl.close.rect, client.x, client.y))
-                return HTCLOSE;
-
-            /* Empty tab-strip space drags the window (and double-click
-             * maximizes, right-click opens the system menu) like a caption. */
-            if (uiChromeHitTest(CHROME, client.x, client.y) == UI_PART_NONE)
-                return HTCAPTION;
-        }
-
-        return HTCLIENT;
-    }
-
-    case WM_CREATE:
-        g_hwnd = hwnd;
         return 0;
 
     /* Which window a handoff targets: Chrome appends tabs to the most recently
@@ -8211,43 +7902,6 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
             g_pagePointer = 0;
         return 0;
 
-    case WM_MOVE:
-        /* Owned popups are positioned in screen coordinates, so moving the
-         * shell has to re-place the inspect mark and the status bubble. */
-        if (g_inspectReady && g_inspectOn)
-            uiInspectRefresh(&g_inspect);
-        if (g_cur)
-            invalidateStatusOverlay();
-        break;
-
-    case WM_SIZE:
-        /* A topmost popup would outlive the minimized shell. */
-        if (wParam == SIZE_MINIMIZED && uiTabSearchIsOpen())
-            closeTabSearchPopup();
-
-        /* The frozen tab widths belong to the old strip size. */
-        if (g_cur)
-            uiChromeEndCloseSlide(CHROME);
-
-        /* Minimized: every view is hidden (Page Visibility + no layout/paint);
-         * restored: only the active tab is. */
-        g_minimized = (wParam == SIZE_MINIMIZED) ? 1 : 0;
-        syncTabVisibility();
-
-        /* Nothing is visible while minimized, and Windows reports a ~199x1
-         * client: laying out would resize every view to 1x1 (DIB rebuilt, page
-         * reflowed at 1x1) only to undo it on restore - a full surface rebuild
-         * and reflow per minimize/restore. Restore always reports a different
-         * size, so it lays out then. */
-        if (g_minimized)
-            return 0;
-
-        layoutAll();
-        updateWindowRegion(hwnd);
-        updateToolbarState();
-        InvalidateRect(hwnd, NULL, FALSE);
-        return 0;
-
     case WM_TIMER:
         if (wParam == TEST_TAB_SEARCH_TIMER) {
             KillTimer(hwnd, TEST_TAB_SEARCH_TIMER);
@@ -8258,10 +7912,9 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
         if (wParam == TEST_CHROME_SHOT_TIMER) {
             KillTimer(hwnd, TEST_CHROME_SHOT_TIMER);
 
-            if (g_testShellSurface)
-                dumpShellSurface(g_testChromeShot);
-            else
-                dumpChromeShot(g_testChromeShot);
+            /* Chrome only, or the whole composited surface (chrome, page,
+             * overlays): the platform owns the DIB the dump paints into. */
+            platformWindowDump(hwnd, g_testChromeShot, g_testShellSurface);
 
             return 0;
         }
@@ -8575,30 +8228,6 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
         }
         break;
 
-    case WM_PAINT:
-        paintShell(hwnd);
-        return 0;
-
-    case WM_ERASEBKGND:
-        return 1;
-
-    case WM_GETMINMAXINFO: {
-        MINMAXINFO* info = (MINMAXINFO*)lParam;
-
-        if (info) {
-            info->ptMinTrackSize.x = uiThemeScale(&CHROME->theme, 680);
-            info->ptMinTrackSize.y = uiThemeScale(&CHROME->theme, 460);
-        }
-
-        /* Leave ptMaxSize/ptMaxPosition alone (DefWindowProc's default): a
-         * normal maximized window overscans the work area by the invisible
-         * frame thickness, which keeps the DWM frame off-screen. Pinning
-         * the maximized window to the exact work area exposed that frame as a
-         * white line along the top edge. WM_NCCALCSIZE still sets the client
-         * to the monitor work area, so the taskbar is not covered. */
-        break;
-    }
-
     case WM_MOUSEMOVE: {
         UiMouseEvent event;
         TRACKMOUSEEVENT track;
@@ -8866,9 +8495,9 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
                          SWP_NOZORDER | SWP_NOACTIVATE);
         }
 
-        applyWindowFrame(g_cur);
+        platformWindowApplyFrame(hwnd);
         layoutAll();
-        updateWindowRegion(hwnd);
+        platformWindowUpdateRegion(hwnd);
         InvalidateRect(hwnd, NULL, FALSE);
         return 0;
     }
@@ -8891,43 +8520,6 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
         return 0;
     }
 
-    case WM_DESTROY: {
-        /* Several windows share the process now: only the last one ends it.
-         * Session state is flat (all windows' tabs), so a restart restores one
-         * window with every tab; noted in the design doc. */
-        int last = (g_shellWindows <= 1);
-
-        /* The popup is a top-level window of its own; a shell going away must
-         * not leave it (and its capture) behind. */
-        closeTabSearchPopup();
-
-        if (last)
-            saveSession();
-
-        uiChromeFree(CHROME);
-        if (g_inspectReady) {
-            uiInspectDestroy(&g_inspect);
-            g_inspectReady = 0;
-            g_inspectOn = 0;
-        }
-        paintCacheFree();
-        SetWindowLongPtrA(hwnd, GWLP_USERDATA, 0);
-        g_cur->used = 0;
-
-        if (g_lastActive == g_cur)
-            g_lastActive = NULL;
-
-        if (g_shellWindows > 0)
-            --g_shellWindows;
-
-        if (last)
-            PostQuitMessage(0);
-        else
-            saveSession();
-
-        return 0;
-    }
-
     default:
         break;
     }
@@ -8935,37 +8527,174 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
     return DefWindowProcA(hwnd, message, wParam, lParam);
 }
 
-/* Every shell message selects the window it belongs to and restores the
- * previous context afterwards: handlers (and modal loops inside them) may
- * dispatch messages for another window. */
-static LRESULT CALLBACK shellProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
+/* ------------------------------------------------------------------------- */
+/* the callbacks platform_win32.c calls                                      */
+/* ------------------------------------------------------------------------- */
+
+/* Every entry point selects the window it belongs to and restores the previous
+ * context afterwards: handlers (and modal loops inside them) may dispatch
+ * messages for another window. */
+
+/* WM_SIZE: the platform has resized the window; every view, the tab strip and
+ * the maximized region follow. */
+static void shellResize(void* user, HWND hwnd, int width, int height, int minimized)
 {
     ShellWindow* previous = g_cur;
-    ShellWindow* win;
+    ShellWindow* win = (ShellWindow*)user;
 
-    if (message == WM_NCCREATE) {
-        CREATESTRUCTA* create = (CREATESTRUCTA*)lParam;
-
-        win = create ? (ShellWindow*)create->lpCreateParams : NULL;
-
-        if (win)
-            SetWindowLongPtrA(hwnd, GWLP_USERDATA, (LONG_PTR)win);
-    } else {
-        win = (ShellWindow*)GetWindowLongPtrA(hwnd, GWLP_USERDATA);
-    }
+    (void)width;
+    (void)height;
 
     if (win) {
-        g_cur = win;
+        /* The first WM_SIZE arrives inside CreateWindowEx, before this file has
+         * the handle the platform hands back; the layouts below need g_hwnd. */
         win->hwnd = hwnd;
+        g_cur = win;
     }
 
-    {
-        LRESULT result = shellProcInner(hwnd, message, wParam, lParam);
+    /* A topmost popup would outlive the minimized shell. */
+    if (minimized && uiTabSearchIsOpen())
+        closeTabSearchPopup();
 
+    /* The frozen tab widths belong to the old strip size. */
+    if (g_cur)
+        uiChromeEndCloseSlide(CHROME);
+
+    /* Minimized: every view is hidden (Page Visibility + no layout/paint);
+     * restored: only the active tab is. */
+    g_minimized = minimized ? 1 : 0;
+    syncTabVisibility();
+
+    /* Nothing is visible while minimized, and Windows reports a ~199x1
+     * client: laying out would resize every view to 1x1 (DIB rebuilt, page
+     * reflowed at 1x1) only to undo it on restore - a full surface rebuild
+     * and reflow per minimize/restore. Restore always reports a different
+     * size, so it lays out then. */
+    if (g_minimized || !g_cur) {
         g_cur = previous;
-        return result;
+        return;
     }
+
+    layoutAll();
+    platformWindowUpdateRegion(win->hwnd);
+    updateToolbarState();
+    platformWindowInvalidate(win->hwnd);
+
+    g_cur = previous;
 }
+
+/* WM_MOVE: owned popups are positioned in screen coordinates, so moving the
+ * shell has to re-place the inspect mark and the status bubble. */
+static void shellMove(void* user, HWND hwnd)
+{
+    ShellWindow* previous = g_cur;
+    ShellWindow* win = (ShellWindow*)user;
+
+    if (win) {
+        win->hwnd = hwnd;
+        g_cur = win;
+    }
+
+    if (g_inspectReady && g_inspectOn)
+        uiInspectRefresh(&g_inspect);
+    if (g_cur)
+        invalidateStatusOverlay();
+
+    g_cur = previous;
+}
+
+/* Client half of WM_NCHITTEST: the resize border is the platform's, the
+ * caption buttons and the empty tab-strip drag area are the chrome's. */
+static LRESULT shellHitTest(void* user, int x, int y)
+{
+    ShellWindow* previous = g_cur;
+    LRESULT result = HTCLIENT;
+
+    if (user)
+        g_cur = (ShellWindow*)user;
+
+    if (g_cur && y >= 0 && y < CHROME->theme.tabstrip_h) {
+        /* Same shape as Chromium's BrowserCaptionButtonContainer: the buttons
+         * report system non-client codes (that is what gives HTMAXBUTTON its
+         * Win11 Snap Layouts), but WM_NCLBUTTONDOWN is intercepted below so
+         * DefWindowProc never paints the classic pressed button over our
+         * glyph. Tabs stay HTCLIENT. */
+        if (uiRectContains(CHROME->windowctrl.max.rect, x, y))
+            result = HTMAXBUTTON;
+        else if (uiRectContains(CHROME->windowctrl.min.rect, x, y))
+            result = HTMINBUTTON;
+        else if (uiRectContains(CHROME->windowctrl.close.rect, x, y))
+            result = HTCLOSE;
+        else if (uiChromeHitTest(CHROME, x, y) == UI_PART_NONE)
+            result = HTCAPTION;   /* empty strip drags the window */
+    }
+
+    g_cur = previous;
+    return result;
+}
+
+/* WM_DESTROY: release what this window owns and tell the platform whether it
+ * was the last one (then it posts the quit message). */
+static int shellDestroying(void* user)
+{
+    ShellWindow* previous = g_cur;
+    ShellWindow* win = (ShellWindow*)user;
+    int last;
+
+    if (win)
+        g_cur = win;
+
+    /* Several windows share the process now: only the last one ends it.
+     * Session state is flat (all windows' tabs), so a restart restores one
+     * window with every tab; noted in the design doc. */
+    last = (g_shellWindows <= 1);
+
+    /* The popup is a top-level window of its own; a shell going away must not
+     * leave it (and its capture) behind. */
+    closeTabSearchPopup();
+
+    if (last)
+        saveSession();
+
+    if (g_cur) {
+        uiChromeFree(CHROME);
+
+        if (g_inspectReady) {
+            uiInspectDestroy(&g_inspect);
+            g_inspectReady = 0;
+            g_inspectOn = 0;
+        }
+
+        g_cur->used = 0;
+    }
+
+    if (g_lastActive == win)
+        g_lastActive = NULL;
+
+    if (g_shellWindows > 0)
+        --g_shellWindows;
+
+    if (!last)
+        saveSession();
+
+    g_cur = previous;
+    return last;
+}
+
+/* The platform contract for this shell (platform_win32.h). */
+static const ShellPlatformOps kShellPlatformOps = {
+    NULL,                  /* user: set per window when the table is handed over */
+    platformMeasure,
+    platformTheme,
+    platformPaintChrome,
+    platformPaintPage,
+    platformPaintOverlays,
+    shellWindowMessage,
+    shellResize,
+    shellMove,
+    shellHitTest,
+    shellDestroying
+};
 
 /* ------------------------------------------------------------------------- */
 /* entry point                                                               */
@@ -14977,29 +14706,6 @@ static void toggleTabSearchPopup(void)
     }
 }
 
-static void registerShellWindowClass(void)
-{
-    static int registered;
-    WNDCLASSA wc;
-
-    if (registered)
-        return;
-
-    memset(&wc, 0, sizeof(wc));
-    wc.lpfnWndProc = shellProc;
-    wc.hInstance = g_instance;
-    wc.hCursor = LoadCursorA(NULL, (LPCSTR)IDC_ARROW);
-    wc.hIcon = LoadIconA(g_instance, MAKEINTRESOURCEA(IDI_APPICON));
-    wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
-    wc.lpszClassName = "MiniShellWindow";
-    RegisterClassA(&wc);
-
-    /* No find-bar / status-bubble window classes: both are layers in this
-     * window's surface (B7 P3). */
-
-    registered = 1;
-}
-
 /* One top-level window with its toolbar and an empty tab strip. The caller
  * decides the first tab (URL, restored session) or leaves it empty when a
  * handoff is about to add one. */
@@ -15061,21 +14767,20 @@ static ShellWindow* createShellWindow(const char* title)
         unsigned dpi = shellOps()->dpi_for_window(NULL, NULL);
         int width = 1100;
         int height = 800;
+        ShellPlatformOps ops;
 
         if (dpi >= 96) {
             width = MulDiv(width, (int)dpi, 96);
             height = MulDiv(height, (int)dpi, 96);
         }
 
-        win->hwnd = CreateWindowExA(0, "MiniShellWindow",
-                                    title ? title : "MiniShell - miniblink",
-                                    WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-                                    CW_USEDEFAULT, CW_USEDEFAULT, width, height,
-                                    NULL, NULL, g_instance, win);
+        ops = kShellPlatformOps;
+        ops.user = win;
+
+        win->hwnd = platformWindowCreate(&ops, title, width, height);
     }
 
     if (!win->hwnd) {
-        agbLog(AGB_LOG_SHELL, "CreateWindowEx failed: %lu", (unsigned long)GetLastError());
         uiChromeFree(&win->chrome);
         win->used = 0;
         --g_shellWindows;
@@ -15092,7 +14797,7 @@ static ShellWindow* createShellWindow(const char* title)
     uiChromeSetDpi(&win->chrome, shellOps()->dpi_for_window(NULL, win->hwnd));
 
     g_cur = win;
-    applyWindowFrame(win);
+    platformWindowApplyFrame(win->hwnd);
     /* A tab may already exist (WM_CREATE opens the first one) and was scaled
      * with the pre-window system DPI; give it this window's real DPI. */
     syncTabsDeviceScale();
@@ -16476,7 +16181,8 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
             g_crashConsoleOnly = 1;
     }
 
-    registerShellWindowClass();
+    if (!platformClassRegister(g_instance))
+        return 1;
 
     primary = createShellWindow("MiniShell - miniblink");
 
@@ -16645,10 +16351,8 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
         SetTimer(g_hwnd, TEST_PAGE_INPUT_TIMER, 1500, NULL);
     }
 
-    if (!g_shellHidden) {
-        ShowWindow(g_hwnd, SW_SHOW);
-        UpdateWindow(g_hwnd);
-    }
+    if (!g_shellHidden)
+        platformWindowShow(g_hwnd, 1);
 
     /* Headless reproduction hook: open the tab search before the first page
      * has settled (AGB_SHELL_HIDDEN keeps the popup off the desktop). */

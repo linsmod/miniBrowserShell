@@ -8,6 +8,7 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 set(SHELL_SOURCES
     app.rc
     src/main.c
+    src/platform_win32.c
     src/mb_view.c
     src/agb_log.c
     src/build_info.c

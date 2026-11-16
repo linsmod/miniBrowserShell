@@ -10,11 +10,13 @@
 输入用业务事件（`UiPointerEvent` / `UiKeyEvent` / `UiImeEvent` / `UiCommand`），
 不再让 `ui/` 或业务代码读 `WM_*`。
 
-## 现状（2026-11-16 核对）
+## 现状（2026-11-16，P2 之后核对）
 
 | 文件 | 行数 | 含 `WM_` 的行 | 创建/捕获/显示窗口的调用 |
 |---|---|---|---|
-| `src/main.c` | 17,092 | 228 | 38 |
+| `src/main.c` | 13,884 | 217 | 5（挂起提示框、探针窗口、handoff 窗口：P4/P5） |
+| `src/platform_win32.c` | 529 | 15 | 0（唯一持有 `BeginPaint`/`BitBlt`） |
+| `src/platform_win32.h` | 82 | 0 | 0 |
 | `src/ui_tabsearch.c` | 1,616 | 17 | 4 |
 | `src/ui_menu_host.c` | 633 | 13 | 5 |
 | `src/ui_dialog.c` | 544 | 10 | 5 |
@@ -59,13 +61,23 @@
 
 ### P2 窗口与消息循环
 
-- 新增 `src/platform_win32.h/.c`：`ShellPlatform` 回调表（`onPointer`/`onKey`/`onIme`/
-  `onPaint`/`onCommand`/`onResize`/`onTimer`）+ `platformRun()`。
-- 搬 `WinMain` 的窗口部分、`registerShellWindowClass`、`createShellWindow`、
-  `shellProc`/`shellProcInner` 的窗口消息分支、`paintShell` + 背板缓存、`WM_NCHITTEST`。
-- `main.c` 只留 `platformRun()` 调用与回调实现（业务）。
-- 验收：`main.c`（或 `shell_app.c`）不再出现 `CreateWindow`/`BeginPaint`/`WM_PAINT`；
-  全套脚本绿；`--ui-shot` 不变。
+P2 拆成两段，因为 `shellProcInner` 里业务与消息翻译是交织的，一次搬完要同时改输入语义：
+
+- **P2a（已完成）**：`src/platform_win32.h/.c` 的骨架 + 窗口类、创建、窗口过程、
+  `WM_PAINT` 背板、`WM_NCHITTEST` 的边框判定、DPI 边框/区域、DWM 框、`platformWindowDump`。
+  业务侧交一张 `ShellPlatformOps` 表（`measure`/`theme`/`paintChrome`/`paintPage`/
+  `paintOverlays`/`message`/`resize`/`move`/`hitTest`/`destroying`）。
+- **P2b（未开始）**：`shellWindowMessageInner` 里剩下的分支逐块搬。它们都需要先有 P3/P4 的
+  事件类型，否则搬出去只是换了个地方读 `WM_*`：
+  - 输入（`WM_MOUSE*`/`WM_KEY*`/`WM_CHAR`/`WM_MOUSEWHEEL`/`WM_SETCURSOR`/`WM_CAPTURECHANGED`）→ P3；
+  - IME（`WM_IME_*`）、`WM_DPICHANGED`、光标 → P4；
+  - `WM_TIMER` 族和 `AGB_TEST_*` → P5；
+  - `WinMain` 的消息循环：`GetMessage` 之前那段全是业务 pre-dispatch（标签搜索弹窗按键、
+    Ctrl+滚轮缩放、Esc、焦点环、快捷键表），等 P3 把它变成 `UiKeyEvent` 之后整段进平台层。
+
+验收（按 P2 的真实范围修正过）：`main.c` 里没有 `BeginPaint`/`EndPaint`/`WM_PAINT`
+处理；`CreateWindowEx` 只剩挂起提示框（P4 的 popup）、探针窗口和 handoff 窗口（P5）；
+全套脚本绿；`--ui-shot` 断言数不变（215）。
 
 ### P3 输入
 
@@ -97,6 +109,24 @@
   `shellOps` 里能抽象成“tick/时钟”的保持现状。
 - 验收：全套 `test-all` 绿；`docs/test-timing.md` 更新。
 
+## 拆分方法（每片都走这条）
+
+手工在 14k 行里圈「哪些是平台代码」一定会漏依赖，所以每片先出清单、再搬、再删：
+
+1. `tools/funcmap.py` 解析**片开始前**的 `main.c`，输出 CSV：每行是函数定义或声明，
+   带 `kind`（def/proto）、`linkage`（static/extern）、`start/end/lines`、`sig`、
+   一级 `callees`、`dep_of`，以及 `role`（seed/dep/other）、`in_target`（1 进目标文件，
+   0 留原文件）、`why`。`in_target` 就是「不用再回去查」的那一列。
+   另一份 CSV 记每个函数用到的外部符号，`class` 区分 `win32` 与 `other`（业务/UI/CRT），
+   它就是回调表要覆盖的面。
+2. `tools/platform-split.ps1` 固定 seed（进平台层的函数）与 stay（被它们调用但留在
+   `main.c`、之后改成回调的）两张表，跑出 CSV + `platform_win32.draft.c`（逐字拷贝，
+   按源文件顺序，块头带行号）。
+3. 读草稿定边界：草稿里出现的 `g_*` / `CHROME` 是必须穿过边界的状态，草稿调到的业务函数
+   就是 `ShellPlatformOps` 的成员。**先读后写**，表是代码逼出来的，不是先拍脑袋定的。
+4. 写真正的 `platform_win32.c`（草稿 + 适配），编过、跑过，再从 `main.c` 按同样的行号
+   范围删除并改调用点。旧代码在新代码验证通过之前不删。
+
 ## 命令
 
 ```powershell
@@ -105,6 +135,10 @@ Get-Process minishell -ErrorAction SilentlyContinue | Stop-Process -Force
 cmake --build build-msvc --config Release
 pwsh -File tools\test-all.ps1 -Jobs 6
 .\build-msvc\Release\minishell.exe --ui-shot %TEMP%\ui.png
+
+# 拆分清单（每片的输入）：CSV + 一级依赖 + 逐字草稿，见 tools/funcmap.py
+git show <片开始前的提交>:browsershell/src/main.c > temp\funcmap\main-pre-pX.c
+pwsh -File tools\platform-split.ps1 -Source temp\funcmap\main-pre-pX.c
 ```
 
 ## 风险与边界
@@ -120,7 +154,8 @@ pwsh -File tools\test-all.ps1 -Jobs 6
 | 片 | 状态 |
 |---|---|
 | P1 事件契约 | 完成（2026-11-16）：`src/ui_event.h`（`UiPointerKind/Event`、`UiKey/Event`、`UiImePhase/Event`、`UI_MOD_*` 唯一定义）；`ui_shortcut.h` 改为 include 它，`ui_input.h` 的 `UiInputEvent`/`UiInputKind` 删除，`uiInputEventFromMouse` 直接产出 `UiPointerEvent`；`--ui-shot` 的 `input-event-*` 断言改用新名。全套 29/29 绿 |
-| P2 窗口与消息循环 | 未开始 |
+| P2a 窗口类/过程/paint | 完成（2026-11-16）：新增 `src/platform_win32.{h,c}`（`ShellPlatformOps` 十个回调 + `platformClassRegister`/`platformWindowCreate`/`platformWindowDump`/`platformWindowApplyFrame`/`platformWindowUpdateRegion`/`platformFrameBorder`/`platformWindowUser`）；`main.c` 交回调、`GWLP_USERDATA` 归平台（`platformWindowUser` 用 HWND 表校验，不解析别人的窗口数据）。搬走 13 个函数 / 1,404 行，`main.c` 17,092 → 13,884。`WM_NCHITTEST` 拆成「边框（平台）+ 标题栏按钮/拖拽区（`shellHitTest`）」。全套 29/29 绿（43.7 s），`--ui-shot` 215 checks 不变 |
+| P2b 消息分支 | 未开始：输入/IME/定时器/WinMain 循环，被 P3/P4/P5 吃掉（见 P2 节） |
 | P3 输入 | 未开始 |
 | P4 IME/剪贴板/DPI/光标 + popup 窗口收口 | 未开始 |
 | P5 定时器/探针/handoff | 未开始 |
