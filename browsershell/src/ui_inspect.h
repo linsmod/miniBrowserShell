@@ -1,12 +1,13 @@
 /*
- * ui_inspect.h - host-side marker for the inspect probe.
+ * ui_inspect.h - host-side marker for the inspect probe, painted as a layer.
  *
  * The element highlight must not touch the page at all: an injected DOM node can
  * stretch the document, create scrollbars, or get captured by an ancestor's
  * transform. So the page only *reports* the target's getBoundingClientRect();
- * the frame is painted here, in a click-through layered popup above the webview.
+ * the frame is drawn by the shell into its own surface, above the page
+ * (B7 P3 - there is no marker window).
  *
- * The frame is the whole surface: no label is drawn next to it. The element info
+ * The frame is the whole mark: no label is drawn next to it. The element info
  * goes to the shell's bottom-left status bubble, which is sized for text and is
  * never clipped by a tiny target (a 2x2 element used to cut its own label away).
  */
@@ -17,27 +18,25 @@
 #include <windows.h>
 
 #include "ui_theme.h"
+#include "ui_paint.h"
 
 
 typedef struct UiInspect {
-    HWND   hwnd;          /* the overlay child (NULL until created) */
-    HWND   parent;
+    HWND   parent;        /* the shell window: repaints are requested on it */
     UiTheme* theme;       /* borrowed from the shell window */
     int    x, y, w, h;    /* content rect in parent client coords */
     int    mark_x, mark_y, mark_w, mark_h;
     int    has_mark;
     int    shown;
     char   label[256];
-    HWND   target;         /* webview control: repainted where the mark was */
-    int    layered;        /* 1 = UpdateLayeredWindow path, 0 = region fallback */
-
+    HWND   target;        /* kept for callers; the page is a layer now */
 } UiInspect;
 
-void uiInspectInit(UiInspect* insp, HWND parent, UiTheme* theme);
+int  uiInspectInit(UiInspect* insp, HWND parent, UiTheme* theme);
 void uiInspectDestroy(UiInspect* insp);
 
-/* The page area (where marks may be drawn). Marks outside are clipped by the
- * window region, exactly like overflow:hidden. */
+/* The page area (where marks may be drawn). Marks outside are clipped against
+ * it, exactly like overflow:hidden. */
 void uiInspectSetContentRect(UiInspect* insp, int x, int y, int w, int h);
 
 /* Target rect is in view (page) coordinates, relative to the content rect. */
@@ -46,12 +45,14 @@ void uiInspectClear(UiInspect* insp);
 
 void uiInspectShow(UiInspect* insp, int show);
 int  uiInspectIsShown(const UiInspect* insp);
-/* Re-place the mark after the shell moved (screen coordinates of an owned
- * popup change with the owner). */
+/* Ask for a repaint (state changes already do this; call it after a move). */
 void uiInspectRefresh(UiInspect* insp);
-/* The control under the marker: its previously covered area is invalidated so a
- * moved box cannot leave a ghost frame on the page. */
 void uiInspectSetTarget(UiInspect* insp, HWND target);
 
+/* Paints the mark into the shell's painter. `dx`/`dy` are the page-area origin
+ * in the painter (0 for the shell's own surface). Returns 1 when it drew. */
+int  uiInspectPaint(const UiInspect* insp, UiPainter* painter, int dx, int dy);
+/* The mark's rect in painter coordinates; 0 when nothing is visible. */
+int  uiInspectMarkRect(const UiInspect* insp, int dx, int dy, UiRect* out);
 
 #endif /* UI_INSPECT_H */

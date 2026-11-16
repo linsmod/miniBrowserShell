@@ -129,16 +129,16 @@ void uiChromeBeginCloseSlide(UiChrome* chrome, int closed, int fill);
 void uiChromeEndCloseSlide(UiChrome* chrome);
 int  uiChromeCloseSliding(const UiChrome* chrome);
 
-/* The find bar floats over the page (Chrome's overlay), so it lives in its own
- * child window instead of a chrome row: this paints the card into that
- * window's painter. The shell positions the window at chrome->findbar.rect and
- * the native EDIT at chrome->find_edit. */
-void uiChromePaintFindOverlay(UiChrome* chrome, UiPainter* painter);
+/* The find bar floats over the page (Chrome's overlay) and is painted as a
+ * layer in the shell's surface (B7 P3): `dx`/`dy` move the card's origin, which
+ * is (0,0) inside a layer and -rect.x/-rect.y when it is drawn into its own
+ * offscreen card (the --ui-shot pixel checks). */
+void uiChromePaintFindOverlay(UiChrome* chrome, UiPainter* painter, int dx, int dy);
 
 /* Same pattern for the status bubble: a bottom-left overlay that only exists
  * while the model has a message (or the page is zoomed). A zero statusbar rect
  * means "hidden". */
-void uiChromePaintStatusOverlay(UiChrome* chrome, UiPainter* painter);
+void uiChromePaintStatusOverlay(UiChrome* chrome, UiPainter* painter, int dx, int dy);
 
 /* Refresh derived widget state (enabled back/forward) after the model changed. */
 void uiChromeSync(UiChrome* chrome);

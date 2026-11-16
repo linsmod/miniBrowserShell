@@ -191,8 +191,8 @@ typedef struct ShellWindow {
     UiTextEdit    findField;
     int           findActive;
     int           findSwallow;
-    HWND          findBar;       /* find overlay: child window above the view */
-    HWND          statusBar;     /* status bubble: bottom-left overlay */
+    /* The find card, the status bubble and the inspect mark are layers in the
+     * window's surface (B7 P3): no overlay windows to keep in sync. */
     UiChrome      chrome;
     Tab           tabs[MAX_TABS];
     int           activeTab;
@@ -1256,14 +1256,8 @@ static void placeChild(HWND child, int x, int y, int w, int h)
     MoveWindow(child, x, y, w, h, TRUE);
 }
 
-static HWND createFindOverlay(ShellWindow* win);
 static void invalidateFindOverlay(void);
-
-/* Status bubble: only while there is a message; "Ready" is not a message, and
- * the page keeps its full height either way. Called from layoutAll() and whenever
- * the status text changes. */
-static void syncStatusOverlay(void);
-static HWND createStatusOverlay(ShellWindow* win);
+static void invalidateStatusOverlay(void);
 static void syncTabSearch(void);
 static void toggleTabSearchPopup(void);
 static void closeTabSearchPopup(void);
@@ -1308,34 +1302,17 @@ static void layoutAll(void)
      * advances even while the pointer is still. */
     armChromeAnimation(g_hwnd);
 
-    /* The find bar floats over the page: its own child window sits at
-     * chrome->findbar.rect and the query is painted by the chrome itself. */
-    if (g_findVisible) {
-        if (!g_cur->findBar)
-            g_cur->findBar = createFindOverlay(g_cur);
-
-        if (g_cur->findBar) {
-            const UiRect* card = &CHROME->findbar.rect;
-
-            placeChild(g_cur->findBar, card->x, card->y, card->w, card->h);
-            ShowWindow(g_cur->findBar, SW_SHOW);
-            SetWindowPos(g_cur->findBar, HWND_TOP, 0, 0, 0, 0,
-                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            InvalidateRect(g_cur->findBar, NULL, FALSE);
-        }
-    } else {
-        if (g_cur->findBar)
-            ShowWindow(g_cur->findBar, SW_HIDE);
-    }
-
-    syncStatusOverlay();
-
     if (g_inspectReady)
         uiInspectSetContentRect(&g_inspect, CHROME->content.x, CHROME->content.y,
                                 CHROME->content.w, CHROME->content.h);
 
     for (i = 0; i < MAX_TABS; ++i)
         layoutTab(i);
+
+    /* The find card and the status bubble are layers painted in here now
+     * (B7 P3), so a layout change repaints the window instead of repositioning
+     * two child windows. Layout is not a per-frame path. */
+    InvalidateRect(g_hwnd, NULL, FALSE);
 }
 
 /* The "Loading <url>... 42%" bubble was kept but is no longer shown: the URL just
@@ -3533,8 +3510,7 @@ static void inspectEnsure(void)
     if (g_inspectReady || !g_hwnd)
         return;
 
-    uiInspectInit(&g_inspect, g_hwnd, &CHROME->theme);
-    g_inspectReady = g_inspect.hwnd != NULL;
+    g_inspectReady = uiInspectInit(&g_inspect, g_hwnd, &CHROME->theme);
     agbLog(AGB_LOG_SHELL, "inspect overlay: %s", g_inspectReady ? "ready" : "not created");
     if (g_inspectReady) {
         UiRect content = CHROME->content;
@@ -6550,7 +6526,8 @@ static void paintFindOverlayToDc(UiChrome* chrome, HDC dc, int width, int height
     if (!painter)
         return;
 
-    uiChromePaintFindOverlay(chrome, painter);
+    uiChromePaintFindOverlay(chrome, painter, -chrome->findbar.rect.x,
+                             -chrome->findbar.rect.y);
     uiPaintEnd(painter);
 }
 
@@ -6566,7 +6543,8 @@ static void paintStatusOverlayToDc(UiChrome* chrome, HDC dc, int width, int heig
     if (!painter)
         return;
 
-    uiChromePaintStatusOverlay(chrome, painter);
+    uiChromePaintStatusOverlay(chrome, painter, -chrome->statusbar.rect.x,
+                               -chrome->statusbar.rect.y);
     uiPaintEnd(painter);
 }
 
@@ -6631,6 +6609,7 @@ static void dumpChromeShot(const char* path)
  * then the page DIB) into one surface. A hidden window gets no WM_PAINT, so
  * this is how a headless run can see what the window would show. */
 static void paintPageLayer(UiChrome* chrome, HDC dc, const UiRect* clip);
+static void paintOverlays(UiChrome* chrome, HDC dc, const UiRect* clip);
 static void dumpShellSurface(const char* path)
 {
     BITMAPINFO info;
@@ -6674,6 +6653,7 @@ static void dumpShellSurface(const char* path)
         old = SelectObject(dc, bitmap);
         paintChromeToDc(CHROME, dc, NULL);
         paintPageLayer(CHROME, dc, &full);
+        paintOverlays(CHROME, dc, &full);
         GdiFlush();
         ok = shotWritePng(path, (const unsigned char*)bits, w, h, w * 4) == 1;
     }
@@ -6752,8 +6732,9 @@ static void paintShell(HWND hwnd)
 
         paintChromeToDc(CHROME, g_paintDc, fresh ? NULL : &clip);
 
-        /* NullEngineOps has no page window: its surface is a layer in here. */
+        /* The page, then everything that floats above it (B7 P2/P3). */
         paintPageLayer(CHROME, g_paintDc, &clip);
+        paintOverlays(CHROME, g_paintDc, &clip);
 
         BitBlt(hdc, clip.x, clip.y, clip.w, clip.h, g_paintDc, clip.x, clip.y,
                SRCCOPY);
@@ -6801,8 +6782,7 @@ static int dirtyHits(UiRect dirty, UiRect area)
  * has to reach that window as well. */
 static void syncFieldBackgrounds(void)
 {
-    if (g_cur && g_cur->findBar)
-        InvalidateRect(g_cur->findBar, NULL, FALSE);
+    invalidateFindOverlay();
 }
 
 /* Every backend paints its surface into the shell's backing store now: the
@@ -6842,6 +6822,36 @@ static void paintPageLayer(UiChrome* chrome, HDC dc, const UiRect* clip)
         agave_webview_paint_to(tab->view, dc, content.w, content.h);
         RestoreDC(dc, saved);
     }
+}
+
+/* Everything that floats above the page, in one pass (B7 P3): the find card,
+ * the status bubble and the inspector's mark used to be windows with their own
+ * paint paths and screen positions. They are layers in the shell's surface now,
+ * so there is nothing to position and nothing that can lag behind a resize. */
+static void paintOverlays(UiChrome* chrome, HDC dc, const UiRect* clip)
+{
+    UiPainter* painter;
+
+    if (!chrome || !dc || !clip)
+        return;
+
+    painter = uiPaintBeginHdc(dc, &chrome->theme, chrome->width, chrome->height);
+
+    if (!painter)
+        return;
+
+    uiPainterClipRect(painter, *clip);
+
+    if (g_findVisible && chrome->findbar.rect.w > 0 && chrome->findbar.rect.h > 0)
+        uiChromePaintFindOverlay(chrome, painter, 0, 0);
+
+    if (chrome->statusbar.rect.w > 0 && chrome->statusbar.rect.h > 0)
+        uiChromePaintStatusOverlay(chrome, painter, 0, 0);
+
+    if (g_inspectReady)
+        uiInspectPaint(&g_inspect, painter, 0, 0);
+
+    uiPaintEnd(painter);
 }
 
 /* The page's own state changed (navigation, zoom, find): its surface is a layer
@@ -7043,8 +7053,8 @@ static void invalidateChromeDirty(HWND hwnd)
 
     InvalidateRect(hwnd, &rect, FALSE);
 
-    if (g_cur->statusBar && dirtyHits(dirty, CHROME->statusbar.rect))
-        InvalidateRect(g_cur->statusBar, NULL, FALSE);
+    if (dirtyHits(dirty, CHROME->statusbar.rect))
+        invalidateStatusOverlay();
 }
 
 /* One frame clock for the chrome's hover fades: arm it whenever the pointer may
@@ -8206,8 +8216,8 @@ static LRESULT CALLBACK shellProcInner(HWND hwnd, UINT message, WPARAM wParam, L
          * shell has to re-place the inspect mark and the status bubble. */
         if (g_inspectReady && g_inspectOn)
             uiInspectRefresh(&g_inspect);
-        if (g_cur && g_cur->statusBar)
-            syncStatusOverlay();
+        if (g_cur)
+            invalidateStatusOverlay();
         break;
 
     case WM_SIZE:
@@ -14663,448 +14673,49 @@ static void applySystemColorScheme(void)
 /* find bar overlay                                                          */
 /* ------------------------------------------------------------------------- */
 
-/* Chrome's find bar floats over the page and the page does not reflow. In Win32
- * the page *is* a child window, so the only way to be seen above it is another
- * child on top: this window holds the card, while the native EDIT stays a child
- * of the shell (so WM_CTLCOLOREDIT keeps working) and is raised above it.
- *
- * Every hover step, keystroke and button press repaints this window, so the card
- * is composed into a cached back buffer and blitted in one go: painting the
- * GDI+ shapes straight to the window DC flashed on every interaction. */
-
-static HDC     g_findPaintDc;
-static HBITMAP g_findPaintBitmap;
-static HGDIOBJ g_findPaintOld;
-static HWND    g_findPaintHwnd;
-static int     g_findPaintW, g_findPaintH;
-
-static void findPaintFree(void)
-{
-    if (g_findPaintDc) {
-        if (g_findPaintOld)
-            SelectObject(g_findPaintDc, g_findPaintOld);
-        DeleteDC(g_findPaintDc);
-    }
-    if (g_findPaintBitmap)
-        DeleteObject(g_findPaintBitmap);
-
-    g_findPaintDc = NULL;
-    g_findPaintBitmap = NULL;
-    g_findPaintOld = NULL;
-    g_findPaintHwnd = NULL;
-    g_findPaintW = 0;
-    g_findPaintH = 0;
-}
-
-static void findPaintDoubleBuffered(HWND hwnd, ShellWindow* win, HDC target, int width, int height)
-{
-    unsigned surface;
-    HBRUSH background;
-    RECT box;
-
-    if (g_findPaintHwnd != hwnd || g_findPaintW != width || g_findPaintH != height) {
-        findPaintFree();
-        g_findPaintDc = CreateCompatibleDC(target);
-        g_findPaintBitmap = CreateCompatibleBitmap(target, width, height);
-
-        if (g_findPaintDc && g_findPaintBitmap) {
-            g_findPaintOld = SelectObject(g_findPaintDc, g_findPaintBitmap);
-            g_findPaintHwnd = hwnd;
-            g_findPaintW = width;
-            g_findPaintH = height;
-        } else {
-            findPaintFree();
-        }
-    }
-
-    if (!g_findPaintDc) {
-        paintFindOverlayToDc(&win->chrome, target, width, height);
-        return;
-    }
-
-    /* The card's rounded edge is antialiased against whatever sits under it. In
-     * the back buffer that is nothing, so prefill with the card colour: the
-     * corners then blend into themselves instead of into black. */
-    surface = win->chrome.theme.surface;
-    background = CreateSolidBrush(RGB((surface >> 16) & 0xFF, (surface >> 8) & 0xFF,
-                                      surface & 0xFF));
-
-    box.left = 0;
-    box.top = 0;
-    box.right = width;
-    box.bottom = height;
-
-    if (background) {
-        FillRect(g_findPaintDc, &box, background);
-        DeleteObject(background);
-    }
-
-    paintFindOverlayToDc(&win->chrome, g_findPaintDc, width, height);
-    BitBlt(target, 0, 0, width, height, g_findPaintDc, 0, 0, SRCCOPY);
-}
-
-static void findBarUpdateRegion(HWND bar)
-{
-    RECT client;
-    HRGN region;
-    int radius;
-    ShellWindow* win = windowForHwnd(bar);
-
-    if (!bar || !GetClientRect(bar, &client))
-        return;
-
-    if (client.right <= 0 || client.bottom <= 0)
-        return;
-
-    /* The card is drawn with an 8 DIP radius; a stadium region (corner diameter
-     * = the full height) used to cut the ends into half-circles, and the right
-     * end is exactly where the counter and the three buttons live. */
-    radius = win ? uiThemeScale(&win->chrome.theme, 8) : 8;
-
-    region = CreateRoundRectRgn(0, 0, client.right + 1, client.bottom + 1,
-                                radius * 2, radius * 2);
-
-    if (region)
-        SetWindowRgn(bar, region, TRUE);
-}
-
+/* B7 P3: the find card and the status bubble are layers in the shell's
+ * surface now, so a state change is an invalidation of the area they occupy -
+ * paintOverlays() draws them. No window, no back buffer, no position sync. */
 static void invalidateFindOverlay(void)
 {
-    if (g_cur && g_cur->findBar)
-        InvalidateRect(g_cur->findBar, NULL, FALSE);
-}
+    RECT r;
 
-/* Overlay client point -> shell client point, then the chrome's own state
- * machine: hover, pressed and the UI_CMD_FIND_* commands stay in one place. */
-static void findBarMouse(HWND hwnd, ShellWindow* win, UiMouseEvent* event)
-{
-    UiRect dirty;
-    ShellWindow* previous;
-
-    if (!win)
-        return;
-
-    event->x += win->chrome.findbar.rect.x;
-    event->y += win->chrome.findbar.rect.y;
-
-    previous = g_cur;
-    g_cur = win;
-    uiChromeStamp(&win->chrome, (unsigned)GetTickCount64());
-    uiChromeMouse(&win->chrome, event);
-
-    if (uiChromeTakeDirty(&win->chrome, &dirty))
-        InvalidateRect(hwnd, NULL, FALSE);
-
-    armChromeAnimation(hwnd);
-
-    g_cur = previous;
-}
-
-static LRESULT CALLBACK findBarProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
-{
-    ShellWindow* win = windowForHwnd(hwnd);
-
-    (void)wParam;
-
-    switch (message) {
-    case WM_PAINT: {
-        PAINTSTRUCT ps;
-        RECT client;
-        HDC hdc = BeginPaint(hwnd, &ps);
-
-        if (win && GetClientRect(hwnd, &client) &&
-            client.right > 0 && client.bottom > 0)
-            findPaintDoubleBuffered(hwnd, win, hdc, client.right, client.bottom);
-
-        EndPaint(hwnd, &ps);
-        return 0;
-    }
-
-    case WM_DESTROY:
-        findPaintFree();
-        return 0;
-
-    case WM_ERASEBKGND:
-        return 1;
-
-    case WM_SIZE:
-        findBarUpdateRegion(hwnd);
-        return 0;
-
-    case WM_MOUSEMOVE:
-    case WM_MOUSELEAVE:
-    case WM_LBUTTONDOWN:
-    case WM_LBUTTONUP: {
-        UiMouseEvent event;
-        TRACKMOUSEEVENT track;
-
-        event.x = (short)LOWORD(lParam);
-        event.y = (short)HIWORD(lParam);
-
-        if (message == WM_LBUTTONUP) {
-            /* Deliver the click *before* dropping capture. ReleaseCapture()
-             * sends WM_CAPTURECHANGED with lParam 0, and that handler sends a
-             * LEAVE which clears the pressed state - so releasing first meant
-             * the UP found nothing pressed and close / next / prev did nothing. */
-            event.type = UI_MOUSE_UP;
-            findBarMouse(hwnd, win, &event);
-
-            if (GetCapture() == hwnd)
-                ReleaseCapture();
-
-            return 0;
-        }
-
-        if (message == WM_MOUSEMOVE) {
-            event.type = UI_MOUSE_MOVE;
-        } else if (message == WM_MOUSELEAVE) {
-            int sx = 0;
-            int sy = 0;
-
-            /* The pointer may only have moved onto the native EDIT, which sits
-             * above this window as a sibling: keep the hover instead of clearing
-             * it and letting the EDIT's forwarded move set it again (the same
-             * trick the shell's own leave handler uses). Clearing it here was
-             * what left the pill idle-coloured while the EDIT used the hover
-             * fill. */
-            if (win && cursorInClient(win->hwnd, &sx, &sy)) {
-                event.type = UI_MOUSE_MOVE;
-                event.x = sx - win->chrome.findbar.rect.x;
-                event.y = sy - win->chrome.findbar.rect.y;
-            } else {
-                event.type = UI_MOUSE_LEAVE;
-                event.x = 0;
-                event.y = 0;
-            }
-        } else {
-            event.type = UI_MOUSE_DOWN;
-            SetCapture(hwnd);
-        }
-
-        findBarMouse(hwnd, win, &event);
-
-        if (message == WM_MOUSEMOVE) {
-            memset(&track, 0, sizeof(track));
-            track.cbSize = sizeof(track);
-            track.dwFlags = TME_LEAVE;
-            track.hwndTrack = hwnd;
-            TrackMouseEvent(&track);
-        }
-
-        return 0;
-    }
-
-    /* Capture went elsewhere (the window is going away, another window grabbed
-     * the mouse): a find button must not stay stuck in "pressed". */
-    case WM_CAPTURECHANGED:
-        if (win && (HWND)lParam != hwnd) {
-            UiMouseEvent leave;
-
-            leave.type = UI_MOUSE_LEAVE;
-            leave.x = 0;
-            leave.y = 0;
-            findBarMouse(hwnd, win, &leave);
-        }
-        return 0;
-
-    case WM_SETCURSOR: {
-        POINT point;
-        UiPart part;
-
-        if (LOWORD(lParam) != HTCLIENT || !win)
-            break;
-
-        GetCursorPos(&point);
-        ScreenToClient(hwnd, &point);
-        part = uiChromeHitTest(&win->chrome,
-                               point.x + win->chrome.findbar.rect.x,
-                               point.y + win->chrome.findbar.rect.y);
-
-        /* Caret over the query, arrow over the three buttons. */
-        SetCursor(LoadCursorW(NULL, (part == UI_PART_FIND_PREV ||
-                                     part == UI_PART_FIND_NEXT ||
-                                     part == UI_PART_FIND_CLOSE)
-                                        ? IDC_ARROW : IDC_IBEAM));
-        return TRUE;
-    }
-
-    default:
-        break;
-    }
-
-    return DefWindowProcA(hwnd, message, wParam, lParam);
-}
-
-static HWND createFindOverlay(ShellWindow* win)
-{
-    HWND bar;
-
-    if (!win || !win->hwnd || !g_instance)
-        return NULL;
-
-    bar = CreateWindowExA(0, "MiniShellFindBar", "",
-                          WS_CHILD | WS_CLIPSIBLINGS, 0, 0, 0, 0,
-                          win->hwnd, NULL, g_instance, NULL);
-
-    if (!bar) {
-        agbLog(AGB_LOG_SHELL, "find overlay create failed: %lu",
-               (unsigned long)GetLastError());
-        return NULL;
-    }
-
-    return bar;
-}
-
-/* Status bubble: display only - no hover states, no native controls, so the
- * window proc is tiny.
- *
- * It is a layered popup, not a child with a window region. A region is a 1-bit
- * mask, so the rounded corners came out stair-stepped no matter how well the
- * card itself was antialiased. Here the card is drawn with GDI+ into a 32bpp DIB
- * and pushed with UpdateLayeredWindow, so the corner pixels carry real partial
- * alpha. A layered *popup* (not child) because UpdateLayeredWindow on a child is
- * refused on this system; it is owned by the shell, so it hides with it and
- * never reaches the taskbar. */
-static int statusBarRender(HWND hwnd, ShellWindow* win, const UiRect* bubble)
-{
-    BITMAPINFO info;
-    HDC dc;
-    HBITMAP bitmap;
-    HGDIOBJ old;
-    void* bits = NULL;
-    POINT origin;
-    SIZE size;
-    POINT src = { 0, 0 };
-    BLENDFUNCTION blend;
-    int ok = 0;
-
-    if (!hwnd || !win || bubble->w <= 0 || bubble->h <= 0)
-        return 0;
-
-    memset(&info, 0, sizeof(info));
-    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    info.bmiHeader.biWidth = bubble->w;
-    info.bmiHeader.biHeight = -bubble->h;        /* top-down */
-    info.bmiHeader.biPlanes = 1;
-    info.bmiHeader.biBitCount = 32;
-    info.bmiHeader.biCompression = BI_RGB;
-
-    dc = CreateCompatibleDC(NULL);
-    if (!dc)
-        return 0;
-
-    bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, NULL, 0);
-
-    if (bitmap && bits) {
-        old = SelectObject(dc, bitmap);
-
-        /* Start fully transparent so only the rounded card is visible. */
-        memset(bits, 0, (size_t)bubble->w * (size_t)bubble->h * 4);
-
-        paintStatusOverlayToDc(&win->chrome, dc, bubble->w, bubble->h);
-        GdiFlush();
-
-        origin.x = bubble->x;
-        origin.y = bubble->y;
-        ClientToScreen(win->hwnd, &origin);
-
-        size.cx = bubble->w;
-        size.cy = bubble->h;
-        blend.BlendOp = AC_SRC_OVER;
-        blend.BlendFlags = 0;
-        blend.SourceConstantAlpha = 255;
-        blend.AlphaFormat = AC_SRC_ALPHA;
-
-        /* The DIB has to stay selected while it is presented: deselecting it
-         * first leaves the DC without a surface and UpdateLayeredWindow fails
-         * with ERROR_GEN_FAILURE (31), which is how the bubble vanished. */
-        ok = UpdateLayeredWindow(hwnd, NULL, &origin, &size, dc, &src, 0, &blend,
-                                 ULW_ALPHA) != 0;
-
-        SelectObject(dc, old);
-
-        if (!ok) {
-            static int logged;
-
-            if (!logged) {
-                logged = 1;
-                agbLog(AGB_LOG_SHELL, "status overlay: UpdateLayeredWindow failed %lu",
-                       (unsigned long)GetLastError());
-            }
-        }
-    }
-
-    if (bitmap)
-        DeleteObject(bitmap);
-    DeleteDC(dc);
-    return ok;
-}
-
-static LRESULT CALLBACK statusBarProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
-{
-    (void)wParam;
-    (void)lParam;
-
-    switch (message) {
-    case WM_NCHITTEST:
-        /* Display only: the click belongs to the page underneath. */
-        return HTTRANSPARENT;
-    case WM_MOUSEACTIVATE:
-        return MA_NOACTIVATE;
-    case WM_ERASEBKGND:
-        return 1;
-    case WM_PAINT:
-        /* Presented by UpdateLayeredWindow, never by GDI on this surface. */
-        ValidateRect(hwnd, NULL);
-        return 0;
-    }
-
-    return DefWindowProcA(hwnd, message, wParam, lParam);
-}
-
-static void syncStatusOverlay(void)
-{
     if (!g_cur || !g_hwnd)
         return;
 
-    if (CHROME->statusbar.rect.w > 0) {
-        const UiRect* bubble = &CHROME->statusbar.rect;
+    r.left = CHROME->findbar.rect.x;
+    r.top = CHROME->findbar.rect.y;
+    r.right = r.left + CHROME->findbar.rect.w;
+    r.bottom = r.top + CHROME->findbar.rect.h;
 
-        if (!g_cur->statusBar)
-            g_cur->statusBar = createStatusOverlay(g_cur);
-
-        if (g_cur->statusBar) {
-            /* Hidden run: render the bubble (so the surface stays valid) but do
-             * not put it on the desktop. */
-            if (statusBarRender(g_cur->statusBar, g_cur, bubble) && !g_shellHidden)
-                ShowWindow(g_cur->statusBar, SW_SHOWNA);
-            else
-                ShowWindow(g_cur->statusBar, SW_HIDE);
-        }
-    } else if (g_cur->statusBar) {
-        ShowWindow(g_cur->statusBar, SW_HIDE);
+    if (r.right <= r.left || r.bottom <= r.top) {
+        InvalidateRect(g_hwnd, NULL, FALSE);
+        return;
     }
+
+    InvalidateRect(g_hwnd, &r, FALSE);
 }
 
-static HWND createStatusOverlay(ShellWindow* win)
+static void invalidateStatusOverlay(void)
 {
-    HWND bar;
+    RECT r;
 
-    if (!win || !win->hwnd || !g_instance)
-        return NULL;
+    if (!g_cur || !g_hwnd)
+        return;
 
-    bar = CreateWindowExA(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                          "MiniShellStatusBar", "", WS_POPUP,
-                          0, 0, 0, 0, win->hwnd, NULL, g_instance, NULL);
+    r.left = CHROME->statusbar.rect.x;
+    r.top = CHROME->statusbar.rect.y;
+    r.right = r.left + CHROME->statusbar.rect.w;
+    r.bottom = r.top + CHROME->statusbar.rect.h;
 
-    if (!bar) {
-        agbLog(AGB_LOG_SHELL, "status overlay create failed: %lu",
-               (unsigned long)GetLastError());
-        return NULL;
+    if (r.right <= r.left || r.bottom <= r.top) {
+        InvalidateRect(g_hwnd, NULL, FALSE);
+        return;
     }
 
-    return bar;
+    InvalidateRect(g_hwnd, &r, FALSE);
 }
+
 
 /* ------------------------------------------------------------------------- */
 /* tab search popup (Ctrl+Shift+A / the tab strip's v button)                */
@@ -15383,21 +14994,8 @@ static void registerShellWindowClass(void)
     wc.lpszClassName = "MiniShellWindow";
     RegisterClassA(&wc);
 
-    memset(&wc, 0, sizeof(wc));
-    wc.lpfnWndProc = findBarProc;
-    wc.hInstance = g_instance;
-    wc.hCursor = LoadCursorA(NULL, (LPCSTR)IDC_ARROW);
-    wc.hbrBackground = NULL;   /* painted by uiChromePaintFindOverlay */
-    wc.lpszClassName = "MiniShellFindBar";
-    RegisterClassA(&wc);
-
-    memset(&wc, 0, sizeof(wc));
-    wc.lpfnWndProc = statusBarProc;
-    wc.hInstance = g_instance;
-    wc.hCursor = LoadCursorA(NULL, (LPCSTR)IDC_ARROW);
-    wc.hbrBackground = NULL;   /* painted by uiChromePaintStatusOverlay */
-    wc.lpszClassName = "MiniShellStatusBar";
-    RegisterClassA(&wc);
+    /* No find-bar / status-bubble window classes: both are layers in this
+     * window's surface (B7 P3). */
 
     registered = 1;
 }

@@ -305,7 +305,7 @@ static void paintToolbar(UiChrome* chrome, UiPainter* painter)
     uiToolbarPaint(&ctx, painter);
 }
 
-void uiChromePaintFindOverlay(UiChrome* chrome, UiPainter* painter)
+void uiChromePaintFindOverlay(UiChrome* chrome, UiPainter* painter, int dx, int dy)
 {
     UiFindBarPaint ctx;
 
@@ -317,15 +317,15 @@ void uiChromePaintFindOverlay(UiChrome* chrome, UiPainter* painter)
     ctx.model = &chrome->model;
     ctx.field_state = uiChromeFieldState(chrome, 2);
     ctx.field_edit = chrome->find_field;
-    ctx.dx = -chrome->findbar.rect.x;
-    ctx.dy = -chrome->findbar.rect.y;
+    ctx.dx = dx;
+    ctx.dy = dy;
 
     uiFindBarPaint(&ctx, painter);
     paintKeyboardFocus(chrome, painter, ctx.dx, ctx.dy);
 }
-/* The status bubble is painted into its own overlay window (like the find bar):
- * rounded card and the message. The component owns the offset. */
-void uiChromePaintStatusOverlay(UiChrome* chrome, UiPainter* painter)
+/* The status bubble is painted as a layer too (like the find bar): rounded card
+ * and the message. `dx`/`dy` place it. */
+void uiChromePaintStatusOverlay(UiChrome* chrome, UiPainter* painter, int dx, int dy)
 {
     UiStatusBarPaint ctx;
 
@@ -336,8 +336,8 @@ void uiChromePaintStatusOverlay(UiChrome* chrome, UiPainter* painter)
     ctx.theme = &chrome->theme;
     ctx.status = chrome->model.status;
     ctx.kind = chrome->model.status_kind;
-    ctx.dx = -chrome->statusbar.rect.x;
-    ctx.dy = -chrome->statusbar.rect.y;
+    ctx.dx = dx;
+    ctx.dy = dy;
 
     uiStatusBarPaint(&ctx, painter);
 }
