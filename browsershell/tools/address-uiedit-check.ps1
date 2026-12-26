@@ -14,6 +14,9 @@
 #      the click placed is used, so the old URL stays and "Z" is appended.
 #   3. drag from the left of the pill to its right end: uiTextEditDrag ->
 #      measurePrefix, the path that once crashed GDI+ (issues/INDEX.md).
+#   4. IME composition committed into the field.
+#   5. Ctrl+V pastes from the (in-process test) clipboard.
+#   6. Right-click on the pill opens Cut/Copy/Paste/Select all; Paste inserts.
 #
 # Typing/clicking is posted as window messages (no desktop input).
 #
@@ -28,7 +31,7 @@ $exe = Join-Path $root 'build-msvc\Release\minishell.exe'
 $log = if ($env:AGB_LOG_FILE) { $env:AGB_LOG_FILE } else { Join-Path $root 'build-msvc\Release\shell.log' }
 if (-not (Test-Path $exe)) { throw "minishell.exe not found: $exe" }
 
-function Run-Case([string]$name, [string]$typed, [switch]$click, [switch]$drag, [string]$compose = '') {
+function Run-Case([string]$name, [string]$typed, [switch]$click, [switch]$drag, [string]$compose = '', [string]$paste = '', [switch]$rightclick) {
     $work = Join-Path $env:TEMP ('mb-uiedit-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
     New-Item -ItemType Directory -Force $work | Out-Null
 
@@ -49,6 +52,11 @@ function Run-Case([string]$name, [string]$typed, [switch]$click, [switch]$drag, 
     if ($compose) { $env:AGB_TEST_UI_EDIT_COMPOSE = $compose }
     if ($click) { $env:AGB_TEST_UI_EDIT_CLICK = '1' }
     if ($drag) { $env:AGB_TEST_UI_EDIT_DRAG = '1' }
+    if ($paste) { $env:AGB_TEST_UI_EDIT_PASTE = $paste }
+    if ($rightclick) {
+        $env:AGB_TEST_UI_EDIT_RIGHTCLICK = '1'
+        $env:AGB_TEST_MENU_PICK = '62'
+    }
 
     $shell = Start-Process -FilePath $exe `
         -ArgumentList @('--userdata', (Join-Path $work 'profile'), $startUrl) `
@@ -68,6 +76,24 @@ function Run-Case([string]$name, [string]$typed, [switch]$click, [switch]$drag, 
 
         if (-not $alive) { throw "${name}: the shell exited with $($shell.ExitCode)" }
         if ($crash) { throw "${name}: the address field crashed the shell" }
+
+        if ($rightclick) {
+            $text = ($lines -join "`n")
+            if ($text -notmatch 'right click on address pill') {
+                throw "${name}: the address pill context menu never opened"
+            }
+            if ($text -notmatch 'address menu paste ok') {
+                throw "${name}: the context menu Paste row did not paste"
+            }
+            return [pscustomobject]@{
+                Name = $name
+                Text = ''
+                StartUrl = $startUrl
+                Typed = $paste
+                Lines = $lines
+            }
+        }
+
         if ($submitted.Count -eq 0) { throw "${name}: Enter did not submit the typed address" }
 
         $text = ($submitted[-1] -replace '.*address ui-edit submit: ', '') -replace ' \(pid=\d+\)$', ''
@@ -81,7 +107,7 @@ function Run-Case([string]$name, [string]$typed, [switch]$click, [switch]$drag, 
         }
     } finally {
         if (-not $shell.HasExited) { Stop-Process -Id $shell.Id -Force -ErrorAction SilentlyContinue }
-        Remove-Item Env:AGB_SHELL_HIDDEN, Env:AGB_SHELL_NULL, Env:AGB_SHELL_UI_EDIT, Env:AGB_TEST_UI_EDIT, Env:AGB_TEST_UI_EDIT_CLICK, Env:AGB_TEST_UI_EDIT_COMPOSE, Env:AGB_TEST_UI_EDIT_DRAG -ErrorAction SilentlyContinue
+        Remove-Item Env:AGB_SHELL_HIDDEN, Env:AGB_SHELL_NULL, Env:AGB_SHELL_UI_EDIT, Env:AGB_TEST_UI_EDIT, Env:AGB_TEST_UI_EDIT_CLICK, Env:AGB_TEST_UI_EDIT_COMPOSE, Env:AGB_TEST_UI_EDIT_DRAG, Env:AGB_TEST_UI_EDIT_PASTE, Env:AGB_TEST_UI_EDIT_RIGHTCLICK, Env:AGB_TEST_MENU_PICK -ErrorAction SilentlyContinue
         Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
     }
 }
@@ -140,10 +166,31 @@ if ($imeCase.Text -ne 'abc') {
     $problems += "ime: the committed composition submitted '$($imeCase.Text)' instead of 'abc'"
 }
 
+$pasteUrl = 'file:///' + (Join-Path $env:TEMP 'not-used.html')
+try {
+    $pasteCase = Run-Case 'paste' '' -paste $pasteUrl
+} catch {
+    "FAIL: $_"
+    exit 1
+}
+
+if ($pasteCase.Text -ne $pasteUrl) {
+    $problems += "paste: Ctrl+V submitted '$($pasteCase.Text)' instead of '$pasteUrl'"
+}
+
+try {
+    $menuCase = Run-Case 'rightclick' '' -paste $pasteUrl -rightclick
+} catch {
+    "FAIL: $_"
+    exit 1
+}
+
 "typed: '$($typedCase.Text)'"
 "click: '$($clickCase.Text)'"
 "drag:  '$($dragCase.Text)'"
 "ime:   '$($imeCase.Text)'"
+"paste: '$($pasteCase.Text)'"
+"menu:  $($menuCase.Name) Paste"
 
 # Case 4: the find bar's query field runs on the same offscreen component.
 $findWork = Join-Path $env:TEMP ('mb-find-' + [guid]::NewGuid().ToString('N').Substring(0, 8))

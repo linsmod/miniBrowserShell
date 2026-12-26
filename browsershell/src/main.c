@@ -6362,6 +6362,7 @@ typedef struct {
 
 static UiMenu     s_tabMenu;
 static TabMenuCtx s_tabMenuCtx;
+static UiMenu     s_addressMenu;
 
 static void tabMenuDone(void* ctx, int choice)
 {
@@ -8478,8 +8479,21 @@ static void closeAddressField(ShellWindow* win)
  * so WM_CHAR/WM_KEYDOWN arrive here instead of a native EDIT. */
 /* Clipboard for the offscreen fields (and the shell host API). The shell owns
  * the text; the platform owns CF_UNICODETEXT (P4). */
+/* AGB_TEST_UI_EDIT_PASTE swaps the OS clipboard for an in-process buffer so the
+ * headless paste check never touches the user's real clipboard. */
+static char g_testClipboard[UI_TEXTEDIT_CAP];
+static int  g_testClipboardActive;
+
 static int clipboardWriteText(const char* utf8)
 {
+    if (g_testClipboardActive) {
+        if (!utf8)
+            return 0;
+        _snprintf(g_testClipboard, sizeof(g_testClipboard), "%s", utf8);
+        g_testClipboard[sizeof(g_testClipboard) - 1] = 0;
+        return 1;
+    }
+
     if (!utf8 || !utf8[0])
         return 0;
 
@@ -8488,10 +8502,18 @@ static int clipboardWriteText(const char* utf8)
 
 static int clipboardReadText(char* utf8, size_t cap)
 {
+    if (g_testClipboardActive) {
+        if (!utf8 || cap < 1)
+            return 0;
+        _snprintf(utf8, cap, "%s", g_testClipboard);
+        utf8[cap - 1] = 0;
+        return 1;
+    }
+
     return platformClipboardGet(g_hwnd, utf8, cap) > 0;
 }
 
-/* Ctrl+C / Ctrl+X: copy the selection (a cut also removes it). */
+/* Ctrl+C / Ctrl+X / Right-click Copy: copy the selection (a cut also removes it). */
 static void addressCopy(ShellWindow* win, int cut)
 {
     char text[UI_TEXTEDIT_CAP];
@@ -8663,6 +8685,77 @@ static void addressFieldKey(ShellWindow* win, const UiKeyEvent* event)
     default:
         break;
     }
+}
+
+#define ADDRESS_MENU_CUT        60
+#define ADDRESS_MENU_COPY       61
+#define ADDRESS_MENU_PASTE      62
+#define ADDRESS_MENU_SELECT_ALL 63
+
+static void addressMenuDone(void* ctx, int id)
+{
+    ShellWindow* win = (ShellWindow*)ctx;
+
+    if (!win || !win->addressActive)
+        return;
+
+    switch (id) {
+    case ADDRESS_MENU_CUT:
+        addressCopy(win, 1);
+        break;
+    case ADDRESS_MENU_COPY:
+        addressCopy(win, 0);
+        break;
+    case ADDRESS_MENU_PASTE: {
+        char text[UI_TEXTEDIT_CAP];
+
+        if (clipboardReadText(text, sizeof(text)) &&
+            uiTextEditInsert(&win->addressEdit, text)) {
+            addressFieldRepaint(win);
+            agbLog(AGB_LOG_SHELL, "address menu paste ok (pid=%lu)",
+                   (unsigned long)GetCurrentProcessId());
+        }
+        break;
+    }
+    case ADDRESS_MENU_SELECT_ALL:
+        uiTextEditSelectAll(&win->addressEdit);
+        addressFieldRepaint(win);
+        break;
+    default:
+        break;
+    }
+}
+
+/* Right-click on the address pill: the offscreen edit has no native default
+ * menu, so the shell supplies Cut/Copy/Paste/Select all itself. */
+static void showAddressMenu(int screenX, int screenY)
+{
+    UiMenu menu;
+    int selected;
+
+    if (!g_cur || !g_cur->addressActive)
+        return;
+
+    selected = uiTextEditHasSelection(&g_cur->addressEdit);
+
+    uiMenuInit(&menu);
+    uiMenuAdd(&menu, "Cut", "Ctrl+X", ADDRESS_MENU_CUT,
+              selected ? 0 : UI_MENU_ITEM_DISABLED, UI_MENU_ICON_NONE, NULL);
+    uiMenuAdd(&menu, "Copy", "Ctrl+C", ADDRESS_MENU_COPY,
+              selected ? 0 : UI_MENU_ITEM_DISABLED, UI_MENU_ICON_NONE, NULL);
+    uiMenuAdd(&menu, "Paste", "Ctrl+V", ADDRESS_MENU_PASTE, 0,
+              UI_MENU_ICON_NONE, NULL);
+    uiMenuAddSeparator(&menu);
+    uiMenuAdd(&menu, "Select all", "Ctrl+A", ADDRESS_MENU_SELECT_ALL, 0,
+              UI_MENU_ICON_NONE, NULL);
+    uiMenuTrim(&menu);
+
+    s_addressMenu = menu;
+
+    if (!shellMenuShow(&CHROME->theme, &s_addressMenu, screenX, screenY,
+                       UI_MENU_ALIGN_LEFT, g_hwnd, addressMenuDone, g_cur))
+        agbLog(AGB_LOG_SHELL, "address menu: could not show (pid=%lu)",
+               (unsigned long)GetCurrentProcessId());
 }
 
 static void onChromeFocusField(void* user, int field)
@@ -8943,6 +9036,42 @@ static int shellWindowTick(void* user, HWND hwnd, unsigned id)
             }
 
             focusAddressField(win);
+
+            /* AGB_TEST_UI_EDIT_PASTE=<text> (and _RIGHTCLICK=1 for the pill's own menu)
+ * put the text on an in-process clipboard so the headless check never touches
+ * the user's real clipboard. */
+            {
+                const char* paste = getenv("AGB_TEST_UI_EDIT_PASTE");
+
+                if (paste && paste[0]) {
+                    _snprintf(g_testClipboard, sizeof(g_testClipboard), "%s",
+                              paste);
+                    g_testClipboard[sizeof(g_testClipboard) - 1] = 0;
+                    g_testClipboardActive = 1;
+                }
+
+                if (getenv("AGB_TEST_UI_EDIT_RIGHTCLICK")) {
+                    UiRect pill = CHROME->toolbar.address;
+                    int cx = pill.x + pill.w / 2;
+                    int cy = pill.y + pill.h / 2;
+
+                    shellTestPointer(hwnd, UI_POINTER_DOWN, 2, cx, cy);
+                    shellTestPointer(hwnd, UI_POINTER_UP, 2, cx, cy);
+                    return 0;
+                }
+
+                if (paste && paste[0]) {
+                    UiKeyEvent ev;
+
+                    memset(&ev, 0, sizeof(ev));
+                    ev.down = 1;
+                    ev.key = UI_KEY_V;
+                    ev.mods = UI_MOD_CTRL;
+                    addressFieldKey(win, &ev);
+                    agbLog(AGB_LOG_SHELL, "test: address paste (pid=%lu)",
+                           (unsigned long)GetCurrentProcessId());
+                }
+            }
 
             /* AGB_TEST_UI_EDIT_CLICK=1: click the right end of the pill first,
              * so the typed text is appended at the caret the click placed
@@ -9538,9 +9667,8 @@ static int shellPointer(void* user, HWND hwnd, const UiPointerEvent* event)
             }
         } else if (event->button == 2) {
             /* Right click on a tab opens the tab strip's own menu. The page's
-             * menu never applies to the chrome, and a right click anywhere else
-             * keeps whatever the default handler does. The menu acts on the tab
-             * under the pointer, which is not necessarily the active one. */
+             * menu never applies to the chrome. The address pill has its own
+             * edit menu because the offscreen field has no native default. */
             int index = uiChromeTabAt(CHROME, event->x, event->y);
 
             if (index >= 0) {
@@ -9550,6 +9678,17 @@ static int shellPointer(void* user, HWND hwnd, const UiPointerEvent* event)
                 platformClientToScreen(hwnd, &x, &y);
                 agbLog(AGB_LOG_SHELL, "right click on tab index=%d", index);
                 showTabMenu(index, x, y);
+                consumed = 1;
+            } else if (uiRectContains(CHROME->toolbar.address,
+                                      event->x, event->y)) {
+                int x = event->x;
+                int y = event->y;
+
+                if (!g_cur->addressActive)
+                    focusAddressField(g_cur);
+                platformClientToScreen(hwnd, &x, &y);
+                agbLog(AGB_LOG_SHELL, "right click on address pill");
+                showAddressMenu(x, y);
                 consumed = 1;
             }
         }
@@ -17711,8 +17850,10 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
         const char* typed = getenv("AGB_TEST_UI_EDIT");
         const char* compose = getenv("AGB_TEST_UI_EDIT_COMPOSE");
         const char* findText = getenv("AGB_TEST_FIND_TEXT");
+        const char* paste = getenv("AGB_TEST_UI_EDIT_PASTE");
 
-        if ((typed && typed[0]) || (compose && compose[0]) || (findText && findText[0])) {
+        if ((typed && typed[0]) || (compose && compose[0]) ||
+            (findText && findText[0]) || (paste && paste[0])) {
             if (typed) {
                 _snprintf(g_testUiEditText, sizeof(g_testUiEditText), "%s", typed);
                 g_testUiEditText[sizeof(g_testUiEditText) - 1] = 0;

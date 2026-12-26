@@ -381,6 +381,27 @@ void platformModifiersForce(unsigned mods, int on)
     g_forceMods = on ? 1 : 0;
 }
 
+/* Keyboard messages do not carry MK_* flags: a control's wParam is the virtual
+ * key, not the mouse button state. Read the thread's key state instead, or
+ * Ctrl+V / Ctrl+A / Shift+Arrows all arrive with mods == 0 and the offscreen
+ * fields silently ignore every editing shortcut. */
+static unsigned platformKeyboardModifiers(void)
+{
+    unsigned mods = 0;
+
+    if (g_forceMods)
+        return g_forcedMods;
+
+    if (GetKeyState(VK_CONTROL) & 0x8000)
+        mods |= UI_MOD_CTRL;
+    if (GetKeyState(VK_SHIFT) & 0x8000)
+        mods |= UI_MOD_SHIFT;
+    if (GetKeyState(VK_MENU) & 0x8000)
+        mods |= UI_MOD_ALT;
+
+    return mods;
+}
+
 /* Message -> event. This is the one place in the tree that reads WM_MOUSE* and
  * MK_*: above it (the shell, ui/) only UiPointerEvent exists. */
 static int platformPointerEvent(UINT message, unsigned keys, int x, int y,
@@ -1162,7 +1183,7 @@ int platformKeyEvent(UINT message, WPARAM wp, LPARAM lp, UiKeyEvent* out)
         return 0;
 
     memset(out, 0, sizeof(*out));
-    out->mods = platformModifiers(0);
+    out->mods = platformKeyboardModifiers();
 
     switch (message) {
     case WM_KEYDOWN:
