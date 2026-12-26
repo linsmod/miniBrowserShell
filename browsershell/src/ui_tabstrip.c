@@ -170,6 +170,7 @@ void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
     pressed_search = strip->pressed_search;
 
     strip->rect = area;
+    strip->close_inset = uiThemeScale(theme, 2);
     strip->count = 0;
     strip->total = 0;
     strip->hover_tab = -1;
@@ -389,7 +390,7 @@ void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
          * itself, where nothing fits. */
         if ((index == model->active || w * 2 >= theme->tab_max_w) &&
             w > close_w + uiThemeScale(theme, 2)) {
-            strip->close[index] = uiRectMake(x + w - close_w - uiThemeScale(theme, 2),
+            strip->close[index] = uiRectMake(x + w - close_w - strip->close_inset,
                                              tab_y + (theme->tab_h - close_w) / 2,
                                              close_w, close_w);
         } else {
@@ -490,7 +491,9 @@ void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
          * pinned at the limit it has nowhere to go (its target does not move). */
         int animate_plus = strip->slide != 0 || strip->closing_index >= 0 ||
                            strip->animate_next || opened;
+        int hold = strip->layout_hold_ms;
 
+        strip->layout_hold_ms = 0;
         strip->animate_next = 0;
         strip->seen_total = total;
 
@@ -570,9 +573,18 @@ void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
                     strip->opening_right[i] = 0;
                 }
             } else {
-                uiAnimRectTarget(&strip->anim[i], (float)strip->tab[i].x,
-                                 (float)strip->tab[i].y, (float)strip->tab[i].w,
-                                 (float)strip->tab[i].h, now_ms);
+                if (hold > 0)
+                    uiAnimRectTargetDelayed(&strip->anim[i],
+                                            (float)strip->tab[i].x,
+                                            (float)strip->tab[i].y,
+                                            (float)strip->tab[i].w,
+                                            (float)strip->tab[i].h,
+                                            now_ms, hold);
+                else
+                    uiAnimRectTarget(&strip->anim[i], (float)strip->tab[i].x,
+                                     (float)strip->tab[i].y,
+                                     (float)strip->tab[i].w,
+                                     (float)strip->tab[i].h, now_ms);
             }
         }
 
@@ -593,9 +605,18 @@ void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
                 strip->new_anim_ready = 1;
             }
         } else {
-            uiAnimRectTarget(&strip->new_anim, (float)strip->new_tab.x,
-                             (float)strip->new_tab.y, (float)strip->new_tab.w,
-                             (float)strip->new_tab.h, now_ms);
+            if (hold > 0)
+                uiAnimRectTargetDelayed(&strip->new_anim,
+                                        (float)strip->new_tab.x,
+                                        (float)strip->new_tab.y,
+                                        (float)strip->new_tab.w,
+                                        (float)strip->new_tab.h,
+                                        now_ms, hold);
+            else
+                uiAnimRectTarget(&strip->new_anim, (float)strip->new_tab.x,
+                                 (float)strip->new_tab.y,
+                                 (float)strip->new_tab.w,
+                                 (float)strip->new_tab.h, now_ms);
         }
     }
 }
@@ -640,6 +661,16 @@ void uiTabStripSlideEnd(UiTabStrip* strip)
         strip->animate_next = 1;
 
     strip->slide = 0;
+}
+
+void uiTabStripSlideEndDelayed(UiTabStrip* strip, int hold_ms)
+{
+    if (!strip)
+        return;
+
+    uiTabStripSlideEnd(strip);
+    if (strip->animate_next && hold_ms > 0)
+        strip->layout_hold_ms = hold_ms;
 }
 
 int uiTabStripSliding(const UiTabStrip* strip)
@@ -697,6 +728,23 @@ static UiRect tabPaintedRect(const UiTabStrip* strip, int index)
     return rect;
 }
 
+/* The close chip rides on the tab's painted right edge while the tab's width
+ * animates, instead of using the final slot's left offset (which made the X
+ * jump to its final place on the first frame of a width transition). Hidden
+ * until the painted width actually fits the chip. */
+static UiRect tabClosePaintedRect(const UiTabStrip* strip, int index, UiRect tab)
+{
+    UiRect chip = strip->close[index];
+
+    if (chip.w <= 0 || tab.w <= chip.w + strip->close_inset)
+        return uiRectMake(0, 0, 0, 0);
+
+    chip.x = tab.x + tab.w - strip->close_inset - chip.w;
+    chip.y = tab.y + (tab.h - chip.h) / 2;
+
+    return chip;
+}
+
 /* Where the "+" is painted: the layout slot, or the animated position while the
  * row is moving. new_tab keeps the final slot, so hit testing is unaffected. */
 static UiRect newTabPaintedRect(const UiTabStrip* strip)
@@ -740,18 +788,12 @@ UiPart uiTabStripHit(UiTabStrip* strip, int x, int y, int* model_index)
     for (i = 0; i < strip->count; ++i) {
         int index = strip->slot_of[i];
         UiRect tab = tabPaintedRect(strip, index);
-        UiRect chip = strip->close[index];
-        int dx = tab.x - strip->tab[index].x;
-        int dy = tab.y - strip->tab[index].y;
-
-        /* The chip rides along with the tab it belongs to. */
-        chip.x += dx;
-        chip.y += dy;
+        UiRect chip = tabClosePaintedRect(strip, index, tab);
 
         if (index == strip->closing_index)
             continue;
 
-        if (uiRectContains(chip, x, y)) {
+        if (chip.w > 0 && uiRectContains(chip, x, y)) {
             if (model_index)
                 *model_index = index;
             return UI_PART_TAB_CLOSE;
@@ -777,13 +819,11 @@ static void paintTab(UiPainter* painter, const UiTheme* theme,
 {
     UiRect rect = tabPaintedRect(strip, index);
     UiRect shape = rect;              /* background silhouette */
-    UiRect chip = strip->close[index];
+    UiRect chip = tabClosePaintedRect(strip, index, rect);
     UiRect favicon;
     UiRect title;
-    int show_close = strip->close[index].w > 0;
-    int close_w = show_close ? strip->close[index].w : 0;
-    int dx = rect.x - strip->tab[index].x;
-    int dy = rect.y - strip->tab[index].y;
+    int show_close = chip.w > 0;
+    int close_w = show_close ? chip.w : 0;
     int icon_full = uiThemeScale(theme, 16);
     int icon = icon_full;
     int title_min = uiThemeScale(theme, 12);
@@ -814,8 +854,8 @@ static void paintTab(UiPainter* painter, const UiTheme* theme,
         shape = uiRectMake(ax, rect.y, aw, rect.h);
     }
 
-    /* Layout already decided whether this tab has a chip; the rect is the single
-     * source of truth for "painted" and "clickable". */
+    /* Layout already decided whether this tab has a chip; the painted rect is the
+     * single source of truth for "shown" and "clickable". */
     if (active)
         fillTabShape(painter, theme, shape, theme->surface);
     else if (pressed)
@@ -823,10 +863,6 @@ static void paintTab(UiPainter* painter, const UiTheme* theme,
     else if (fade > 0.0f)
         fillTabPill(painter, theme, shape, theme->tab_radius,
                     uiColorScaleAlpha(theme->tab_hover, fade));
-
-    if (show_close)
-        chip = uiRectMake(strip->close[index].x + dx, strip->close[index].y + dy,
-                          strip->close[index].w, strip->close[index].h);
 
     /* Shrinking order: title, then padding. The icon never shrinks - it is
      * already its minimum size (16 px), and a background tab's 16 px minimum

@@ -215,6 +215,14 @@ void uiChromeEndCloseSlide(UiChrome* chrome)
     uiTabStripSlideEnd(&chrome->tabstrip);
 }
 
+void uiChromeEndCloseSlideDelayed(UiChrome* chrome, int hold_ms)
+{
+    if (!chrome)
+        return;
+
+    uiTabStripSlideEndDelayed(&chrome->tabstrip, hold_ms);
+}
+
 int uiChromeCloseSliding(const UiChrome* chrome)
 {
     return chrome ? uiTabStripSliding(&chrome->tabstrip) : 0;

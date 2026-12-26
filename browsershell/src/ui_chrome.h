@@ -127,6 +127,9 @@ void uiChromePaint(UiChrome* chrome, UiPainter* painter);
  * the pointer leaves the tab strip. */
 void uiChromeBeginCloseSlide(UiChrome* chrome, int closed, int fill);
 void uiChromeEndCloseSlide(UiChrome* chrome);
+/* Ends the slide but holds the frozen row inside the reflow animation for
+ * `hold_ms` before it starts moving (no extra timer needed). */
+void uiChromeEndCloseSlideDelayed(UiChrome* chrome, int hold_ms);
 int  uiChromeCloseSliding(const UiChrome* chrome);
 
 /* The find bar floats over the page (Chrome's overlay) and is painted as a

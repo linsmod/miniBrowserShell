@@ -68,6 +68,7 @@ typedef struct {
     UiAnimRect new_anim;
     unsigned char new_anim_ready;
     int layout_w;                  /* strip width at the last layout: resize snaps */
+    int close_inset;               /* gap between a tab's right edge and its chip */
 
     /* Deferred close: the tab stays in the model until this animation ends, so
      * it can be seen collapsing after the next tab took the selection. */
@@ -77,6 +78,7 @@ typedef struct {
     UiAnimValue closing;           /* 0..1 */
     int        close_finished;     /* 1 on the tick that reached the end */
     int        animate_next;       /* one-shot: the next layout animates (unfreeze) */
+    int        layout_hold_ms;     /* one-shot: hold before the next layout's anims move */
     int        seen_total;         /* used tabs at the last layout (-1 = none yet) */
     int        plus_at_max;        /* "+" was pinned at its right limit last layout */
 } UiTabStrip;
@@ -142,6 +144,9 @@ void    uiTabStripEndClose(UiTabStrip* strip);              /* after removal */
  * slides left by one slot. uiTabStripSlideEnd() drops it again. */
 void    uiTabStripSlideAfterClose(UiTabStrip* strip, int closed, int fill);
 void    uiTabStripSlideEnd(UiTabStrip* strip);
+/* Same, but the reflow animation holds the frozen geometry for `hold_ms`
+ * before moving (the hold lives inside the animation's own timeline). */
+void    uiTabStripSlideEndDelayed(UiTabStrip* strip, int hold_ms);
 int     uiTabStripSliding(const UiTabStrip* strip);
 /* 1 while a tab/closing/"+" geometry transition is still in flight (hover
  * fades are not included): the shell waits for this before re-flowing the

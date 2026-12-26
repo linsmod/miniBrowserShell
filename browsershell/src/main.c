@@ -3024,13 +3024,11 @@ static void closeTab(int index)
     InvalidateRect(g_hwnd, NULL, TRUE);
 }
 
-/* A leave during the close/slide animation is remembered and executed once
- * the strip's geometry transitions settle, then after a short pause so the
- * settle is readable before the unfreeze re-flow retargets the row.
- * 0 none, 1 waiting for the animation, 2 pause timer armed, 3 pause elapsed. */
+/* A leave during the close/slide animation is remembered and, once the strip's
+ * geometry transitions settle, the unfreeze re-flow starts with this hold baked
+ * into its animation timeline (the first hold_ms have zero displacement). */
 static int g_closeSlideLeavePending;
-#define SLIDE_DEFER_TIMER            18
-#define CLOSE_SLIDE_SETTLE_PAUSE_MS 200
+#define CLOSE_SLIDE_SETTLE_HOLD_MS 200
 
 /* The close slide lasts while the pointer stays inside the tab host. Any other
  * layout change (resize, DPI) drops it too. */
@@ -3040,8 +3038,6 @@ static void shellCheckCloseSlide(HWND hwnd)
     UiRect host;
 
     if (!g_cur || !uiChromeCloseSliding(CHROME)) {
-        if (g_closeSlideLeavePending == 2)
-            platformTimerStop(hwnd, SLIDE_DEFER_TIMER);
         g_closeSlideLeavePending = 0;
         return;
     }
@@ -3050,16 +3046,12 @@ static void shellCheckCloseSlide(HWND hwnd)
 
     if (shellCursorClient(hwnd, &point) && uiRectContains(host, point.x, point.y)) {
         /* The pointer came back before the row settled: keep the slide. */
-        if (g_closeSlideLeavePending == 2)
-            platformTimerStop(hwnd, SLIDE_DEFER_TIMER);
         g_closeSlideLeavePending = 0;
         return;
     }
 
     if (uiTabStripAnimating(&CHROME->tabstrip)) {
-        if (g_closeSlideLeavePending == 2)
-            platformTimerStop(hwnd, SLIDE_DEFER_TIMER);
-        if (g_closeSlideLeavePending == 0)
+        if (!g_closeSlideLeavePending)
             agbLog(AGB_LOG_SHELL,
                    "close slide: pointer left during animation, defer relayout (pid=%lu)",
                    (unsigned long)GetCurrentProcessId());
@@ -3067,20 +3059,18 @@ static void shellCheckCloseSlide(HWND hwnd)
         return;
     }
 
-    if (g_closeSlideLeavePending == 1) {
-        g_closeSlideLeavePending = 2;
-        platformTimerStart(hwnd, SLIDE_DEFER_TIMER, CLOSE_SLIDE_SETTLE_PAUSE_MS);
+    if (g_closeSlideLeavePending) {
+        g_closeSlideLeavePending = 0;
+        uiChromeEndCloseSlideDelayed(CHROME, CLOSE_SLIDE_SETTLE_HOLD_MS);
         agbLog(AGB_LOG_SHELL,
-               "close slide: animation settled, relayout in %d ms (pid=%lu)",
-               CLOSE_SLIDE_SETTLE_PAUSE_MS,
+               "close slide: animation settled, relayout with %d ms hold (pid=%lu)",
+               CLOSE_SLIDE_SETTLE_HOLD_MS,
                (unsigned long)GetCurrentProcessId());
+        layoutAll();
+        invalidateUiRect(hwnd, &CHROME->tabstrip.rect);
         return;
     }
 
-    if (g_closeSlideLeavePending == 2)
-        return;     /* waiting out the settle pause */
-
-    g_closeSlideLeavePending = 0;
     uiChromeEndCloseSlide(CHROME);
     agbLog(AGB_LOG_SHELL, "close slide: pointer left the tab strip, relayout (pid=%lu)",
            (unsigned long)GetCurrentProcessId());
@@ -8798,20 +8788,11 @@ static int shellWindowTick(void* user, HWND hwnd, unsigned id)
             }
 
             /* A pointer leave that arrived during the close/slide animation
-             * waits for the strip to settle and then pauses before the
-             * unfreeze re-flow runs. */
+             * re-flows once the strip is at rest; its unfreeze animation
+             * carries the settle hold, so no extra timer is needed. */
             if (g_closeSlideLeavePending)
                 shellCheckCloseSlide(hwnd);
 
-            return 0;
-        }
-
-        if (id == SLIDE_DEFER_TIMER) {
-            platformTimerStop(hwnd, SLIDE_DEFER_TIMER);
-            if (g_closeSlideLeavePending == 2) {
-                g_closeSlideLeavePending = 3;
-                shellCheckCloseSlide(hwnd);
-            }
             return 0;
         }
 
@@ -14857,6 +14838,24 @@ static int uiShotMain(void)
     uiCheck("dpi-content-top", chrome.content.y == 60 + 66);
     uiCheck("dpi-menu-inside", chrome.toolbar.menu.rect.x + chrome.toolbar.menu.rect.w <= 1350);
 
+    /* A delayed rect transition holds its start values inside its own timeline
+     * (no extra timer): zero displacement for delay_ms, then the normal move. */
+    {
+        UiAnimRect held;
+
+        uiAnimRectInit(&held, 0.0f, 0.0f, 0.0f, 0.0f);
+        uiAnimRectTargetDelayed(&held, 100.0f, 0.0f, 100.0f, 0.0f, 1000, 200);
+        uiCheck("anim-rect-hold-start",
+                uiAnimRectTick(&held, 1100) == 1 && held.w == 0.0f);
+        uiCheck("anim-rect-hold-end",
+                uiAnimRectTick(&held, 1180) == 1 && held.w == 0.0f);
+        uiCheck("anim-rect-hold-moves",
+                uiAnimRectTick(&held, 1260) == 1 &&
+                held.w > 0.0f && held.w < 100.0f);
+        uiCheck("anim-rect-hold-settles",
+                uiAnimRectTick(&held, 1400) == 0 && held.w == 100.0f);
+    }
+
     /* --- close slide (--ui-close-slide) ----------------------------------- */
     if (g_uiShotSlide) {
         int x0, w0, x1, w1, c1, x2_old, x3_old;
@@ -15180,6 +15179,110 @@ static int uiShotMain(void)
                     w_before &&
                     chrome.tabstrip.anim[0].x == (float)chrome.tabstrip.tab[0].x &&
                     chrome.tabstrip.anim[1].x == (float)chrome.tabstrip.tab[1].x);
+        }
+
+        /* Deferred unfreeze: the settle pause is the first 200 ms of the
+         * reflow animation itself (zero displacement), then it moves. */
+        {
+            int frozen_w, target_w;
+
+            shotFillModel(&chrome.model);
+            chrome.model.find_visible = 0;
+            chrome.animate = 0;
+            uiChromeEndCloseSlide(&chrome);
+            uiChromeEndCloseTab(&chrome);
+            uiChromeLayout(&chrome, 340, 300);
+            uiChromeSettle(&chrome);
+
+            uiChromeBeginCloseSlide(&chrome, 1, 2);
+            chrome.model.tabs[1].used = 0;
+            chrome.model.active = 2;
+            uiChromeStamp(&chrome, 18000);
+            chrome.animate = 1;
+            uiChromeLayout(&chrome, 340, 300);
+            uiChromeTick(&chrome, 18200);
+            frozen_w = (int)chrome.tabstrip.anim[0].w;
+
+            uiChromeStamp(&chrome, 18300);
+            uiChromeEndCloseSlideDelayed(&chrome, 200);
+            uiChromeLayout(&chrome, 340, 300);
+            target_w = chrome.tabstrip.tab[0].w;
+
+            uiCheck("close-slide-hold-armed",
+                    uiTabStripAnimating(&chrome.tabstrip) == 1 &&
+                    frozen_w != target_w &&
+                    chrome.tabstrip.anim[0].w == (float)frozen_w &&
+                    chrome.tabstrip.anim[0].tw == (float)target_w);
+
+            uiChromeTick(&chrome, 18420);
+            uiCheck("close-slide-hold-zero",
+                    chrome.tabstrip.anim[0].w == (float)frozen_w);
+
+            uiChromeTick(&chrome, 18580);
+            uiCheck("close-slide-hold-moves",
+                    chrome.tabstrip.anim[0].w > (float)frozen_w &&
+                    chrome.tabstrip.anim[0].w < (float)target_w);
+
+            uiChromeTick(&chrome, 18800);
+            uiCheck("close-slide-hold-settles",
+                    chrome.tabstrip.anim[0].w == (float)target_w &&
+                    uiTabStripAnimating(&chrome.tabstrip) == 0);
+
+            shotFillModel(&chrome.model);
+            chrome.animate = 0;
+            uiChromeEndCloseSlide(&chrome);
+            uiChromeEndCloseTab(&chrome);
+            uiChromeLayout(&chrome, 1600, 760);
+            uiChromeSettle(&chrome);
+        }
+
+        /* Wider row: both the frozen and final tabs carry a chip, and the chip
+         * must ride the painted right edge during the hold (not jump to the
+         * final slot's chip position on the first frame). */
+        {
+            int fx, fw;
+            int cx, cy;
+            int hit_index = -1;
+
+            shotFillModel(&chrome.model);
+            chrome.model.find_visible = 0;
+            chrome.animate = 0;
+            uiChromeEndCloseSlide(&chrome);
+            uiChromeEndCloseTab(&chrome);
+            uiChromeLayout(&chrome, 900, 300);
+            uiChromeSettle(&chrome);
+
+            uiChromeBeginCloseSlide(&chrome, 1, 2);
+            chrome.model.tabs[1].used = 0;
+            chrome.model.active = 2;
+            uiChromeStamp(&chrome, 19000);
+            chrome.animate = 1;
+            uiChromeLayout(&chrome, 900, 300);
+            uiChromeTick(&chrome, 19200);
+
+            uiChromeStamp(&chrome, 19300);
+            uiChromeEndCloseSlideDelayed(&chrome, 200);
+            uiChromeLayout(&chrome, 900, 300);
+
+            uiAnimRectInts(&chrome.tabstrip.anim[0], &fx, NULL, &fw, NULL);
+            cx = fx + fw - chrome.tabstrip.close_inset -
+                 chrome.tabstrip.close[0].w / 2;
+            cy = chrome.tabstrip.anim[0].y +
+                 chrome.tabstrip.anim[0].h / 2;
+
+            uiCheck("close-slide-chip-rides-frozen-edge",
+                    chrome.tabstrip.close[0].w > 0 &&
+                    fw != chrome.tabstrip.tab[0].w &&
+                    uiTabStripHit(&chrome.tabstrip, cx, (int)cy,
+                                  &hit_index) == UI_PART_TAB_CLOSE &&
+                    hit_index == 0);
+
+            shotFillModel(&chrome.model);
+            chrome.animate = 0;
+            uiChromeEndCloseSlide(&chrome);
+            uiChromeEndCloseTab(&chrome);
+            uiChromeLayout(&chrome, 1600, 760);
+            uiChromeSettle(&chrome);
         }
     }
 

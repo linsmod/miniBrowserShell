@@ -42,6 +42,10 @@ int  uiAnimActive(const UiAnimValue* a);
 void uiAnimRectInit(UiAnimRect* r, float x, float y, float w, float h);
 void uiAnimRectTarget(UiAnimRect* r, float x, float y, float w, float h,
                       unsigned now_ms);
+/* Same, but the rect holds its start values for `delay_ms` before moving.
+ * Keeps the delay inside the animation so the frame timer stays armed. */
+void uiAnimRectTargetDelayed(UiAnimRect* r, float x, float y, float w, float h,
+                             unsigned now_ms, int delay_ms);
 int  uiAnimRectTick(UiAnimRect* r, unsigned now_ms);
 int  uiAnimRectActive(const UiAnimRect* r);
 /* Rounded device-pixel rect for painting/hit testing. */

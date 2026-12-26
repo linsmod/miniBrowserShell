@@ -146,8 +146,8 @@ void uiAnimRectInit(UiAnimRect* r, float x, float y, float w, float h)
     r->active = 0;
 }
 
-void uiAnimRectTarget(UiAnimRect* r, float x, float y, float w, float h,
-                      unsigned now_ms)
+static void rectTargetAt(UiAnimRect* r, float x, float y, float w, float h,
+                         unsigned t0)
 {
     if (!r)
         return;
@@ -161,9 +161,23 @@ void uiAnimRectTarget(UiAnimRect* r, float x, float y, float w, float h,
     r->ty = y;
     r->tw = w;
     r->th = h;
-    r->t0 = now_ms;
+    r->t0 = t0;
 
     r->active = (r->fx != x || r->fy != y || r->fw != w || r->fh != h);
+}
+
+void uiAnimRectTarget(UiAnimRect* r, float x, float y, float w, float h,
+                      unsigned now_ms)
+{
+    rectTargetAt(r, x, y, w, h, now_ms);
+}
+
+void uiAnimRectTargetDelayed(UiAnimRect* r, float x, float y, float w, float h,
+                             unsigned now_ms, int delay_ms)
+{
+    unsigned t0 = now_ms + (unsigned)(delay_ms > 0 ? delay_ms : 0);
+
+    rectTargetAt(r, x, y, w, h, t0);
 }
 
 int uiAnimRectTick(UiAnimRect* r, unsigned now_ms)
