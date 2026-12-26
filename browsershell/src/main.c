@@ -3025,9 +3025,12 @@ static void closeTab(int index)
 }
 
 /* A leave during the close/slide animation is remembered and executed once
- * the strip's geometry transitions settle, so the unfreeze re-flow does not
- * retarget the tabs halfway through the close. */
+ * the strip's geometry transitions settle, then after a short pause so the
+ * settle is readable before the unfreeze re-flow retargets the row.
+ * 0 none, 1 waiting for the animation, 2 pause timer armed, 3 pause elapsed. */
 static int g_closeSlideLeavePending;
+#define SLIDE_DEFER_TIMER            18
+#define CLOSE_SLIDE_SETTLE_PAUSE_MS 200
 
 /* The close slide lasts while the pointer stays inside the tab host. Any other
  * layout change (resize, DPI) drops it too. */
@@ -3037,6 +3040,8 @@ static void shellCheckCloseSlide(HWND hwnd)
     UiRect host;
 
     if (!g_cur || !uiChromeCloseSliding(CHROME)) {
+        if (g_closeSlideLeavePending == 2)
+            platformTimerStop(hwnd, SLIDE_DEFER_TIMER);
         g_closeSlideLeavePending = 0;
         return;
     }
@@ -3045,18 +3050,35 @@ static void shellCheckCloseSlide(HWND hwnd)
 
     if (shellCursorClient(hwnd, &point) && uiRectContains(host, point.x, point.y)) {
         /* The pointer came back before the row settled: keep the slide. */
+        if (g_closeSlideLeavePending == 2)
+            platformTimerStop(hwnd, SLIDE_DEFER_TIMER);
         g_closeSlideLeavePending = 0;
         return;
     }
 
     if (uiTabStripAnimating(&CHROME->tabstrip)) {
-        if (!g_closeSlideLeavePending)
+        if (g_closeSlideLeavePending == 2)
+            platformTimerStop(hwnd, SLIDE_DEFER_TIMER);
+        if (g_closeSlideLeavePending == 0)
             agbLog(AGB_LOG_SHELL,
                    "close slide: pointer left during animation, defer relayout (pid=%lu)",
                    (unsigned long)GetCurrentProcessId());
         g_closeSlideLeavePending = 1;
         return;
     }
+
+    if (g_closeSlideLeavePending == 1) {
+        g_closeSlideLeavePending = 2;
+        platformTimerStart(hwnd, SLIDE_DEFER_TIMER, CLOSE_SLIDE_SETTLE_PAUSE_MS);
+        agbLog(AGB_LOG_SHELL,
+               "close slide: animation settled, relayout in %d ms (pid=%lu)",
+               CLOSE_SLIDE_SETTLE_PAUSE_MS,
+               (unsigned long)GetCurrentProcessId());
+        return;
+    }
+
+    if (g_closeSlideLeavePending == 2)
+        return;     /* waiting out the settle pause */
 
     g_closeSlideLeavePending = 0;
     uiChromeEndCloseSlide(CHROME);
@@ -8776,11 +8798,20 @@ static int shellWindowTick(void* user, HWND hwnd, unsigned id)
             }
 
             /* A pointer leave that arrived during the close/slide animation
-             * re-flows now that the strip is at rest (or arms another tick if
-             * the close only just started its unfreeze). */
+             * waits for the strip to settle and then pauses before the
+             * unfreeze re-flow runs. */
             if (g_closeSlideLeavePending)
                 shellCheckCloseSlide(hwnd);
 
+            return 0;
+        }
+
+        if (id == SLIDE_DEFER_TIMER) {
+            platformTimerStop(hwnd, SLIDE_DEFER_TIMER);
+            if (g_closeSlideLeavePending == 2) {
+                g_closeSlideLeavePending = 3;
+                shellCheckCloseSlide(hwnd);
+            }
             return 0;
         }
 
