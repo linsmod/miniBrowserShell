@@ -211,8 +211,11 @@ POST_BUILD 复制到 exe 旁边。外壳按 `agave_view_ops()` 加载它（`view
 `agave_backend_info()` 报告的 `abi_version` 与主机不同，`view_ops.c` 直接拒绝这个 DLL：
 日志写 `was built for abi N, rebuild it for abi 4`，然后退回内置引擎。这条检查来自真实崩溃
 ——旧的 `agaveengine.dll`（45 项）在第一个标签调 `set_host` 时读到表尾内存
-（`ACCESS_VIOLATION` in `agave_webview_set_host`）；ABI 4 之后部署目录里的旧
-`agaveengine.dll`（abi 2/3）同样被拒，`tools/agave-internal-page-check.ps1` 因此报 SKIP。
+（`ACCESS_VIOLATION` in `agave_webview_set_host`）；ABI 4 之后旧 ABI
+的 `agaveengine.dll`（如 abi 2/3）同样被拒、`tools/agave-internal-page-check.ps1` 报 SKIP，
+重建该后端后恢复。当前部署的 `dilloengine.dll` / `agaveengine.dll` 已升到 ABI 4：
+dillo 从 `E:\mybrowsers\dillo-master\build-dilloengine` 构建，agave 从
+`E:\mybrowsers\agave\build-zig-release` 构建（同时同步 `libagave.dll` / `antjsb.dll`）。
 没有 `agave_backend_info()` 的 DLL 表长未知，主机服务会被关掉但仍可使用。
 改了表项或回调结构就要升 `AGW_ABI_VERSION` 并重编所有后端；`tools/backend-abi-check.ps1`
 从 `agave_webview.h` 读当前 ABI 并用一张声明 abi=1 的假 DLL 锁住"拒绝 + 回退"这条路。
