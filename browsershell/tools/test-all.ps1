@@ -36,6 +36,7 @@ $suite = @(
     'tabsearch-check',
     'tabsearch-live-check',
     'tab-close-slide-check',
+    'tab-slide-defer-check',
     'last-tab-close-check',
     'window-frame-check',
     'address-uiedit-check',

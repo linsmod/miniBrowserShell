@@ -143,6 +143,10 @@ void    uiTabStripEndClose(UiTabStrip* strip);              /* after removal */
 void    uiTabStripSlideAfterClose(UiTabStrip* strip, int closed, int fill);
 void    uiTabStripSlideEnd(UiTabStrip* strip);
 int     uiTabStripSliding(const UiTabStrip* strip);
+/* 1 while a tab/closing/"+" geometry transition is still in flight (hover
+ * fades are not included): the shell waits for this before re-flowing the
+ * strip after the pointer leaves a close slide. */
+int     uiTabStripAnimating(const UiTabStrip* strip);
 
 /* Rect of a strip part (tab slot, "+" or the search entry), grown by the
  * separator gap for tabs; empty for parts of other components. */

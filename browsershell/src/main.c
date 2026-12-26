@@ -2972,8 +2972,9 @@ static void closeTab(int index)
         }
     }
 
-    agbLog(AGB_LOG_SHELL, "tab close index=%d url=%s active=%d closed-saved=%d",
-           index, url, wasActive, g_closedCount);
+    agbLog(AGB_LOG_SHELL, "tab close index=%d url=%s active=%d closed-saved=%d (pid=%lu)",
+           index, url, wasActive, g_closedCount,
+           (unsigned long)GetCurrentProcessId());
 
     /* Last tab in this window: close the window, the way every browser does
      * (with one window, that ends the process). Posted, not DestroyWindow():
@@ -3023,6 +3024,11 @@ static void closeTab(int index)
     InvalidateRect(g_hwnd, NULL, TRUE);
 }
 
+/* A leave during the close/slide animation is remembered and executed once
+ * the strip's geometry transitions settle, so the unfreeze re-flow does not
+ * retarget the tabs halfway through the close. */
+static int g_closeSlideLeavePending;
+
 /* The close slide lasts while the pointer stays inside the tab host. Any other
  * layout change (resize, DPI) drops it too. */
 static void shellCheckCloseSlide(HWND hwnd)
@@ -3030,14 +3036,29 @@ static void shellCheckCloseSlide(HWND hwnd)
     POINT point;
     UiRect host;
 
-    if (!g_cur || !uiChromeCloseSliding(CHROME))
+    if (!g_cur || !uiChromeCloseSliding(CHROME)) {
+        g_closeSlideLeavePending = 0;
         return;
+    }
 
     host = CHROME->tabstrip.rect;
 
-    if (shellCursorClient(hwnd, &point) && uiRectContains(host, point.x, point.y))
+    if (shellCursorClient(hwnd, &point) && uiRectContains(host, point.x, point.y)) {
+        /* The pointer came back before the row settled: keep the slide. */
+        g_closeSlideLeavePending = 0;
         return;
+    }
 
+    if (uiTabStripAnimating(&CHROME->tabstrip)) {
+        if (!g_closeSlideLeavePending)
+            agbLog(AGB_LOG_SHELL,
+                   "close slide: pointer left during animation, defer relayout (pid=%lu)",
+                   (unsigned long)GetCurrentProcessId());
+        g_closeSlideLeavePending = 1;
+        return;
+    }
+
+    g_closeSlideLeavePending = 0;
     uiChromeEndCloseSlide(CHROME);
     agbLog(AGB_LOG_SHELL, "close slide: pointer left the tab strip, relayout (pid=%lu)",
            (unsigned long)GetCurrentProcessId());
@@ -5841,6 +5862,16 @@ static void createTab(const char* url)
  * timers are handled by shellWindowTick() below. */
 #define TEST_CLOSE_TAB_TIMER   3
 #define TEST_SLIDE_END_TIMER   4
+/* AGB_TEST_SLIDE_LEAVE_MS: how long after the last test close the synthetic
+ * cursor leaves the strip; shorter than the close animation exercises the
+ * deferred re-flow. */
+static UINT testSlideLeaveDelay(void)
+{
+    const char* value = getenv("AGB_TEST_SLIDE_LEAVE_MS");
+    int ms = value ? atoi(value) : 0;
+
+    return (UINT)(ms > 0 ? ms : 400);
+}
 /* AGB_TEST_NEW_TAB_MS: opens a tab with createTab() (what Ctrl+T and "+" call)
  * after a delay, so the slot it picks can be checked after a close. */
 #define TEST_NEW_TAB_TIMER     6
@@ -8744,6 +8775,12 @@ static int shellWindowTick(void* user, HWND hwnd, unsigned id)
                     closeTab(pending);
             }
 
+            /* A pointer leave that arrived during the close/slide animation
+             * re-flows now that the strip is at rest (or arms another tick if
+             * the close only just started its unfreeze). */
+            if (g_closeSlideLeavePending)
+                shellCheckCloseSlide(hwnd);
+
             return 0;
         }
 
@@ -8792,8 +8829,9 @@ static int shellWindowTick(void* user, HWND hwnd, unsigned id)
                     g_testCursor.x = chipRect.x + chipRect.w / 2;
                     g_testCursor.y = chipRect.y + chipRect.h / 2;
                     g_testCursorSet = 1;
-                    agbLog(AGB_LOG_SHELL, "test: fake cursor on close chip %d,%d",
-                           g_testCursor.x, g_testCursor.y);
+                    agbLog(AGB_LOG_SHELL, "test: fake cursor on close chip %d,%d (pid=%lu)",
+                           g_testCursor.x, g_testCursor.y,
+                           (unsigned long)GetCurrentProcessId());
                 }
 
                 agbLog(AGB_LOG_SHELL, "test: closing tab %d from its X", g_activeTab);
@@ -8804,7 +8842,8 @@ static int shellWindowTick(void* user, HWND hwnd, unsigned id)
                 if (left > 0 && countUsedTabs() > 1)
                     platformTimerStart(hwnd, TEST_CLOSE_TAB_TIMER, 400);
                 else
-                    platformTimerStart(hwnd, TEST_SLIDE_END_TIMER, 400);
+                    platformTimerStart(hwnd, TEST_SLIDE_END_TIMER,
+                                       testSlideLeaveDelay());
                 return 0;
             }
 
@@ -8812,7 +8851,8 @@ static int shellWindowTick(void* user, HWND hwnd, unsigned id)
             closeTab(g_activeTab);
 
             if (g_testCursorSet)
-                platformTimerStart(hwnd, TEST_SLIDE_END_TIMER, 400);
+                platformTimerStart(hwnd, TEST_SLIDE_END_TIMER,
+                                   testSlideLeaveDelay());
             return 0;
         }
 
@@ -8959,8 +8999,9 @@ static int shellWindowTick(void* user, HWND hwnd, unsigned id)
             platformTimerStop(hwnd, TEST_SLIDE_END_TIMER);
             g_testCursor.x = host.x + 20;
             g_testCursor.y = host.y + host.h + 30;
-            agbLog(AGB_LOG_SHELL, "test: fake cursor leaves the tab strip %d,%d",
-                   g_testCursor.x, g_testCursor.y);
+            agbLog(AGB_LOG_SHELL, "test: fake cursor leaves the tab strip %d,%d (pid=%lu)",
+                   g_testCursor.x, g_testCursor.y,
+                   (unsigned long)GetCurrentProcessId());
             shellTestPointer(hwnd, UI_POINTER_MOVE, 0, g_testCursor.x,
                              g_testCursor.y);
             return 0;
@@ -14835,7 +14876,8 @@ static int uiShotMain(void)
 
             uiCheck("close-slide-anim-mid",
                     anim_before > anim_target &&
-                    anim_mid < anim_before && anim_mid > anim_target);
+                    anim_mid < anim_before && anim_mid > anim_target &&
+                    uiTabStripAnimating(&chrome.tabstrip) == 1);
 
             /* Input follows the painted rect: until the chip arrives, a click
              * where it will land must not close the tab. */
@@ -14851,7 +14893,8 @@ static int uiShotMain(void)
 
             uiCheck("close-slide-anim-settles",
                     uiChromeTick(&chrome, 6200) == 0 &&
-                    chrome.tabstrip.anim[2].x == anim_target);
+                    chrome.tabstrip.anim[2].x == anim_target &&
+                    uiTabStripAnimating(&chrome.tabstrip) == 0);
 
             {
                 int idx = -1;

@@ -647,6 +647,24 @@ int uiTabStripSliding(const UiTabStrip* strip)
     return strip ? strip->slide : 0;
 }
 
+int uiTabStripAnimating(const UiTabStrip* strip)
+{
+    int i;
+
+    if (!strip)
+        return 0;
+
+    if (strip->closing_index >= 0)
+        return 1;
+
+    for (i = 0; i < UI_MAX_TABS; ++i) {
+        if (strip->anim_ready[i] && uiAnimRectActive(&strip->anim[i]))
+            return 1;
+    }
+
+    return strip->new_anim_ready && uiAnimRectActive(&strip->new_anim);
+}
+
 /* The rect a tab is painted at: the layout target, or the animated position
  * while a close/resize is sliding it there. Input follows this one: a chip that
  * has not arrived yet does not take a click. */
