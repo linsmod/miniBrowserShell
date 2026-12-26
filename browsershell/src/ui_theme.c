@@ -148,12 +148,23 @@ static UiFont* makeFont(GpFontFamily* family, int pixelHeight)
 
 static GpStringFormat* makeFormat(UiAlign align)
 {
+    GpStringFormat* generic = NULL;
     GpStringFormat* format = NULL;
 
-    if (GdipCreateStringFormat(0, LANG_NEUTRAL, &format) != Ok)
+    /* GenericTypographic has no string-format padding around the glyph run:
+     * DrawString then puts the first glyph at box.X and MeasureString reports
+     * the actual advance. A freshly created format adds hidden leading and
+     * trailing padding, and GDI+ applies it differently to drawing and
+     * measuring, which made the UiTextEdit caret and hit-test drift away from
+     * the painted text (by ~1em at the end of a long address). */
+    if (GdipStringFormatGetGenericTypographic(&generic) != Ok || !generic)
+        return NULL;
+    if (GdipCloneStringFormat(generic, &format) != Ok || !format)
         return NULL;
 
-    GdipSetStringFormatFlags(format, StringFormatFlagsNoWrap);
+    GdipSetStringFormatFlags(format, StringFormatFlagsNoWrap |
+                                      StringFormatFlagsLineLimit |
+                                      StringFormatFlagsNoClip);
     GdipSetStringFormatTrimming(format, StringTrimmingEllipsisCharacter);
     GdipSetStringFormatHotkeyPrefix(format, HotkeyPrefixNone);
     GdipSetStringFormatLineAlign(format, StringAlignmentCenter);
@@ -506,7 +517,9 @@ static GpGraphics* measureGraphics(void)
         !g_measureGraphics)
         return NULL;
 
-    GdipSetTextRenderingHint(g_measureGraphics, TextRenderingHintAntiAliasGridFit);
+    /* Match drawText()'s glyph pipeline so measurement and drawing agree. */
+    GdipSetTextRenderingHint(g_measureGraphics, TextRenderingHintClearTypeGridFit);
+    GdipSetPixelOffsetMode(g_measureGraphics, PixelOffsetModeNone);
 
     return g_measureGraphics;
 }

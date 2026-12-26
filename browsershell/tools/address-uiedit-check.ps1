@@ -192,6 +192,74 @@ try {
 "paste: '$($pasteCase.Text)'"
 "menu:  $($menuCase.Name) Paste"
 
+# Caret/ink alignment: the caret is painted from UiTextEdit's measured prefix
+# width while glyphs come from the painter's DrawString format. They have to
+# share the same metric (no hidden GDI+ string-format padding), or the caret
+# drifts away from the end of a long address.
+$caretWork = Join-Path $env:TEMP ('mb-caret-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory -Force $caretWork | Out-Null
+$caretUrl = 'https://example.com/some/long/path/to/check/caret-alignment.html'
+$caretShot = Join-Path $caretWork 'chrome.png'
+$caretLog = Join-Path $caretWork 'shell.log'
+$env:AGB_SHELL_HIDDEN = '1'
+$env:AGB_SHELL_NULL = '1'
+$env:AGB_SHELL_UI_EDIT = '1'
+$env:AGB_TEST_UI_EDIT = $caretUrl
+$env:AGB_TEST_UI_EDIT_NO_SUBMIT = '1'
+$env:AGB_TEST_CHROME_SHOT = $caretShot
+$env:AGB_LOG_FILE = $caretLog
+$caretShell = Start-Process -FilePath $exe `
+    -ArgumentList @('--userdata', (Join-Path $caretWork 'profile'), 'about:blank') `
+    -WorkingDirectory $caretWork -PassThru -WindowStyle Hidden
+
+try {
+    Start-Sleep -Milliseconds 2200
+    if (-not (Test-Path $caretShot)) { throw 'caret: chrome shot was not written' }
+    Add-Type -AssemblyName System.Drawing.Common
+    $bmp = [System.Drawing.Bitmap]::new($caretShot)
+    $caretX = -1
+    $caretTop = 0
+    $caretBot = 0
+    for ($x = 100; $x -lt $bmp.Width - 50; $x++) {
+        $run = 0
+        $maxRun = 0
+        $runStart = 0
+        $bestStart = 0
+        for ($y = 0; $y -lt [Math]::Min(220, $bmp.Height); $y++) {
+            $c = $bmp.GetPixel($x, $y)
+            if ($c.R -gt 150 -and $c.G -gt 150 -and $c.B -gt 150) {
+                if ($run -eq 0) { $runStart = $y }
+                $run++
+                if ($run -gt $maxRun) { $maxRun = $run; $bestStart = $runStart }
+            } else { $run = 0 }
+        }
+        if ($maxRun -ge 16) { $caretX = $x; $caretTop = $bestStart; $caretBot = $bestStart + $maxRun - 1 }
+    }
+    if ($caretX -lt 0) {
+        $problems += 'caret: no vertical caret column found in the address pill'
+    } else {
+        $lastInk = -1
+        for ($x = 100; $x -lt $caretX; $x++) {
+            for ($y = $caretTop; $y -le $caretBot; $y++) {
+                $c = $bmp.GetPixel($x, $y)
+                if ($c.R -gt 150 -and $c.G -gt 150 -and $c.B -gt 150) { $lastInk = $x; break }
+            }
+        }
+        $gap = $caretX - $lastInk
+        "caret: x=$caretX last-ink=$lastInk gap=$gap"
+        if ($lastInk -lt 0 -or $gap -lt 1 -or $gap -gt 8) {
+            $problems += "caret: drawn at x=$caretX but the last glyph ink ends at x=$lastInk (gap=$gap, want 1..8)"
+        }
+    }
+    $bmp.Dispose()
+} catch {
+    $problems += "caret: $_"
+} finally {
+    if (-not $caretShell.HasExited) { Stop-Process -Id $caretShell.Id -Force -ErrorAction SilentlyContinue }
+    Remove-Item Env:AGB_SHELL_HIDDEN, Env:AGB_SHELL_NULL, Env:AGB_SHELL_UI_EDIT, Env:AGB_TEST_UI_EDIT, Env:AGB_TEST_UI_EDIT_NO_SUBMIT, Env:AGB_TEST_CHROME_SHOT, Env:AGB_LOG_FILE -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force $caretWork -ErrorAction SilentlyContinue
+}
+
 # Case 4: the find bar's query field runs on the same offscreen component.
 $findWork = Join-Path $env:TEMP ('mb-find-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Force $findWork | Out-Null

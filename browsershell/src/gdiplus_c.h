@@ -279,6 +279,9 @@ GpStatus WINGDIPAPI GdipDeleteFont(GpFont* font);
 
 GpStatus WINGDIPAPI GdipCreateStringFormat(INT flags, LANGID language,
                                            GpStringFormat** format);
+GpStatus WINGDIPAPI GdipStringFormatGetGenericTypographic(GpStringFormat** format);
+GpStatus WINGDIPAPI GdipCloneStringFormat(GDIPCONST GpStringFormat* format,
+                                          GpStringFormat** newFormat);
 GpStatus WINGDIPAPI GdipDeleteStringFormat(GpStringFormat* format);
 GpStatus WINGDIPAPI GdipSetStringFormatFlags(GpStringFormat* format, INT flags);
 GpStatus WINGDIPAPI GdipSetStringFormatAlign(GpStringFormat* format, GpStringAlignment align);

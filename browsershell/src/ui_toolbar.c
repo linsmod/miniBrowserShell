@@ -61,11 +61,10 @@ static void paintAddress(const UiToolbarPaint* ctx, UiPainter* painter)
            theme->icon, (1.5f * theme->scale));
 
     {
-        int pad = uiThemeScale(theme, 8);
-        UiRect text_rect = uiRectMake(icon.x + icon.w + pad, pill.y,
-                                      bar->go.rect.x - (icon.x + icon.w + pad) -
-                                          uiThemeScale(theme, 6),
-                                      pill.h);
+        /* bar->edit is also the origin addressFieldMouse() and the IME anchor
+         * use: painting into the same rect keeps glyphs, caret and hit-test in
+         * one coordinate space. */
+        UiRect text_rect = bar->edit;
 
         if (ctx->address_edit) {
             /* The field owns the text: selection, text and caret. */
