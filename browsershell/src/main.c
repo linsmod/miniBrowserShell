@@ -1363,6 +1363,25 @@ static void paintPageLayer(UiChrome* chrome, HDC dc, const UiRect* clip);
 /* Headless page-surface dump (AGB_TEST_NULL_DUMP). */
 static void dumpNullSurface(const char* path);
 
+/* UiRect is {x, y, w, h}, not a Win32 RECT {left, top, right, bottom}: handing
+ * a UiRect* to InvalidateRect reads w/h as right/bottom. For a toolbar pill
+ * (y > h) that is an inverted rectangle, so Windows marks nothing dirty and
+ * UpdateWindow() paints nothing - typed text only appeared once something else
+ * invalidated the whole window (Enter/navigation). Convert explicitly. */
+static void invalidateUiRect(HWND hwnd, const UiRect* r)
+{
+    RECT rect;
+
+    if (!hwnd || !r || r->w <= 0 || r->h <= 0)
+        return;
+
+    rect.left = r->x;
+    rect.top = r->y;
+    rect.right = r->x + r->w;
+    rect.bottom = r->y + r->h;
+    InvalidateRect(hwnd, &rect, FALSE);
+}
+
 static void layoutAll(void);
 
 static void layoutAll(void)
@@ -2888,7 +2907,7 @@ static void closeTab(int index)
 
             g_closePending = index;
             armChromeAnimation(g_hwnd);
-            InvalidateRect(g_hwnd, &CHROME->tabstrip.rect, FALSE);
+            invalidateUiRect(g_hwnd, &CHROME->tabstrip.rect);
             agbLog(AGB_LOG_SHELL, "tab close: next tab %d selected, %d collapsing (pid=%lu)",
                    target, index, (unsigned long)GetCurrentProcessId());
             return;
@@ -2998,7 +3017,7 @@ static void closeTab(int index)
                g_activeTab, chip.x, chip.y, cursor.x, cursor.y,
                CHROME->tabstrip.hover_close, hit,
                (unsigned long)GetCurrentProcessId());
-        InvalidateRect(g_hwnd, &CHROME->tabstrip.rect, FALSE);
+        invalidateUiRect(g_hwnd, &CHROME->tabstrip.rect);
     }
 
     InvalidateRect(g_hwnd, NULL, TRUE);
@@ -3023,7 +3042,7 @@ static void shellCheckCloseSlide(HWND hwnd)
     agbLog(AGB_LOG_SHELL, "close slide: pointer left the tab strip, relayout (pid=%lu)",
            (unsigned long)GetCurrentProcessId());
     layoutAll();
-    InvalidateRect(hwnd, &CHROME->tabstrip.rect, FALSE);
+    invalidateUiRect(hwnd, &CHROME->tabstrip.rect);
 }
 
 /* Reopen a specific recently-closed entry (the tab-search popup indexes into
@@ -3153,7 +3172,7 @@ static void onUrl(AgaveWebView* view, const char* url, void* user)
 
             if (tab->icon) {
                 syncChrome();
-                InvalidateRect(g_hwnd, &g_cur->chrome.tabstrip.rect, FALSE);
+                invalidateUiRect(g_hwnd, &g_cur->chrome.tabstrip.rect);
             }
         }
     }
@@ -3712,7 +3731,7 @@ static void onFaviconFetched(AgaveWebView* view, void* user, const char* url,
                    size, (unsigned long)GetCurrentProcessId());
 
             syncChrome();
-            InvalidateRect(g_hwnd, &g_cur->chrome.tabstrip.rect, FALSE);
+            invalidateUiRect(g_hwnd, &g_cur->chrome.tabstrip.rect);
             return;
         }
 
@@ -3857,7 +3876,7 @@ static void onFavicon(AgaveWebView* view, const char* url, const void* data,
      * still painting its first frames. The model is a snapshot, so refresh it
      * first - painting reads the model, not the Tab array. */
     syncChrome();
-    InvalidateRect(g_hwnd, &g_cur->chrome.tabstrip.rect, FALSE);
+    invalidateUiRect(g_hwnd, &g_cur->chrome.tabstrip.rect);
 }
 
 /* The engine process of this tab died. Leave a page the user can read and
@@ -5781,7 +5800,7 @@ static int createTabIn(int index, const char* url)
     tabLoadCachedIcon(tab);
     if (tab->icon) {
         syncChrome();
-        InvalidateRect(g_hwnd, &g_cur->chrome.tabstrip.rect, FALSE);
+        invalidateUiRect(g_hwnd, &g_cur->chrome.tabstrip.rect);
     }
 
     return 1;
@@ -8273,7 +8292,7 @@ static void addressFieldRepaint(ShellWindow* win)
     if (!win || !win->hwnd)
         return;
 
-    InvalidateRect(win->hwnd, &win->chrome.toolbar.address, FALSE);
+    invalidateUiRect(win->hwnd, &win->chrome.toolbar.address);
     UpdateWindow(win->hwnd);
 }
 
@@ -8306,7 +8325,7 @@ static int addressFieldMouse(ShellWindow* win, const UiPointerEvent* event,
                         (event->mods & UI_MOD_SHIFT) != 0);
         win->addressDragging = 1;
         platformWindowCapture(win->hwnd, 1);
-        InvalidateRect(win->hwnd, &CHROME->toolbar.address, FALSE);
+        invalidateUiRect(win->hwnd, &CHROME->toolbar.address);
         return 1;
     }
 
@@ -8315,7 +8334,7 @@ static int addressFieldMouse(ShellWindow* win, const UiPointerEvent* event,
         uiTextEditDrag(&win->addressEdit, &CHROME->theme,
                        CHROME->theme.font_address,
                        event->x - box.x + win->addressEdit.scroll_x);
-        InvalidateRect(win->hwnd, &CHROME->toolbar.address, FALSE);
+        invalidateUiRect(win->hwnd, &CHROME->toolbar.address);
         return 1;
     }
 
@@ -15644,7 +15663,7 @@ static void onTabSearchClosed(void* user)
 
     if (win->hwnd && IsWindow(win->hwnd)) {
         refreshTabHoverFromCursor();
-        InvalidateRect(win->hwnd, &win->chrome.tabstrip.rect, FALSE);
+        invalidateUiRect(win->hwnd, &win->chrome.tabstrip.rect);
     }
 
     agbLog(AGB_LOG_SHELL,
