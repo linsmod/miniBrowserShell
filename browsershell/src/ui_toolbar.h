@@ -45,6 +45,8 @@ typedef struct {
     /* Non-NULL while the offscreen address field owns the text: the pill is
      * painted from it (text + selection + caret) instead of model->address. */
     const UiTextEdit* address_edit;
+    /* Caret blink phase owned by the shell's blink timer (1 = visible). */
+    int caret_visible;
 } UiToolbarPaint;
 
 void uiToolbarPaint(const UiToolbarPaint* ctx, UiPainter* painter);

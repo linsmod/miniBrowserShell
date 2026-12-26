@@ -205,6 +205,7 @@ $savedLogFile = $env:AGB_LOG_FILE
 $env:AGB_SHELL_HIDDEN = '1'
 $env:AGB_SHELL_NULL = '1'
 $env:AGB_SHELL_UI_EDIT = '1'
+$env:AGB_TEST_CARET_BLINK_MS = '60000'
 $env:AGB_TEST_UI_EDIT = $caretUrl
 $env:AGB_TEST_UI_EDIT_NO_SUBMIT = '1'
 $env:AGB_TEST_CHROME_SHOT = $caretShot
@@ -265,9 +266,55 @@ try {
     $problems += "caret: $_"
 } finally {
     if (-not $caretShell.HasExited) { Stop-Process -Id $caretShell.Id -Force -ErrorAction SilentlyContinue }
-    Remove-Item Env:AGB_SHELL_HIDDEN, Env:AGB_SHELL_NULL, Env:AGB_SHELL_UI_EDIT, Env:AGB_TEST_UI_EDIT, Env:AGB_TEST_UI_EDIT_NO_SUBMIT, Env:AGB_TEST_CHROME_SHOT -ErrorAction SilentlyContinue
+    Remove-Item Env:AGB_SHELL_HIDDEN, Env:AGB_SHELL_NULL, Env:AGB_SHELL_UI_EDIT, Env:AGB_TEST_UI_EDIT, Env:AGB_TEST_UI_EDIT_NO_SUBMIT, Env:AGB_TEST_CHROME_SHOT, Env:AGB_TEST_CARET_BLINK_MS -ErrorAction SilentlyContinue
     if ($savedLogFile) { $env:AGB_LOG_FILE = $savedLogFile } else { Remove-Item Env:AGB_LOG_FILE -ErrorAction SilentlyContinue }
     Remove-Item -Recurse -Force $caretWork -ErrorAction SilentlyContinue
+}
+
+# Caret blink: the offscreen field's caret is a shell-owned blink phase; with a
+# short test interval the timer must alternate the phase (and the alignment
+# case above freezes it visible with a long interval so pixels are stable).
+$blinkWork = Join-Path $env:TEMP ('mb-caret-blink-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory -Force $blinkWork | Out-Null
+$blinkLog = Join-Path $blinkWork 'shell.log'
+$savedLogFile = $env:AGB_LOG_FILE
+$env:AGB_SHELL_HIDDEN = '1'
+$env:AGB_SHELL_NULL = '1'
+$env:AGB_SHELL_UI_EDIT = '1'
+$env:AGB_TEST_UI_EDIT = 'abc'
+$env:AGB_TEST_UI_EDIT_NO_SUBMIT = '1'
+$env:AGB_TEST_CARET_BLINK_MS = '120'
+$env:AGB_TEST_CARET_LOG = '1'
+$env:AGB_LOG_FILE = $blinkLog
+$blinkShell = Start-Process -FilePath $exe `
+    -ArgumentList @('--userdata', (Join-Path $blinkWork 'profile'), 'about:blank') `
+    -WorkingDirectory $blinkWork -PassThru -WindowStyle Hidden
+
+try {
+    $blinkDeadline = (Get-Date).AddMilliseconds($WaitMs + 1000)
+    $blinkText = ''
+    while ((Get-Date) -lt $blinkDeadline -and -not $blinkShell.HasExited) {
+        if (Test-Path $blinkLog) {
+            $blinkText = Get-Content -Raw $blinkLog
+            $onSeen = ([regex]::Matches($blinkText, 'test: caret blink on')).Count
+            $offSeen = ([regex]::Matches($blinkText, 'test: caret blink off')).Count
+            if ($onSeen -ge 2 -and $offSeen -ge 1) { break }
+        }
+        Start-Sleep -Milliseconds 80
+    }
+    $onCount = ([regex]::Matches($blinkText, 'test: caret blink on')).Count
+    $offCount = ([regex]::Matches($blinkText, 'test: caret blink off')).Count
+    "caret: blink on=$onCount off=$offCount"
+    if ($onCount -lt 1 -or $offCount -lt 1) {
+        $problems += "caret: blink timer did not alternate (on=$onCount off=$offCount)"
+    }
+} catch {
+    $problems += "caret blink: $_"
+} finally {
+    if (-not $blinkShell.HasExited) { Stop-Process -Id $blinkShell.Id -Force -ErrorAction SilentlyContinue }
+    Remove-Item Env:AGB_SHELL_HIDDEN, Env:AGB_SHELL_NULL, Env:AGB_SHELL_UI_EDIT, Env:AGB_TEST_UI_EDIT, Env:AGB_TEST_UI_EDIT_NO_SUBMIT, Env:AGB_TEST_CARET_BLINK_MS, Env:AGB_TEST_CARET_LOG -ErrorAction SilentlyContinue
+    if ($savedLogFile) { $env:AGB_LOG_FILE = $savedLogFile } else { Remove-Item Env:AGB_LOG_FILE -ErrorAction SilentlyContinue }
+    Remove-Item -Recurse -Force $blinkWork -ErrorAction SilentlyContinue
 }
 
 # Case 4: the find bar's query field runs on the same offscreen component.

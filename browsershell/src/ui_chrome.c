@@ -86,6 +86,7 @@ void uiChromeInit(UiChrome* chrome, UiThemeKind kind, unsigned dpi,
                      UI_SURFACE_KIND_POPUP, 0);
     chrome->offscreen = offscreen;
     chrome->focus_field = 0;
+    chrome->caret_on = 1;
     chrome->hover_part = UI_PART_NONE;
     chrome->model.active = -1;
 
@@ -309,6 +310,7 @@ static void paintToolbar(UiChrome* chrome, UiPainter* painter)
     ctx.content = chrome->content;
     ctx.address_state = uiChromeFieldState(chrome, 1);
     ctx.address_edit = chrome->address_field;
+    ctx.caret_visible = chrome->caret_on;
 
     uiToolbarPaint(&ctx, painter);
 }
@@ -325,6 +327,7 @@ void uiChromePaintFindOverlay(UiChrome* chrome, UiPainter* painter, int dx, int 
     ctx.model = &chrome->model;
     ctx.field_state = uiChromeFieldState(chrome, 2);
     ctx.field_edit = chrome->find_field;
+    ctx.caret_visible = chrome->caret_on;
     ctx.dx = dx;
     ctx.dy = dy;
 

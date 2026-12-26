@@ -5933,9 +5933,35 @@ static char g_testPageKeys[64];
 /* One frame clock for the chrome's hover fades; armed on mouse activity and
  * killed by uiChromeTick() when nothing is left to animate. */
 #define CHROME_ANIM_TIMER      5
+/* Alternates chrome.caret_on while the offscreen address/find field owns the
+ * keyboard. Armed/reset on input, stopped when both fields are closed. */
+#define SHELL_CARET_TIMER      18
 #define NAV_GUARD_POLL_MS      250
 #define NAV_GUARD_DEFAULT_MS   4000
 #define NAV_GUARD_MAX_RESPAWNS 2
+
+static unsigned caretBlinkMs(void)
+{
+    const char* value = getenv("AGB_TEST_CARET_BLINK_MS");
+    int ms = value ? atoi(value) : 0;
+
+    return ms > 0 ? (unsigned)ms : platformCaretBlinkMs();
+}
+
+/* Show the caret now and restart the blink interval: any edit, selection or
+ * pointer press should make it visible immediately, like a native EDIT. */
+static void caretBlinkPoke(ShellWindow* win)
+{
+    if (!win || !win->hwnd)
+        return;
+
+    win->chrome.caret_on = 1;
+
+    if (win->addressActive || (win->findActive && win->findVisible))
+        platformTimerStart(win->hwnd, SHELL_CARET_TIMER, caretBlinkMs());
+    else
+        platformTimerStop(win->hwnd, SHELL_CARET_TIMER);
+}
 
 /* Headless shortcut hook (AGB_TEST_KEY / AGB_TEST_MODS). Posted keys carry no
  * modifier state: GetKeyState reports the real keyboard, which a hidden test run
@@ -6689,6 +6715,7 @@ static void focusFindField(ShellWindow* win)
 
     SetFocus(win->hwnd);
     win->chrome.find_field = &win->findField;
+    caretBlinkPoke(win);
     invalidateFindOverlay();
 }
 
@@ -6700,6 +6727,7 @@ static void closeFindField(ShellWindow* win)
     win->findActive = 0;
     win->chrome.find_field = NULL;
     uiTextEditSetComposition(&win->findField, NULL);
+    caretBlinkPoke(win);
     invalidateFindOverlay();
 }
 
@@ -6746,6 +6774,7 @@ static int findFieldMouse(ShellWindow* win, const UiPointerEvent* event,
     uiTextEditClick(&win->findField, &CHROME->theme, CHROME->theme.font_ui,
                     event->x - box.x + win->findField.scroll_x,
                     (event->mods & UI_MOD_SHIFT) != 0);
+    caretBlinkPoke(win);
     invalidateFindOverlay();
     return 1;
 }
@@ -6759,6 +6788,8 @@ static void findFieldKey(ShellWindow* win, const UiKeyEvent* event)
 
     if (!win || !win->findActive || !event || !event->down)
         return;
+
+    caretBlinkPoke(win);
 
     if (event->typed) {
         if (win->findSwallow) {
@@ -6819,6 +6850,8 @@ static void findFieldComposition(ShellWindow* win, const char* utf8, int commit)
 {
     if (!win || !win->findActive)
         return;
+
+    caretBlinkPoke(win);
 
     if (commit) {
         uiTextEditSetComposition(&win->findField, NULL);
@@ -8406,6 +8439,7 @@ static int addressFieldMouse(ShellWindow* win, const UiPointerEvent* event,
                         (event->mods & UI_MOD_SHIFT) != 0);
         win->addressDragging = 1;
         platformWindowCapture(win->hwnd, 1);
+        caretBlinkPoke(win);
         invalidateUiRect(win->hwnd, &CHROME->toolbar.address);
         return 1;
     }
@@ -8415,6 +8449,7 @@ static int addressFieldMouse(ShellWindow* win, const UiPointerEvent* event,
         uiTextEditDrag(&win->addressEdit, &CHROME->theme,
                        CHROME->theme.font_address,
                        event->x - box.x + win->addressEdit.scroll_x);
+        caretBlinkPoke(win);
         invalidateUiRect(win->hwnd, &CHROME->toolbar.address);
         return 1;
     }
@@ -8439,6 +8474,7 @@ static void focusAddressField(ShellWindow* win)
     g_focusOwner = FOCUS_ADDRESS;
     win->addressActive = 1;
     win->addressSwallow = 0;
+    caretBlinkPoke(win);
 
     {
         const char* url = g_tabs[g_activeTab].used ? g_tabs[g_activeTab].url : "";
@@ -8464,6 +8500,7 @@ static void closeAddressField(ShellWindow* win)
 
     win->addressActive = 0;
     win->chrome.address_field = NULL;
+    caretBlinkPoke(win);
 
     if (win->addressDragging) {
         win->addressDragging = 0;
@@ -8552,6 +8589,8 @@ static void addressFieldComposition(ShellWindow* win, const char* utf8, int comm
     if (!win || !win->addressActive)
         return;
 
+    caretBlinkPoke(win);
+
     if (commit) {
         uiTextEditSetComposition(&win->addressEdit, NULL);
 
@@ -8618,6 +8657,8 @@ static void addressFieldKey(ShellWindow* win, const UiKeyEvent* event)
 
     if (!win || !win->addressActive || !event || !event->down)
         return;
+
+    caretBlinkPoke(win);
 
     if (event->typed) {
         if (win->addressSwallow) {
@@ -8699,6 +8740,8 @@ static void addressMenuDone(void* ctx, int id)
     if (!win || !win->addressActive)
         return;
 
+    caretBlinkPoke(win);
+
     switch (id) {
     case ADDRESS_MENU_CUT:
         addressCopy(win, 1);
@@ -8779,7 +8822,38 @@ static void onChromeFocusField(void* user, int field)
  * reaches the message switch below. */
 static int shellWindowTick(void* user, HWND hwnd, unsigned id)
 {
-    (void)user;
+    if (id == SHELL_CARET_TIMER) {
+        ShellWindow* win = (ShellWindow*)user;
+        ShellWindow* previous;
+
+        if (!win)
+            win = g_cur;
+
+        if (!win || (!win->addressActive &&
+                     !(win->findActive && win->findVisible))) {
+            platformTimerStop(hwnd, SHELL_CARET_TIMER);
+            return 0;
+        }
+
+        previous = g_cur;
+        g_cur = win;
+        win->chrome.caret_on = !win->chrome.caret_on;
+
+        if (getenv("AGB_TEST_CARET_LOG")) {
+            agbLog(AGB_LOG_SHELL, "test: caret blink %s (pid=%lu)",
+                   win->chrome.caret_on ? "on" : "off",
+                   (unsigned long)GetCurrentProcessId());
+        }
+
+        if (win->addressActive)
+            invalidateUiRect(hwnd, &win->chrome.toolbar.address);
+        else
+            invalidateFindOverlay();
+
+        UpdateWindow(hwnd);
+        g_cur = previous;
+        return 0;
+    }
 
         if (id == TEST_TAB_SEARCH_TIMER) {
             platformTimerStop(hwnd, TEST_TAB_SEARCH_TIMER);

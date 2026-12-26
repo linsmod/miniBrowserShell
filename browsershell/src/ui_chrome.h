@@ -76,6 +76,10 @@ typedef struct UiChrome {
     /* Same for the find bar's query field. */
     const UiTextEdit* find_field;
 
+    /* Blink phase for the offscreen address/find carets: the shell flips it on
+     * a caret timer and resets it to 1 on input. */
+    int caret_on;
+
     /* Title-bar controls, drawn at the top-right of the tab strip. The tab
      * layout reserves their width so a shrinking tab never runs under them. */
     UiWindowCtrl windowctrl;

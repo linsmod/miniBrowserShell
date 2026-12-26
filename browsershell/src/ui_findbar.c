@@ -181,7 +181,7 @@ void uiFindBarPaint(const UiFindBarPaint* ctx, UiPainter* painter)
         if (ctx->field_edit) {
             uiTextEditPaint((UiTextEdit*)ctx->field_edit, painter, theme,
                             theme->font_ui, text_rect, "Find in page",
-                            theme->text, theme->text_faint, 1);
+                            theme->text, theme->text_faint, ctx->caret_visible);
         } else {
             const char* text = ctx->model->find_text[0] ? ctx->model->find_text
                                                         : "Find in page";

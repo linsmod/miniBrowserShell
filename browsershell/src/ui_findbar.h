@@ -36,6 +36,8 @@ typedef struct {
     /* Non-NULL while the offscreen find field owns the text: the pill is painted
      * from it (text + selection + caret) instead of model->find_text. */
     const UiTextEdit* field_edit;
+    /* Caret blink phase owned by the shell's blink timer (1 = visible). */
+    int caret_visible;
 
     /* Overlay origin offset: pass -bar->rect.x / -bar->rect.y to paint the
      * card at the overlay window's 0,0. */
