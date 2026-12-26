@@ -58,6 +58,7 @@ $suite = @(
     'backend-abi-check',
     'engine-active-check',
     'agave-internal-page-check',
+    'agave-assets-check',
     'boundary-check',
     'lite-unit'
 )

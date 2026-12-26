@@ -67,6 +67,7 @@ MiniShell 是 miniblink 132 的桌面浏览器外壳（`src/` 下的 `agave_webv
 | `tools/backend-abi-check.ps1` | 后端 ABI 守卫：现场用 `cl` 编译 `tools/backend-abi/old_abi.c`（45 项、声明 `abi_version=1` 的表）当 DLL，断言被拒绝、日志说明原因、回退内置引擎、标签仍能建、无崩溃报告（旧表被调用第 46 项 = 真实崩溃） |
 | `tools/engine-active-check.ps1` | 引擎菜单/启动日志显示的是实际生效的后端（不是偏好值）：坏 DLL 被拒后回退内置引擎时 `view backend: engine (built-in, selected backend refused: …)`、`engine menu: active=builtin check=builtin`；null 后端 / 内置引擎时各自 checked，不误报 refused |
 | `tools/agave-internal-page-check.ps1` | 外部后端能显示内部页：用 `build-msvc\Release\agaveengine.dll` 跑 `minishell://newtab`/`downloads`，断言 `internal page … len=`（走了 `host->res()`）、页面脚本真的执行（`__agb_newtab_get__`）、表面 dump 不是空占位帧；DLL 不在就 SKIP。`minishell://settings` 是引擎侧崩溃，见 `issues/agave-settings-page-av.md` |
+| `tools/agave-assets-check.ps1` | agave 运行时脚本强制校验：`Release\agave\`（或 exe 旁）的 `prelude.js`/`polyfills.js`/`internal.js` 必须存在且非空；临时宿主目录缺 `prelude.js`、或只缺 `internal.js` 时后端必须被拒（`cannot run: missing or empty …`）并回退内置引擎；正常隐藏运行不得出现 `[agave] … not found` / `without the window prelude` 警告 |
 | `tools/window-frame-check.ps1` | 页面只让出 1-2px 的外壳条（控件跨线程，不能把命中测试交回）：隐藏壳里断言页面四周内缩 1..6px、外壳边缘 `WM_NCHITTEST` 返回 `HTLEFT/HTBOTTOM`、内容区 `HTCLIENT`，页面自身边缘仍回 `HTTRANSPARENT` |
 | `tools/context-menu-check.ps1` | 三处上下文菜单（标签条 / 页面 / 元素标记）非模态：`AGB_TEST_TAB_MENU=<index>`、`AGB_TEST_PAGE_MENU=1`、`AGB_TEST_INSPECT_MENU=1` 从消息循环开菜单，`AGB_TEST_MENU_PICK=<id>` 让 `shellMenuPick`（`shell_menu.h` 的编排侧）走一次真实的选择路径（不动鼠标），断言 "open → after open → choice" 顺序以及复制标签 / 新标签打开链接 / 退出标记的结果 |
 | `tools/window-leak-check.ps1` | 隐藏运行不得把窗口放到桌面上：`AGB_TEST_SHELL_MENU` + `AGB_TEST_SHELL_DIALOG` 开菜单和对话框，采样 `EnumWindows` 断言该进程可见顶层窗口为 0，日志必须含 `menu popup: off-screen run` / `dialog popup: off-screen run` |
@@ -216,6 +217,12 @@ POST_BUILD 复制到 exe 旁边。外壳按 `agave_view_ops()` 加载它（`view
 重建该后端后恢复。当前部署的 `dilloengine.dll` / `agaveengine.dll` 已升到 ABI 4：
 dillo 从 `E:\mybrowsers\dillo-master\build-dilloengine` 构建，agave 从
 `E:\mybrowsers\agave\build-zig-release` 构建（同时同步 `libagave.dll` / `antjsb.dll`）。
+agave 后端还必须把 `prelude.js` / `polyfills.js` / `internal.js` 一起部署到
+`build-msvc\Release\agave\`（该目录一旦存在即权威，否则 libagave 找 exe 旁；也可用
+`AGB_PRELUDE`/`AGB_POLYFILLS`/`AGB_INTERNAL` 覆盖）。缺脚本时 libagave 只打警告继续跑，
+页面事件系统会静默失效；`agave_engine.c` 的 `ae_check_deps` 现在强制校验这三个脚本存在且非空
+（以及 `antjsb.dll`），缺失就报 `cannot run: missing or empty …` 并由外壳拒绝、回退内置引擎。
+改脚本部署后用 `tools/agave-assets-check.ps1` 验证。
 没有 `agave_backend_info()` 的 DLL 表长未知，主机服务会被关掉但仍可使用。
 改了表项或回调结构就要升 `AGW_ABI_VERSION` 并重编所有后端；`tools/backend-abi-check.ps1`
 从 `agave_webview.h` 读当前 ABI 并用一张声明 abi=1 的假 DLL 锁住"拒绝 + 回退"这条路。
