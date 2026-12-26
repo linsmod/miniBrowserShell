@@ -8015,11 +8015,21 @@ static void invalidateChromeDirty(HWND hwnd)
 
 /* One frame clock for the chrome's hover fades: arm it whenever the pointer may
  * have changed a button's hover; uiChromeTick() kills it once everything has
- * settled. */
+ * settled. SetTimer with an existing id restarts the interval, so arming on
+ * every WM_MOUSEMOVE would postpone the timer indefinitely while the pointer
+ * keeps moving and then make the animation jump straight to its end. */
+static int g_chromeAnimArmed;
+
 static void armChromeAnimation(HWND hwnd)
 {
-    if (hwnd && g_cur && g_cur->chrome.animate)
-        platformTimerStart(hwnd, CHROME_ANIM_TIMER, 16);
+    if (!hwnd || !g_cur || !g_cur->chrome.animate)
+        return;
+
+    if (g_chromeAnimArmed)
+        return;
+
+    if (platformTimerStart(hwnd, CHROME_ANIM_TIMER, 16))
+        g_chromeAnimArmed = 1;
 }
 
 /* The find bar's keyboard ring (field / prev / next / close). It is separate
@@ -8714,8 +8724,10 @@ static int shellWindowTick(void* user, HWND hwnd, unsigned id)
         }
 
         if (id == CHROME_ANIM_TIMER) {
-            if (!uiChromeTick(CHROME, (unsigned)GetTickCount64()))
+            if (!uiChromeTick(CHROME, (unsigned)GetTickCount64())) {
                 platformTimerStop(hwnd, CHROME_ANIM_TIMER);
+                g_chromeAnimArmed = 0;
+            }
 
             /* invalidateChromeDirty() consumes the dirty union itself. Calling
              * uiChromeTakeDirty() here first would swallow the frame: the tick
@@ -14103,6 +14115,20 @@ static int uiShotMain(void)
                         chrome.tabstrip.new_anim.x > (float)old_plus_x &&
                         chrome.tabstrip.new_anim.x < (float)final_plus_x &&
                         chrome.tabstrip.opening[added] == 1);
+
+                /* A status/title/hover relayout while the reveal is running
+                 * must leave the reveal and the "+" glide in flight. */
+                {
+                    float mid_w = chrome.tabstrip.anim[added].w;
+                    float mid_plus = chrome.tabstrip.new_anim.x;
+
+                    uiChromeStamp(&chrome, 13080);
+                    uiChromeLayout(&chrome, width, height);
+                    uiCheck("tab-open-passive-layout",
+                            chrome.tabstrip.opening[added] == 1 &&
+                            chrome.tabstrip.anim[added].w == mid_w &&
+                            chrome.tabstrip.new_anim.x == mid_plus);
+                }
 
                 chrome.animate = 0;
                 shotFillModel(&chrome.model);

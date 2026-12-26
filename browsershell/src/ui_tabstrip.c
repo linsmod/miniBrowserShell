@@ -12,6 +12,12 @@
 #include <string.h>
 
 static void tabStripSyncFades(UiTabStrip* strip, unsigned now_ms);
+static int animTargetIs(const UiAnimRect* a, UiRect r)
+{
+    return a && a->tx == (float)r.x && a->ty == (float)r.y &&
+           a->tw == (float)r.w && a->th == (float)r.h;
+}
+
 static int tabVisible(const UiChromeModel* model, int index)
 {
     return index >= 0 && index < UI_MAX_TABS && model->tabs[index].used;
@@ -548,12 +554,21 @@ void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
                 strip->opening[i] = 1;
                 strip->opening_right[i] = from_right ? 1 : 0;
             } else if (resize || !animate || !strip->anim_ready[i]) {
-                uiAnimRectInit(&strip->anim[i], (float)strip->tab[i].x,
-                               (float)strip->tab[i].y, (float)strip->tab[i].w,
-                               (float)strip->tab[i].h);
-                strip->anim_ready[i] = 1;
-                strip->opening[i] = 0;
-                strip->opening_right[i] = 0;
+                /* A passive relayout (status text, hover, a title arriving)
+                 * must not snap an in-flight reveal/compression to its target:
+                 * keep the running anim when its target has not moved. */
+                if (!resize && !animate && strip->anim_ready[i] &&
+                    animTargetIs(&strip->anim[i], strip->tab[i])) {
+                    /* keep the running transition */
+                } else {
+                    uiAnimRectInit(&strip->anim[i], (float)strip->tab[i].x,
+                                   (float)strip->tab[i].y,
+                                   (float)strip->tab[i].w,
+                                   (float)strip->tab[i].h);
+                    strip->anim_ready[i] = 1;
+                    strip->opening[i] = 0;
+                    strip->opening_right[i] = 0;
+                }
             } else {
                 uiAnimRectTarget(&strip->anim[i], (float)strip->tab[i].x,
                                  (float)strip->tab[i].y, (float)strip->tab[i].w,
@@ -565,10 +580,18 @@ void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
          * but while the row moves it glides from where it was, so a collapsing
          * tab takes it along instead of leaving it behind. */
         if (!strip->new_anim_ready || resize || !animate_plus) {
-            uiAnimRectInit(&strip->new_anim, (float)strip->new_tab.x,
-                           (float)strip->new_tab.y, (float)strip->new_tab.w,
-                           (float)strip->new_tab.h);
-            strip->new_anim_ready = 1;
+            /* Same rule as the tabs: a passive relayout keeps a "+" glide that
+             * is already heading to this final slot instead of snapping it. */
+            if (!resize && !animate_plus && strip->new_anim_ready &&
+                animTargetIs(&strip->new_anim, strip->new_tab)) {
+                /* keep the running glide */
+            } else {
+                uiAnimRectInit(&strip->new_anim, (float)strip->new_tab.x,
+                               (float)strip->new_tab.y,
+                               (float)strip->new_tab.w,
+                               (float)strip->new_tab.h);
+                strip->new_anim_ready = 1;
+            }
         } else {
             uiAnimRectTarget(&strip->new_anim, (float)strip->new_tab.x,
                              (float)strip->new_tab.y, (float)strip->new_tab.w,
