@@ -145,9 +145,14 @@ void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
     int pressed_new;
     int hover_search;
     int pressed_search;
+    int old_plus_at_max;
+    int old_plus_x;
 
     if (!strip || !theme || !model)
         return;
+
+    old_plus_at_max = strip->plus_at_max;
+    old_plus_x = strip->new_tab.x;
 
     hover_tab = strip->hover_tab;
     hover_close = strip->hover_close;
@@ -427,6 +432,17 @@ void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
     if (strip->new_tab.x < area.x + pad)
         strip->new_tab.x = area.x + pad;
 
+    /* Remember whether the "+" is pinned at its right-hand limit (compressed
+     * row, or no slack left): the next tab grows right-to-left from there and
+     * compresses the row; with free space to the right it grows left-to-right
+     * into the blank space and pushes the "+" along. */
+    {
+        int max_new_x = area.x + area.w - pad - strip->right_reserved -
+                        strip->new_tab.w;
+
+        strip->plus_at_max = strip->new_tab.x >= max_new_x;
+    }
+
     /* Re-apply what the pointer had before the relayout (see the saves above).
      * A tab or chip that no longer exists is simply dropped. */
     if (hover_tab >= 0 && tabVisible(model, hover_tab))
@@ -463,12 +479,11 @@ void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
         int opened = (strip->seen_total >= 0 && total > strip->seen_total);
         int animate = strip->slide != 0 || strip->closing_index >= 0 ||
                       strip->animate_next || opened;
-        /* The "+" only glides when the row closes or slides. A tab that is
-         * opening is revealed from its right edge leftwards, over the spot the
-         * button used to occupy: there the button has to be at its final slot
-         * from the first frame, or it would be drawn on the opening tab. */
+        /* The "+" follows the row when closing, sliding, and when an opening
+         * tab pushes it right into the blank space. When the row is already
+         * pinned at the limit it has nowhere to go (its target does not move). */
         int animate_plus = strip->slide != 0 || strip->closing_index >= 0 ||
-                           strip->animate_next;
+                           strip->animate_next || opened;
 
         strip->animate_next = 0;
         strip->seen_total = total;
@@ -481,11 +496,14 @@ void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
                  * shrinks; it must never get an "appearing" transition. */
                 strip->anim_ready[i] = 0;
                 strip->opening[i] = 0;
+                strip->opening_right[i] = 0;
                 continue;
             }
 
             if (strip->tab[i].w <= 0) {
                 strip->anim_ready[i] = 0;
+                strip->opening[i] = 0;
+                strip->opening_right[i] = 0;
                 continue;
             }
 
@@ -503,12 +521,24 @@ void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
                 strip->anim[i].h = strip->anim[i].th;
                 strip->anim[i].active = 0;
                 strip->opening[i] = 0;
+                strip->opening_right[i] = 0;
             }
 
             if (!strip->anim_ready[i] && animate && !resize) {
-                /* A tab appearing grows in place: the slot's position is fixed
-                 * and only the width opens (the content is clipped by it). */
-                uiAnimRectInit(&strip->anim[i], (float)strip->tab[i].x,
+                /* A tab appearing grows from zero width at its slot. With free
+                 * space to the right (the "+" was not pinned) it is anchored on
+                 * its left edge and opens rightwards into that space; once the
+                 * "+" is already at its limit it is anchored on its right edge
+                 * and opens leftwards while the row compresses. */
+                int from_right = opened && old_plus_at_max;
+                float start_x;
+
+                if (from_right)
+                    start_x = (float)(strip->tab[i].x + strip->tab[i].w);
+                else
+                    start_x = (float)(old_plus_x - gap);
+
+                uiAnimRectInit(&strip->anim[i], start_x,
                                (float)strip->tab[i].y, 0.0f,
                                (float)strip->tab[i].h);
                 uiAnimRectTarget(&strip->anim[i], (float)strip->tab[i].x,
@@ -516,11 +546,14 @@ void uiTabStripLayout(UiTabStrip* strip, const UiTheme* theme,
                                  (float)strip->tab[i].h, now_ms);
                 strip->anim_ready[i] = 1;
                 strip->opening[i] = 1;
+                strip->opening_right[i] = from_right ? 1 : 0;
             } else if (resize || !animate || !strip->anim_ready[i]) {
                 uiAnimRectInit(&strip->anim[i], (float)strip->tab[i].x,
                                (float)strip->tab[i].y, (float)strip->tab[i].w,
                                (float)strip->tab[i].h);
                 strip->anim_ready[i] = 1;
+                strip->opening[i] = 0;
+                strip->opening_right[i] = 0;
             } else {
                 uiAnimRectTarget(&strip->anim[i], (float)strip->tab[i].x,
                                  (float)strip->tab[i].y, (float)strip->tab[i].w,
@@ -598,10 +631,20 @@ static UiRect tabPaintedRect(const UiTabStrip* strip, int index)
 {
     UiRect rect = strip->tab[index];
 
-    /* An opening tab is laid out at its final width (see paintTabClipped); the
-     * clip reveals it from the right. */
-    if (strip->opening[index])
+    /* An opening tab lays its content out at its final width (see
+     * paintTabClipped); shape and clip follow anim[] instead. When it grows
+     * from the left, the content travels with the left edge so it stays inside
+     * the reveal window while a compressing row shifts that edge left. */
+    if (strip->opening[index]) {
+        if (!strip->opening_right[index]) {
+            int ax, ay, aw, ah;
+
+            uiAnimRectInts(&strip->anim[index], &ax, &ay, &aw, &ah);
+            return uiRectMake(ax, rect.y, rect.w, rect.h);
+        }
+
         return rect;
+    }
 
     if (strip->anim_ready[index]) {
         int x, y, w, h;
@@ -712,20 +755,22 @@ static void paintTab(UiPainter* painter, const UiTheme* theme,
     if (rect.w <= 0)
         return;
 
-    /* An opening tab is laid out at its final width; only its silhouette is
-     * narrowed to the animated width, anchored on the slot's right edge. That
-     * keeps the left cap (rounded corner + padding) travelling with the left
-     * edge and the right cap (close chip) pinned, while the content in between
-     * is clipped - the left/center/right split. */
+    /* An opening tab is laid out at its final width; only its silhouette follows
+     * the animated reveal rect. The content stays anchored to the slot so it
+     * does not reflow mid-animation and the outer clip cuts it to the reveal
+     * edge (left-to-right into blank space, or right-to-left while the row is
+     * pinned at the "+" limit). */
     if (strip->opening[index]) {
-        int w = (int)strip->anim[index].w;
+        int ax, ay, aw, ah;
 
-        if (w < 0)
-            w = 0;
-        if (w > rect.w)
-            w = rect.w;
+        uiAnimRectInts(&strip->anim[index], &ax, &ay, &aw, &ah);
 
-        shape = uiRectMake(rect.x + rect.w - w, rect.y, w, rect.h);
+        if (aw < 0)
+            aw = 0;
+        if (aw > rect.w)
+            aw = rect.w;
+
+        shape = uiRectMake(ax, rect.y, aw, rect.h);
     }
 
     /* Layout already decided whether this tab has a chip; the rect is the single
@@ -883,6 +928,13 @@ static void paintTabSeparators(UiPainter* painter, const UiTheme* theme,
         int right = strip->slot_of[i];
         UiRect tab = tabPaintedRect(strip, right);
 
+        if (strip->opening[right]) {
+            int ax, ay, aw, ah;
+
+            uiAnimRectInts(&strip->anim[right], &ax, &ay, &aw, &ah);
+            tab = uiRectMake(ax, tab.y, aw, tab.h);
+        }
+
         if (tab.w <= 0)
             continue;
 
@@ -923,18 +975,20 @@ static void paintTabClipped(UiPainter* painter, const UiTheme* theme,
         uiPainterClipRect(painter,
                           uiRectMake(r.x, r.y, strip->closing_w, r.h));
     } else if (opening) {
-        /* Reveal from the right: the close chip is visible first and the text
-         * grows leftwards (X, cX, bcX, abcX). */
+        /* Reveal along the animated rect: from the left into blank space, or
+         * from the pinned right edge leftwards while the row compresses. */
         UiRect r = strip->tab[index];
-        int w = (int)strip->anim[index].w;
+        int ax, ay, aw, ah;
 
-        if (w < 0)
-            w = 0;
-        if (w > r.w)
-            w = r.w;
+        uiAnimRectInts(&strip->anim[index], &ax, &ay, &aw, &ah);
+
+        if (aw < 0)
+            aw = 0;
+        if (aw > r.w)
+            aw = r.w;
 
         uiPainterClipRect(painter,
-                          uiRectMake(r.x + r.w - w, r.y, w, r.h));
+                          uiRectMake(ax, r.y, aw, r.h));
     }
 
     paintTab(painter, theme, model, strip, index, active,
@@ -981,14 +1035,16 @@ void uiTabStripPaint(UiTabStrip* strip, const UiTheme* theme,
 
         if (strip->opening[active]) {
             UiRect r = strip->tab[active];
-            int w = (int)strip->anim[active].w;
+            int ax, ay, aw, ah;
 
-            if (w < 0)
-                w = 0;
-            if (w > r.w)
-                w = r.w;
+            uiAnimRectInts(&strip->anim[active], &ax, &ay, &aw, &ah);
 
-            flare_rect = uiRectMake(r.x + r.w - w, r.y, w, r.h);
+            if (aw < 0)
+                aw = 0;
+            if (aw > r.w)
+                aw = r.w;
+
+            flare_rect = uiRectMake(ax, r.y, aw, r.h);
         }
 
         paintTabBaseFlare(painter, theme, flare_rect, theme->surface);
@@ -1226,6 +1282,7 @@ int uiTabStripTick(UiTabStrip* strip, unsigned now_ms)
                        strip->anim[i].w >= (float)strip->tab[i].w) {
                 /* The reveal finished: paint from the animated rect again. */
                 strip->opening[i] = 0;
+                strip->opening_right[i] = 0;
             }
         }
     }
@@ -1306,9 +1363,11 @@ void uiTabStripSettle(UiTabStrip* strip)
                            (float)strip->tab[i].h);
             strip->anim_ready[i] = 1;
             strip->opening[i] = 0;
+            strip->opening_right[i] = 0;
         } else {
             strip->anim_ready[i] = 0;
             strip->opening[i] = 0;
+            strip->opening_right[i] = 0;
         }
     }
 

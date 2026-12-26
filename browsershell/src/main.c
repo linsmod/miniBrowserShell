@@ -13988,7 +13988,9 @@ static int uiShotMain(void)
                             abs(chrome.tabstrip.close[n - 2].y - chip_y) <= 1);
                 }
 
-            /* A tab appearing grows in from zero width at its slot. */
+            /* A tab appearing once the "+" is pinned at its limit: 4 tabs at this
+             * width already compress the row, so the new tab grows from the
+             * right edge leftwards while the existing tabs compress left. */
             {
                 int n = 4;
                 int added = 4;      /* the next model index */
@@ -14016,12 +14018,12 @@ static int uiShotMain(void)
                         chrome.tabstrip.anim_ready[added] &&
                         chrome.tabstrip.anim[added].w == 0.0f &&
                         chrome.tabstrip.anim[added].x ==
-                            (float)chrome.tabstrip.tab[added].x);
+                            (float)(chrome.tabstrip.tab[added].x +
+                                    chrome.tabstrip.tab[added].w));
 
-                /* The new tab is revealed from its right edge leftwards, right
-                 * where the button used to be: the "+" must already be at its
-                 * final slot, not glide over the tab. */
-                uiCheck("newtab-open-snaps",
+                /* The "+" was already at the limit and stays there. */
+                uiCheck("newtab-open-pinned-plus",
+                        chrome.tabstrip.plus_at_max == 1 &&
                         chrome.tabstrip.new_anim.x ==
                             (float)chrome.tabstrip.new_tab.x);
 
@@ -14029,17 +14031,135 @@ static int uiShotMain(void)
                 uiCheck("tab-open-anim-mid",
                         chrome.tabstrip.anim[added].w > 0.0f &&
                         chrome.tabstrip.anim[added].w < (float)target_w &&
-                        /* The slot's position is fixed; only the width opens. */
-                        chrome.tabstrip.anim[added].x ==
+                        /* Right edge pinned: x is still right of the slot and moves
+                         * left as w opens. */
+                        chrome.tabstrip.anim[added].x >
                             (float)chrome.tabstrip.tab[added].x &&
-                        /* The content is revealed from the right, so the tab is
-                         * laid out at its final width while it opens. */
+                        abs((int)(chrome.tabstrip.anim[added].x +
+                                  chrome.tabstrip.anim[added].w -
+                                  (float)(chrome.tabstrip.tab[added].x +
+                                          chrome.tabstrip.tab[added].w))) <= 1 &&
                         chrome.tabstrip.opening[added] == 1);
                 uiCheck("tab-open-anim-settles",
                         uiChromeTick(&chrome, 12250) == 0 &&
                         chrome.tabstrip.anim[added].w == (float)target_w &&
                         chrome.tabstrip.opening[added] == 0);
 
+                shotFillModel(&chrome.model);
+                uiChromeLayout(&chrome, width, height);
+                uiChromeSettle(&chrome);
+            }
+
+            /* Right side has free space (2 -> 3 tabs at this width): the new
+             * tab grows left-to-right from its left edge and pushes the "+"
+             * right instead of snapping the button or opening backwards. */
+            {
+                int n = 2;
+                int added = 2;
+                int i;
+                int old_plus_x;
+                int target_w;
+                int final_plus_x;
+
+                shotFillModel(&chrome.model);
+                for (i = 0; i < UI_MAX_TABS; ++i)
+                    chrome.model.tabs[i].used = i < n;
+                chrome.model.active = 0;
+
+                chrome.animate = 0;
+                uiChromeEndCloseSlide(&chrome);
+                uiChromeEndCloseTab(&chrome);
+                uiChromeLayout(&chrome, width, height);
+                uiChromeSettle(&chrome);
+
+                old_plus_x = chrome.tabstrip.new_tab.x;
+
+                chrome.model.tabs[added].used = 1;
+                chrome.model.active = added;
+                uiChromeStamp(&chrome, 13000);
+                uiChromeLayout(&chrome, width, height);
+
+                target_w = chrome.tabstrip.tab[added].w;
+                final_plus_x = chrome.tabstrip.new_tab.x;
+
+                uiCheck("tab-open-left-starts",
+                        chrome.tabstrip.opening[added] == 1 &&
+                        chrome.tabstrip.anim_ready[added] &&
+                        chrome.tabstrip.anim[added].w == 0.0f &&
+                        chrome.tabstrip.anim[added].x ==
+                            (float)chrome.tabstrip.tab[added].x);
+                uiCheck("newtab-open-plus-glides",
+                        final_plus_x > old_plus_x &&
+                        chrome.tabstrip.new_anim.x == (float)old_plus_x &&
+                        chrome.tabstrip.new_anim.tx == (float)final_plus_x);
+
+                uiChromeTick(&chrome, 13060);
+                uiCheck("tab-open-left-mid",
+                        chrome.tabstrip.anim[added].w > 0.0f &&
+                        chrome.tabstrip.anim[added].w < (float)target_w &&
+                        /* Left edge fixed; only the right side grows. */
+                        chrome.tabstrip.anim[added].x ==
+                            (float)chrome.tabstrip.tab[added].x &&
+                        chrome.tabstrip.new_anim.x > (float)old_plus_x &&
+                        chrome.tabstrip.new_anim.x < (float)final_plus_x &&
+                        chrome.tabstrip.opening[added] == 1);
+
+                chrome.animate = 0;
+                shotFillModel(&chrome.model);
+                uiChromeLayout(&chrome, width, height);
+                uiChromeSettle(&chrome);
+            }
+
+            /* The last free slot is consumed (3 -> 4 tabs): the "+" was not
+             * pinned before the click, so the new tab still opens left-to-right
+             * into the blank space while the "+" glides to its maximum slot. */
+            {
+                int n = 3;
+                int added = 3;
+                int i;
+                int old_plus_x;
+                int final_plus_x;
+
+                shotFillModel(&chrome.model);
+                for (i = 0; i < UI_MAX_TABS; ++i)
+                    chrome.model.tabs[i].used = i < n;
+                chrome.model.active = 0;
+
+                chrome.animate = 0;
+                uiChromeEndCloseSlide(&chrome);
+                uiChromeEndCloseTab(&chrome);
+                uiChromeLayout(&chrome, width, height);
+                uiChromeSettle(&chrome);
+
+                old_plus_x = chrome.tabstrip.new_tab.x;
+
+                chrome.model.tabs[added].used = 1;
+                chrome.model.active = added;
+                uiChromeStamp(&chrome, 14000);
+                uiChromeLayout(&chrome, width, height);
+
+                final_plus_x = chrome.tabstrip.new_tab.x;
+
+                uiCheck("tab-open-fill-starts",
+                        chrome.tabstrip.opening[added] == 1 &&
+                        chrome.tabstrip.opening_right[added] == 0 &&
+                        chrome.tabstrip.anim[added].w == 0.0f &&
+                        chrome.tabstrip.anim[added].x ==
+                            (float)(old_plus_x - chrome.theme.tab_gap));
+                uiChromeTick(&chrome, 14060);
+                uiCheck("tab-open-fill-mid",
+                        chrome.tabstrip.anim[added].w > 0.0f &&
+                        chrome.tabstrip.anim[added].w <
+                            (float)chrome.tabstrip.tab[added].w &&
+                        chrome.tabstrip.anim[added].x >=
+                            (float)chrome.tabstrip.tab[added].x &&
+                        chrome.tabstrip.anim[added].x <=
+                            (float)(old_plus_x - chrome.theme.tab_gap) &&
+                        final_plus_x > old_plus_x &&
+                        chrome.tabstrip.new_anim.x > (float)old_plus_x &&
+                        chrome.tabstrip.new_anim.x < (float)final_plus_x);
+
+                chrome.animate = 0;
                 shotFillModel(&chrome.model);
                 uiChromeLayout(&chrome, width, height);
                 uiChromeSettle(&chrome);

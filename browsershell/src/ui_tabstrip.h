@@ -56,13 +56,15 @@ typedef struct {
      * tab[], so a click lands where the tab is going, not where it was. */
     UiAnimRect anim[UI_MAX_TABS];
     unsigned char anim_ready[UI_MAX_TABS];
-    /* A tab that is opening is laid out at its final width and clipped from the
-     * left, so its content is revealed right-to-left (chip first). */
+    /* A tab that is opening is laid out at its final width for its content and
+     * clipped to anim[]: from the left edge rightwards when the strip still had
+     * free space to the right, or from the right edge leftwards when the "+"
+     * was already pinned at its maximum position and the row has to compress. */
     unsigned char opening[UI_MAX_TABS];
-    /* The "+" is painted from here, not from new_tab: while the row closes or
-     * slides the button follows the row instead of jumping to its final slot.
-     * A tab opening snaps it instead (the reveal sweeps over the old spot).
-     * new_tab stays the layout target. */
+    unsigned char opening_right[UI_MAX_TABS]; /* 1: pinned right edge, grows left */
+    /* The "+" is painted from here, not from new_tab: while the row closes,
+     * slides or a new tab pushes it right, the button follows the row instead
+     * of jumping to its final slot. new_tab stays the layout target. */
     UiAnimRect new_anim;
     unsigned char new_anim_ready;
     int layout_w;                  /* strip width at the last layout: resize snaps */
@@ -76,6 +78,7 @@ typedef struct {
     int        close_finished;     /* 1 on the tick that reached the end */
     int        animate_next;       /* one-shot: the next layout animates (unfreeze) */
     int        seen_total;         /* used tabs at the last layout (-1 = none yet) */
+    int        plus_at_max;        /* "+" was pinned at its right limit last layout */
 } UiTabStrip;
 
 typedef struct {
