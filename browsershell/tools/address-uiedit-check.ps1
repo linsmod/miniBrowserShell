@@ -201,6 +201,7 @@ New-Item -ItemType Directory -Force $caretWork | Out-Null
 $caretUrl = 'https://example.com/some/long/path/to/check/caret-alignment.html'
 $caretShot = Join-Path $caretWork 'chrome.png'
 $caretLog = Join-Path $caretWork 'shell.log'
+$savedLogFile = $env:AGB_LOG_FILE
 $env:AGB_SHELL_HIDDEN = '1'
 $env:AGB_SHELL_NULL = '1'
 $env:AGB_SHELL_UI_EDIT = '1'
@@ -213,7 +214,15 @@ $caretShell = Start-Process -FilePath $exe `
     -WorkingDirectory $caretWork -PassThru -WindowStyle Hidden
 
 try {
-    Start-Sleep -Milliseconds 2200
+    $caretDeadline = (Get-Date).AddMilliseconds($WaitMs + 1000)
+    while ((Get-Date) -lt $caretDeadline -and -not $caretShell.HasExited) {
+        if (Test-Path $caretShot) {
+            $len1 = (Get-Item $caretShot).Length
+            Start-Sleep -Milliseconds 120
+            if ($len1 -gt 0 -and (Get-Item $caretShot).Length -eq $len1) { break }
+        }
+        Start-Sleep -Milliseconds 100
+    }
     if (-not (Test-Path $caretShot)) { throw 'caret: chrome shot was not written' }
     Add-Type -AssemblyName System.Drawing.Common
     $bmp = [System.Drawing.Bitmap]::new($caretShot)
@@ -256,7 +265,8 @@ try {
     $problems += "caret: $_"
 } finally {
     if (-not $caretShell.HasExited) { Stop-Process -Id $caretShell.Id -Force -ErrorAction SilentlyContinue }
-    Remove-Item Env:AGB_SHELL_HIDDEN, Env:AGB_SHELL_NULL, Env:AGB_SHELL_UI_EDIT, Env:AGB_TEST_UI_EDIT, Env:AGB_TEST_UI_EDIT_NO_SUBMIT, Env:AGB_TEST_CHROME_SHOT, Env:AGB_LOG_FILE -ErrorAction SilentlyContinue
+    Remove-Item Env:AGB_SHELL_HIDDEN, Env:AGB_SHELL_NULL, Env:AGB_SHELL_UI_EDIT, Env:AGB_TEST_UI_EDIT, Env:AGB_TEST_UI_EDIT_NO_SUBMIT, Env:AGB_TEST_CHROME_SHOT -ErrorAction SilentlyContinue
+    if ($savedLogFile) { $env:AGB_LOG_FILE = $savedLogFile } else { Remove-Item Env:AGB_LOG_FILE -ErrorAction SilentlyContinue }
     Remove-Item -Recurse -Force $caretWork -ErrorAction SilentlyContinue
 }
 
