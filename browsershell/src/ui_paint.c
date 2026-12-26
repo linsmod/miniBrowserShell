@@ -80,9 +80,12 @@ void uiPaintFree(UiPainter* p)
     if (!p)
         return;
 
-    for (block = p->text_blocks; block; block = block->next) {
+    for (block = p->text_blocks; block; ) {
+        UiTextBlock* next = block->next;
+
         free(block->data);
         free(block);
+        block = next;
     }
 
     free(p->cmds);
