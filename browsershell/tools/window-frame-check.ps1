@@ -125,10 +125,12 @@ try {
     $leftHit = [Win]::HitTest($hwnd, $wr.Left + 1, $midY)
     $bottomHit = [Win]::HitTest($hwnd, $midX, $wr.Bottom - 1)
     $clientHit = [Win]::HitTest($hwnd, $midX, $midY)
+    $stripHit = [Win]::HitTest($hwnd, $midX, $wr.Top + 20)
     if ($leftHit -ne 10) { $problems += "window left edge hit test returned $leftHit instead of HTLEFT" }
     if ($bottomHit -ne 15) { $problems += "window bottom edge hit test returned $bottomHit instead of HTBOTTOM" }
     if ($clientHit -ne 1) { $problems += "window content hit test returned $clientHit instead of HTCLIENT" }
-    "window hit test: left=$leftHit bottom=$bottomHit content=$clientHit"
+    if ($stripHit -ne 2) { $problems += "empty tab-strip hit test returned $stripHit instead of HTCAPTION" }
+    "window hit test: left=$leftHit bottom=$bottomHit content=$clientHit strip=$stripHit"
 } finally {
     if (-not $shell.HasExited) { Stop-Process -Id $shell.Id -Force -ErrorAction SilentlyContinue }
     Remove-Item Env:AGB_SHELL_HIDDEN -ErrorAction SilentlyContinue

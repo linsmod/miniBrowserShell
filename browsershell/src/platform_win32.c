@@ -649,12 +649,10 @@ static int platformMouseMessage(ShellPlatform* p, HWND hwnd, UINT message,
 
     case WM_NCLBUTTONDBLCLK:
         /* Double-click on our buttons must not fall through to DefWindowProc
-         * (it would paint the classic pressed caption button again). The empty
-         * tab-strip space hit-tests as the caption so it can drag the window -
-         * but the OS would maximize there, which is not the tab host's to give
-         * away: swallow it too. */
-        if (wp == HTMINBUTTON || wp == HTMAXBUTTON || wp == HTCLOSE ||
-            wp == HTCAPTION)
+         * (it would paint the classic pressed caption button again). HTCAPTION
+         * intentionally falls through: the empty tab-strip space behaves like
+         * the title bar, so the OS toggles maximize/restore there. */
+        if (wp == HTMINBUTTON || wp == HTMAXBUTTON || wp == HTCLOSE)
             return 1;
         return 0;
 
