@@ -50,6 +50,7 @@
 #include "shell_store.h"
 #include "shell_downloads.h"
 #include "view_backend.h"
+#include "view_ops.h"
 #include "backend_scan.h"
 
 #define MAX_TABS        UI_MAX_TABS
@@ -597,6 +598,90 @@ static const char* themePrefLabel(int pref)
     }
 }
 
+/* Display label of a backend: "Name Version" (just the name when the backend
+ * reports no version). The Engine row's right edge, the checked submenu row and
+ * the settings page all use this one formatting so they cannot describe the
+ * same backend with different words. */
+static void backendLabel(const BackendEntry* entry, char* out, int cap)
+{
+    if (!out || cap < 1)
+        return;
+
+    out[0] = 0;
+
+    if (!entry)
+        return;
+
+    if (entry->version[0])
+        _snprintf(out, (size_t)cap, "%s %s",
+                  entry->name[0] ? entry->name : entry->id, entry->version);
+    else
+        _snprintf(out, (size_t)cap, "%s",
+                  entry->name[0] ? entry->name : entry->id);
+
+    out[cap - 1] = 0;
+}
+
+static int backendPathIs(const char* a, const char* b)
+{
+    return a && b && a[0] && b[0] && _stricmp(a, b) == 0;
+}
+
+/* 1 when the saved preference (`pref`) names this scanned backend entry, by its
+ * agave_backend_info() id or by its DLL file base name. */
+static int backendEntryMatches(const BackendEntry* entry, const char* pref)
+{
+    char base[BACKEND_ID_CHARS];
+
+    if (!entry || !pref || !pref[0])
+        return 0;
+
+    if (_stricmp(pref, entry->id) == 0)
+        return 1;
+
+    backendBaseName(entry->file, base, sizeof(base));
+    return _stricmp(pref, base) == 0;
+}
+
+/* Label of the saved engine preference ("engine", a backend id or a file base
+ * name), for the settings page's Page engine dropdown. Falls back to the raw
+ * preference when no installed backend matches it. */
+static void prefEngineLabel(const BackendEntry* active, int activeDll,
+                            const char* pref, char* out, int cap)
+{
+    int i;
+
+    if (!out || cap < 1)
+        return;
+
+    out[0] = 0;
+
+    if (!pref || !pref[0] || _stricmp(pref, "engine") == 0) {
+        _snprintf(out, (size_t)cap, "Built-in engine");
+        out[cap - 1] = 0;
+        return;
+    }
+
+    if (activeDll && backendEntryMatches(active, pref)) {
+        backendLabel(active, out, cap);
+        return;
+    }
+
+    backendRefreshInfos();
+
+    for (i = 0; i < backendScanCount() && i < BACKEND_MAX; ++i) {
+        const BackendEntry* entry = backendScanAt(i);
+
+        if (entry && backendEntryMatches(entry, pref)) {
+            backendLabel(entry, out, cap);
+            return;
+        }
+    }
+
+    _snprintf(out, (size_t)cap, "%s", pref);
+    out[cap - 1] = 0;
+}
+
 static void themePrefLoad(void)
 {
     char path[MAX_PATH_CHARS];
@@ -896,7 +981,10 @@ static void shellStateInit(void)
     if (g_prefs.engine[0] && strcmp(g_prefs.engine, "engine") != 0)
         viewBackendSelectByName(g_prefs.engine);
 
-    viewBackendLogOnce();
+    /* Resolve (and load) the backend now so the log line states what is really
+     * serving pages, including the fallback to the built-in engine when the
+     * selected DLL is refused. */
+    agaveViewLogActive();
     loadBookmarks();
     loadHistory();
 }
@@ -6888,6 +6976,36 @@ static int settingsJson(AgaveWebView* view, char* out, int cap, int* fields)
                          g_prefs.engine[0] ? g_prefs.engine : "engine");
     ++count;
 
+    /* The Page engine dropdown is a preference for the next start; its label
+     * comes from the backend itself so a backend picked from the app menu is
+     * not shown as "Built-in engine" (the static HTML options only carry the
+     * built-in and null choices; the page adds a row when this label names a
+     * different one). */
+    {
+        BackendEntry active;
+        int activeDll = agaveViewActiveBackend(&active);
+        const char* why = agaveViewLoadError();
+        const char* pref = g_prefs.engine[0] ? g_prefs.engine : "engine";
+        int prefBuiltin = _stricmp(pref, "engine") == 0;
+        int prefActive = prefBuiltin ? !activeDll
+                                     : (activeDll && backendEntryMatches(&active, pref));
+        char label[BACKEND_NAME_CHARS];
+        char shown[BACKEND_NAME_CHARS + 200];
+
+        prefEngineLabel(&active, activeDll, pref, label, sizeof(label));
+
+        if (!prefActive && why && why[0])
+            _snprintf(shown, sizeof(shown), "%s (not used: %s)", label, why);
+        else if (!prefActive)
+            _snprintf(shown, sizeof(shown), "%s (next start)", label);
+        else
+            _snprintf(shown, sizeof(shown), "%s", label);
+        shown[sizeof(shown) - 1] = 0;
+
+        used = jsonAddString(out, cap, used, &first, "shellenginelabel", shown);
+        ++count;
+    }
+
     /* The startup page list is one array, not "page" repeated: JSON objects
      * cannot repeat a key. */
     if (!first)
@@ -6960,10 +7078,38 @@ static int settingsJson(AgaveWebView* view, char* out, int cap, int* fields)
     ++count;
     used = jsonAddString(out, cap, used, &first, "project", buildInfoProjectUrl());
     ++count;
-    used = jsonAddString(out, cap, used, &first, "engine", buildInfoEngineVersion());
-    ++count;
-    used = jsonAddString(out, cap, used, &first, "enginehash", buildInfoEngineSha256());
-    ++count;
+
+    /* About identifies the engine actually serving pages, not the built-in
+     * module unconditionally: with a backend DLL active the rows name that DLL
+     * and its hash (the menu and the page must not disagree about which engine
+     * is in use). */
+    {
+        BackendEntry active;
+        char engineText[BACKEND_NAME_CHARS + BACKEND_ID_CHARS + 16];
+        char hash[65];
+
+        if (agaveViewActiveBackend(&active)) {
+            char label[BACKEND_NAME_CHARS];
+            char base[BACKEND_ID_CHARS];
+
+            backendLabel(&active, label, sizeof(label));
+            backendBaseName(active.file, base, sizeof(base));
+            _snprintf(engineText, sizeof(engineText), "%s (%s.dll)", label, base);
+            engineText[sizeof(engineText) - 1] = 0;
+            _snprintf(hash, sizeof(hash), "%s", buildInfoFileSha256(active.file));
+        } else {
+            _snprintf(engineText, sizeof(engineText), "mb132_x64.dll %s",
+                      buildInfoEngineVersion());
+            engineText[sizeof(engineText) - 1] = 0;
+            _snprintf(hash, sizeof(hash), "%s", buildInfoEngineSha256());
+        }
+        hash[sizeof(hash) - 1] = 0;
+
+        used = jsonAddString(out, cap, used, &first, "engine", engineText);
+        ++count;
+        used = jsonAddString(out, cap, used, &first, "enginehash", hash);
+        ++count;
+    }
     used = jsonAddString(out, cap, used, &first, "launch", buildInfoLaunchArgs());
     ++count;
     used = jsonAddString(out, cap, used, &first, "env", buildInfoLaunchEnv());
@@ -7160,6 +7306,7 @@ static void showMainMenu(void)
     static UiMenu history;
     static UiMenu theme;
     static UiMenu engine;
+    static char rootEngineLabel[256];
     POINT anchor;
     int i;
 
@@ -7197,58 +7344,86 @@ static void showMainMenu(void)
     uiMenuAdd(&theme, "Dark", NULL, 22, 0,
               g_themePref == SHELL_THEME_DARK ? UI_MENU_ICON_CHECK : UI_MENU_ICON_NONE, NULL);
 
-    /* Page engine for the next start: the built-in one, plus every backend DLL
-     * found next to the exe (backend_scan.c reads their export tables without
-     * loading them). The settings page writes the same preference; the menu is
-     * the way back when the running backend cannot show a page. */
-    uiMenuInit(&engine);
-    uiMenuAdd(&engine, "Built-in engine", NULL, 23, 0,
-              viewBackendFromName(g_prefs.engine) == VIEW_BACKEND_ENGINE
-                  ? UI_MENU_ICON_CHECK
-                  : UI_MENU_ICON_NONE,
-              NULL);
-
+    /* Page engine: the check mark and the row label describe what is actually
+     * serving pages right now, not the saved preference. A backend DLL that was
+     * refused (older ABI, missing dependency) falls back to the built-in engine,
+     * so checking the preference made the menu claim an engine that was not
+     * doing the work while printing its raw id on the root row. The preference
+     * still only changes here / in Settings and applies on the next start, so a
+     * pending or refused pick is spelled out on its own row. */
     {
         /* uiMenuAdd() keeps the pointer, not a copy: the labels must outlive the
          * menu, so they live here instead of on the stack (two stack buffers
          * used to end up aliasing, which showed one backend name twice). */
-        static char labels[BACKEND_MAX][160];
+        static char labels[BACKEND_MAX][192];
+        BackendEntry active;
+        const char* why;
+        int activeDll;
         int count;
         int i;
+        char activeLabel[BACKEND_NAME_CHARS];
 
         /* Names come from the DLLs themselves; this loads them, which is why it
          * happens here (menu opened) and not at startup. */
         backendRefreshInfos();
         count = backendScanCount();
+        activeDll = agaveViewActiveBackend(&active);
+        why = agaveViewLoadError();
+
+        uiMenuInit(&engine);
+        uiMenuAdd(&engine, "Built-in engine", NULL, 23, 0,
+                  !activeDll ? UI_MENU_ICON_CHECK : UI_MENU_ICON_NONE, NULL);
+
+        if (activeDll)
+            backendLabel(&active, activeLabel, sizeof(activeLabel));
+        else
+            _snprintf(activeLabel, sizeof(activeLabel), "Built-in engine");
+        activeLabel[sizeof(activeLabel) - 1] = 0;
 
         for (i = 0; i < count && i < BACKEND_MAX; ++i) {
             const BackendEntry* entry = backendScanAt(i);
-            int selected;
+            int activeHere;
+            int prefHere;
+            char base[BACKEND_NAME_CHARS];
 
             if (!entry)
                 break;
 
-            if (entry->version[0])
-                _snprintf(labels[i], sizeof(labels[i]), "%s %s", entry->name,
-                          entry->version);
-            else
-                _snprintf(labels[i], sizeof(labels[i]), "%s", entry->name);
+            backendLabel(entry, base, sizeof(base));
+            activeHere = activeDll && backendPathIs(active.file, entry->file);
+            prefHere = backendEntryMatches(entry, g_prefs.engine);
+
+            if (prefHere && !activeHere) {
+                /* Selected next start, or selected now and refused. */
+                if (why && why[0])
+                    _snprintf(labels[i], sizeof(labels[i]), "%s — not used: %s",
+                              base, why);
+                else
+                    _snprintf(labels[i], sizeof(labels[i]), "%s — next start", base);
+            } else {
+                _snprintf(labels[i], sizeof(labels[i]), "%s", base);
+            }
             labels[i][sizeof(labels[i]) - 1] = 0;
 
-            selected = _stricmp(g_prefs.engine, entry->id) == 0;
-
-            if (!selected) {
-                /* The info id may differ from the file name ("null" vs
-                 * "nullengine"); either is a valid preference value. */
-                char base[BACKEND_ID_CHARS];
-
-                backendBaseName(entry->file, base, sizeof(base));
-                selected = _stricmp(g_prefs.engine, base) == 0;
-            }
-
             uiMenuAdd(&engine, labels[i], NULL, 24 + i, 0,
-                      selected ? UI_MENU_ICON_CHECK : UI_MENU_ICON_NONE, NULL);
+                      activeHere ? UI_MENU_ICON_CHECK : UI_MENU_ICON_NONE, NULL);
         }
+
+        if (!activeDll && why && why[0])
+            _snprintf(rootEngineLabel, sizeof(rootEngineLabel),
+                      "Built-in engine (fallback)");
+        else
+            _snprintf(rootEngineLabel, sizeof(rootEngineLabel), "%s", activeLabel);
+        rootEngineLabel[sizeof(rootEngineLabel) - 1] = 0;
+
+        agbLog(AGB_LOG_SHELL,
+               "engine menu: active=%s check=%s pref=%s%s%s (pid=%lu)",
+               activeDll ? "dll" : "builtin",
+               activeDll ? active.id : "builtin",
+               g_prefs.engine[0] ? g_prefs.engine : "engine",
+               why && why[0] ? " refused=" : "",
+               why && why[0] ? why : "",
+               (unsigned long)GetCurrentProcessId());
     }
 
     uiMenuInit(&root);
@@ -7271,11 +7446,7 @@ static void showMainMenu(void)
      * submenu itself is one click away and the check mark is only visible after
      * opening it. */
     uiMenuAdd(&root, "Theme", themePrefLabel(g_themePref), 0, 0, UI_MENU_ICON_NONE, &theme);
-    uiMenuAdd(&root, "Engine",
-              viewBackendFromName(g_prefs.engine) == VIEW_BACKEND_ENGINE
-                  ? "Engine"
-                  : g_prefs.engine,
-              0, 0, UI_MENU_ICON_NONE, &engine);
+    uiMenuAdd(&root, "Engine", rootEngineLabel, 0, 0, UI_MENU_ICON_NONE, &engine);
     /* Settings is a real page now (minishell://settings). */
     uiMenuAdd(&root, "Settings", NULL, 11, 0, UI_MENU_ICON_NONE, NULL);
 

@@ -218,6 +218,34 @@ const char* buildInfoEngineSha256(void)
     return s_hash;
 }
 
+/* SHA-256 of an arbitrary file (UTF-8 path), cached for the last path asked.
+ * The settings page uses it to identify the backend DLL that is actually
+ * serving pages; when the built-in engine is active it still reports the
+ * engine module hash above. */
+const char* buildInfoFileSha256(const char* utf8Path)
+{
+    static char hash[65];
+    static char cached[512];
+    static int have;
+    wchar_t path[MAX_PATH * 2];
+
+    if (!utf8Path || !utf8Path[0] || strlen(utf8Path) >= sizeof(cached))
+        return "-";
+
+    if (have && strcmp(utf8Path, cached) == 0)
+        return hash;
+
+    if (!MultiByteToWideChar(CP_UTF8, 0, utf8Path, -1, path,
+                             (int)(sizeof(path) / sizeof(path[0]))) ||
+        !sha256File(path, hash))
+        return "-";
+
+    _snprintf(cached, sizeof(cached), "%s", utf8Path);
+    cached[sizeof(cached) - 1] = 0;
+    have = 1;
+    return hash;
+}
+
 /* ------------------------------------------------------------------------- */
 /* launch summary                                                            */
 /* ------------------------------------------------------------------------- */

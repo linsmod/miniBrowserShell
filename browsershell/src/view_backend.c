@@ -145,24 +145,6 @@ ViewBackend viewBackendCurrent(void)
     return (ViewBackend)s_kind;
 }
 
-void viewBackendLogOnce(void)
-{
-    static int logged;
-
-    if (logged)
-        return;
-
-    logged = 1;
-
-    /* Logged after the saved preference has been applied, so the line says what
-     * this process runs, not which default it started from. */
-    viewBackendResolveEnv();
-
-    agbLog(AGB_LOG_SHELL, "view backend: %s%s (pid=%lu)", viewBackendName(),
-           s_kind == VIEW_BACKEND_DLL ? " (backend dll)" : "",
-           (unsigned long)GetCurrentProcessId());
-}
-
 int viewBackendIsDll(void)
 {
     return viewBackendCurrent() == VIEW_BACKEND_DLL;

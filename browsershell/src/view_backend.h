@@ -52,7 +52,4 @@ int viewBackendIsDll(void);
 /* Resolve the environment when no preference chose anything. Called once. */
 void viewBackendResolveEnv(void);
 
-/* Log the effective backend once, after the saved preference is applied. */
-void viewBackendLogOnce(void);
-
 #endif /* AGAVE_VIEW_BACKEND_H */

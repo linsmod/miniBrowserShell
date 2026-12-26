@@ -8,6 +8,7 @@
  */
 
 #include <windows.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -76,6 +77,29 @@ static int          s_scanCount = -1;   /* -1 = not scanned yet */
 /* Set when the loaded DLL table is the current ABI (49 entries: set_host plus
  * the three input entries): an older table must never be indexed that far. */
 static int          s_dllHostSupported;
+/* What actually ended up serving pages after loading and fallback. The engine
+ * menu, the settings page and the startup log read this instead of the
+ * preference: a refused DLL falls back to the built-in engine, and showing the
+ * preference made the UI claim a backend that was not doing the work. */
+static BackendEntry s_activeEntry;
+static int          s_activeIsDll;
+static int          s_activeValid;
+static char         s_loadError[160];
+
+static void loadErrorSet(const char* fmt, ...)
+{
+    va_list args;
+
+    va_start(args, fmt);
+    _vsnprintf(s_loadError, sizeof(s_loadError) - 1, fmt, args);
+    va_end(args);
+
+    s_loadError[sizeof(s_loadError) - 1] = 0;
+
+    /* A refused backend must not leave a stale active DLL behind. */
+    s_activeIsDll = 0;
+    s_activeValid = 0;
+}
 
 static int scanOnce(void)
 {
@@ -190,8 +214,11 @@ static const AgaveViewOps* loadBackendDll(void)
 
     if (!want || !want[0]) {
         agbLog(AGB_LOG_SHELL, "backend dll: no name selected");
+        loadErrorSet("no backend name selected");
         return NULL;
     }
+
+    s_loadError[0] = 0;
 
     /* A full path (the experiment switch) is used as-is. */
     if (strchr(want, '\\') || strchr(want, '/') || strchr(want, ':')) {
@@ -212,6 +239,7 @@ static const AgaveViewOps* loadBackendDll(void)
 
             if (n == 0 || n >= MAX_PATH) {
                 agbLog(AGB_LOG_SHELL, "backend dll: no exe directory");
+                loadErrorSet("cannot locate the exe directory");
                 return NULL;
             }
 
@@ -258,8 +286,11 @@ static const AgaveViewOps* loadBackendDll(void)
     module = LoadLibraryW(path);
 
     if (!module) {
+        DWORD error = GetLastError();
+
         agbLog(AGB_LOG_SHELL, "backend dll: cannot load %s (error %lu)", shown,
-               (unsigned long)GetLastError());
+               (unsigned long)error);
+        loadErrorSet("cannot load the DLL (error %lu)", (unsigned long)error);
         return NULL;
     }
 
@@ -268,6 +299,7 @@ static const AgaveViewOps* loadBackendDll(void)
     if (!fn) {
         agbLog(AGB_LOG_SHELL, "backend dll: %s has no %s", shown,
                AGW_BACKEND_SYMBOL);
+        loadErrorSet("not a backend DLL (no %s)", AGW_BACKEND_SYMBOL);
         FreeLibrary(module);
         return NULL;
     }
@@ -276,6 +308,7 @@ static const AgaveViewOps* loadBackendDll(void)
 
     if (!ops || !ops->create || !ops->paint_to || !ops->shutdown) {
         agbLog(AGB_LOG_SHELL, "backend dll: %s returned a bad table", shown);
+        loadErrorSet("returned an invalid view table");
         FreeLibrary(module);
         return NULL;
     }
@@ -286,6 +319,11 @@ static const AgaveViewOps* loadBackendDll(void)
         char infoText[BACKEND_NAME_CHARS];
 
         memset(&info, 0, sizeof(info));
+        _snprintf(info.file, sizeof(info.file), "%s", shown);
+        info.file[sizeof(info.file) - 1] = 0;
+        backendBaseName(shown, info.id, sizeof(info.id));
+        _snprintf(info.name, sizeof(info.name), "%s", info.id);
+        info.name[sizeof(info.name) - 1] = 0;
         backendReadInfo(module, &info);
 
         _snprintf(infoText, sizeof(infoText), "%s",
@@ -315,6 +353,8 @@ static const AgaveViewOps* loadBackendDll(void)
                    "(pid=%lu)",
                    shown, info.abi_version, AGW_ABI_VERSION,
                    (unsigned long)GetCurrentProcessId());
+            loadErrorSet("built for ABI %u, this shell needs ABI %u",
+                         info.abi_version, AGW_ABI_VERSION);
             FreeLibrary(module);
             return NULL;
         }
@@ -322,6 +362,27 @@ static const AgaveViewOps* loadBackendDll(void)
         /* No info at all: the table size is unknown, so host services stay off
          * rather than risking an out-of-bounds call. */
         s_dllHostSupported = info.abi_version >= AGW_ABI_VERSION;
+
+        /* Record what is really serving pages now that every check passed. The
+         * path comes from the loaded module itself so the engine menu can match
+         * it against the directory scan. */
+        {
+            wchar_t modPath[MAX_PATH * 2];
+            char modUtf8[MAX_PATH * 3];
+            DWORD n = GetModuleFileNameW(module, modPath,
+                                         (DWORD)(sizeof(modPath) / sizeof(modPath[0])));
+
+            if (n > 0 && n < (DWORD)(sizeof(modPath) / sizeof(modPath[0])) &&
+                WideCharToMultiByte(CP_UTF8, 0, modPath, -1, modUtf8,
+                                    sizeof(modUtf8), NULL, NULL)) {
+                _snprintf(info.file, sizeof(info.file), "%s", modUtf8);
+                info.file[sizeof(info.file) - 1] = 0;
+            }
+        }
+
+        s_activeEntry = info;
+        s_activeIsDll = 1;
+        s_activeValid = 1;
     }
 
     /* Dependencies: a backend that cannot run should say why here, and the host
@@ -339,10 +400,13 @@ static const AgaveViewOps* loadBackendDll(void)
             err[0] = 0;
             ready = info->check_deps(dir, err, (int)sizeof(err));
 
-            if (!ready)
+            if (!ready) {
                 agbLog(AGB_LOG_SHELL, "backend dll: %s cannot run: %s (pid=%lu)",
                        shown, err[0] ? err : "missing dependency",
                        (unsigned long)GetCurrentProcessId());
+                loadErrorSet("missing dependency: %s",
+                             err[0] ? err : "unspecified");
+            }
         }
 
         if (!ready) {
@@ -377,8 +441,10 @@ const AgaveViewOps* agaveViewOps(void)
     static const AgaveViewOps* dllOps;
     static int resolved;
 
-    if (viewBackendCurrent() == VIEW_BACKEND_ENGINE)
+    if (viewBackendCurrent() == VIEW_BACKEND_ENGINE) {
+        s_activeIsDll = 0;
         return &agaveEngineViewOps;
+    }
 
     if (!resolved) {
         resolved = 1;
@@ -395,4 +461,63 @@ const AgaveViewOps* agaveViewOps(void)
     }
 
     return dllOps;
+}
+
+/* What actually serves pages after loading and fallback. Resolves lazily, just
+ * like agaveViewOps(). Returns 1 when a backend DLL is active, 0 for the
+ * built-in engine (fills `out` in both cases when it is non-NULL). */
+int agaveViewActiveBackend(BackendEntry* out)
+{
+    (void)agaveViewOps();
+
+    if (s_activeIsDll && s_activeValid) {
+        if (out)
+            *out = s_activeEntry;
+        return 1;
+    }
+
+    if (out) {
+        memset(out, 0, sizeof(*out));
+        _snprintf(out->id, sizeof(out->id), "engine");
+        _snprintf(out->name, sizeof(out->name), "Built-in engine");
+    }
+
+    return 0;
+}
+
+/* Why the selected backend DLL was not used ("" when none was refused). */
+const char* agaveViewLoadError(void)
+{
+    (void)agaveViewOps();
+    return s_loadError;
+}
+
+/* Logs the effective backend once (the engine menu and the settings page read
+ * the same data; this line is what a bug report can be checked against). */
+void agaveViewLogActive(void)
+{
+    static int logged;
+    BackendEntry active;
+    const char* why;
+
+    if (logged)
+        return;
+
+    logged = 1;
+
+    if (agaveViewActiveBackend(&active)) {
+        agbLog(AGB_LOG_SHELL, "view backend: %s (%s) (pid=%lu)",
+               active.id, active.file, (unsigned long)GetCurrentProcessId());
+        return;
+    }
+
+    why = agaveViewLoadError();
+
+    if (why && why[0])
+        agbLog(AGB_LOG_SHELL,
+               "view backend: engine (built-in, selected backend refused: %s) (pid=%lu)",
+               why, (unsigned long)GetCurrentProcessId());
+    else
+        agbLog(AGB_LOG_SHELL, "view backend: engine (built-in) (pid=%lu)",
+               (unsigned long)GetCurrentProcessId());
 }

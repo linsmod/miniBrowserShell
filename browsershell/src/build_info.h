@@ -31,6 +31,11 @@ const char* buildInfoEngineVersion(void);
  * Computed once on first use (the DLL is ~75 MB, so keep it cached). */
 const char* buildInfoEngineSha256(void);
 
+/* SHA-256 of an arbitrary file given as a UTF-8 path (cached for the last path
+ * asked), or "-". Used to identify a backend DLL that is actually serving
+ * pages instead of the built-in engine module. */
+const char* buildInfoFileSha256(const char* utf8Path);
+
 /* Sanitized switch list, e.g. "--zoom 110 --userdata (set)".
  * Never contains URLs or paths. */
 const char* buildInfoLaunchArgs(void);

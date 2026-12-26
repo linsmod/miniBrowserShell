@@ -55,6 +55,7 @@ $suite = @(
     'page-layer-check',
     'find-layer-check',
     'backend-abi-check',
+    'engine-active-check',
     'agave-internal-page-check',
     'boundary-check',
     'lite-unit'
