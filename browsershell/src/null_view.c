@@ -26,8 +26,8 @@
 
 #include "agave_webview.h"
 
-#define NV_LOG_LINES 14
-#define NV_LOG_CHARS 128
+#define NV_LOG_LINES 20
+#define NV_LOG_CHARS 160
 
 /* ------------------------------------------------------------------------- */
 /* logging                                                                   */
@@ -35,8 +35,23 @@
 
 /* The DLL cannot use the shell's logger; the shell exports the log path through
  * AGB_LOG_FILE so both write the same file (scripts filter on the pid). */
+static void nvStamp(char* out, size_t cap)
+{
+    SYSTEMTIME st;
+
+    if (!out || cap == 0)
+        return;
+
+    GetLocalTime(&st);
+    _snprintf(out, cap, "%02u:%02u:%02u.%03u",
+              (unsigned)st.wHour, (unsigned)st.wMinute,
+              (unsigned)st.wSecond, (unsigned)st.wMilliseconds);
+    out[cap - 1] = 0;
+}
+
 static void nvLog(const char* fmt, ...)
 {
+    char stamp[16];
     char text[1024];
     char line[1200];
     char path[MAX_PATH];
@@ -48,7 +63,8 @@ static void nvLog(const char* fmt, ...)
     va_end(args);
     text[sizeof(text) - 1] = 0;
 
-    _snprintf(line, sizeof(line) - 1, "[null] %s (pid=%lu)\n", text,
+    nvStamp(stamp, sizeof(stamp));
+    _snprintf(line, sizeof(line) - 1, "[null] %s %s (pid=%lu)\n", stamp, text,
               (unsigned long)GetCurrentProcessId());
     line[sizeof(line) - 1] = 0;
 
@@ -100,11 +116,20 @@ typedef struct NullView {
     int     fbH;
     int     fbDirty;
 
+    /* Timestamped call counters shown on the surface: they make it obvious
+     * whether input sits dirty waiting for paint_to, or paint_to runs clean. */
+    unsigned inputEvents;
+    unsigned paintCalls;
+    unsigned renders;
+    char     lastInput[16];
+    char     lastPaint[16];
+
     const ShellHost* host;   /* shell services, may be NULL */
 } NullView;
 
 static void nv_note(NullView* v, const char* fmt, ...)
 {
+    char stamp[16];
     char text[NV_LOG_CHARS];
     va_list args;
     int slot;
@@ -117,11 +142,24 @@ static void nv_note(NullView* v, const char* fmt, ...)
     va_end(args);
     text[sizeof(text) - 1] = 0;
 
+    nvStamp(stamp, sizeof(stamp));
     slot = v->callCount % NV_LOG_LINES;
-    _snprintf(v->calls[slot], NV_LOG_CHARS, "%s", text);
+    _snprintf(v->calls[slot], NV_LOG_CHARS, "%s %s", stamp, text);
     v->calls[slot][NV_LOG_CHARS - 1] = 0;
     v->callCount++;
     v->fbDirty = 1;
+
+    /* Every call is also traced to the shared log with the same timestamp. */
+    nvLog("call %s", text);
+}
+
+static void nvRecordInput(NullView* v)
+{
+    if (!v)
+        return;
+
+    v->inputEvents++;
+    nvStamp(v->lastInput, sizeof(v->lastInput));
 }
 
 static const char* nv_call_at(const NullView* v, int index)
@@ -307,7 +345,17 @@ static void nvRender(NullView* v)
               v->docReady);
     nvText(dc, codeFont, x, y, v->width - 2 * x, 22, RGB(148, 163, 184), meta,
            DT_LEFT);
-    y += 30;
+    y += 24;
+
+    _snprintf(meta, sizeof(meta),
+              "paint_to %u (render %u) last %s  dirty %d   input %u last %s",
+              v->paintCalls, v->renders,
+              v->lastPaint[0] ? v->lastPaint : "-", v->fbDirty,
+              v->inputEvents,
+              v->lastInput[0] ? v->lastInput : "-");
+    nvText(dc, codeFont, x, y, v->width - 2 * x, 22, RGB(148, 163, 184), meta,
+           DT_LEFT);
+    y += 26;
 
     nvText(dc, codeFont, x, y, v->width - 2 * x, 20, RGB(255, 138, 61),
            "shell -> engine", DT_LEFT);
@@ -690,8 +738,16 @@ static int nv_paint_to(AgaveWebView* view, void* hdc, int width, int height)
     if (!v || !dc || width < 1 || height < 1)
         return 0;
 
-    if (v->fbDirty)
+    v->paintCalls++;
+    nvStamp(v->lastPaint, sizeof(v->lastPaint));
+
+    if (v->fbDirty) {
+        v->renders++;
+        nv_note(v, "paint_to render %dx%d fb=%dx%d", width, height,
+                v->fbW, v->fbH);
+        v->fbDirty = 0;
         nvRender(v);
+    }
 
     if (!v->fbDc || !v->fbBitmap)
         return 0;
@@ -761,7 +817,9 @@ static int nv_input_mouse(AgaveWebView* view, unsigned msg, int x, int y,
     if (!v)
         return 0;
 
-    nv_note(v, "input_mouse msg=0x%x %d,%d wheel=%d", msg, x, y, wheel);
+    nvRecordInput(v);
+    nv_note(v, "input_mouse msg=0x%x %d,%d keys=0x%x mods=0x%x wheel=%d",
+            msg, x, y, keys, mods, wheel);
     return 1;
 }
 
@@ -769,8 +827,10 @@ static void nv_input_key(AgaveWebView* view, unsigned msg, unsigned vk, unsigned
 {
     NullView* v = (NullView*)view;
 
-    if (v)
-        nv_note(v, "input_key msg=0x%x vk=0x%x", msg, vk);
+    if (v) {
+        nvRecordInput(v);
+        nv_note(v, "input_key msg=0x%x vk=0x%x mods=0x%x", msg, vk, mods);
+    }
 }
 
 static int nv_input_ime(AgaveWebView* view, void* owner, unsigned msg, unsigned wp,
@@ -778,13 +838,11 @@ static int nv_input_ime(AgaveWebView* view, void* owner, unsigned msg, unsigned 
 {
     NullView* v = (NullView*)view;
 
-    (void)owner;
-    (void)lp;
-
     if (!v)
         return 0;
 
-    nv_note(v, "input_ime msg=0x%x wp=0x%x", msg, wp);
+    nvRecordInput(v);
+    nv_note(v, "input_ime msg=0x%x wp=0x%x lp=0x%lx owner=%p", msg, wp, lp, owner);
     return 1;
 }
 
