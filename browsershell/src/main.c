@@ -984,7 +984,7 @@ static void shellStateInit(void)
     /* Resolve (and load) the backend now so the log line states what is really
      * serving pages, including the fallback to the built-in engine when the
      * selected DLL is refused. */
-    agaveViewLogActive();
+    viewBackendLogActive();
     loadBookmarks();
     loadHistory();
 }
@@ -6983,8 +6983,8 @@ static int settingsJson(AgaveWebView* view, char* out, int cap, int* fields)
      * different one). */
     {
         BackendEntry active;
-        int activeDll = agaveViewActiveBackend(&active);
-        const char* why = agaveViewLoadError();
+        int activeDll = viewBackendActive(&active);
+        const char* why = viewBackendError();
         const char* pref = g_prefs.engine[0] ? g_prefs.engine : "engine";
         int prefBuiltin = _stricmp(pref, "engine") == 0;
         int prefActive = prefBuiltin ? !activeDll
@@ -7088,7 +7088,7 @@ static int settingsJson(AgaveWebView* view, char* out, int cap, int* fields)
         char engineText[BACKEND_NAME_CHARS + BACKEND_ID_CHARS + 16];
         char hash[65];
 
-        if (agaveViewActiveBackend(&active)) {
+        if (viewBackendActive(&active)) {
             char label[BACKEND_NAME_CHARS];
             char base[BACKEND_ID_CHARS];
 
@@ -7367,8 +7367,8 @@ static void showMainMenu(void)
          * happens here (menu opened) and not at startup. */
         backendRefreshInfos();
         count = backendScanCount();
-        activeDll = agaveViewActiveBackend(&active);
-        why = agaveViewLoadError();
+        activeDll = viewBackendActive(&active);
+        why = viewBackendError();
 
         uiMenuInit(&engine);
         uiMenuAdd(&engine, "Built-in engine", NULL, 23, 0,

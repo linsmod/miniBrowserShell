@@ -19,12 +19,12 @@ int agaveViewSupportsHost(void);
  * a backend DLL's own id/name/version/path, or id "engine" / name "Built-in
  * engine" when the built-in adapter does the work. Returns 1 for a DLL backend,
  * 0 for the built-in engine. Resolves lazily like agaveViewOps(). */
-int agaveViewActiveBackend(BackendEntry* out);
+int viewBackendActive(BackendEntry* out);
 
 /* Why the selected backend DLL was not used ("" when there was no refusal). */
-const char* agaveViewLoadError(void);
+const char* viewBackendError(void);
 
 /* Logs the effective backend once, after it has been resolved. */
-void agaveViewLogActive(void);
+void viewBackendLogActive(void);
 
 #endif /* AGAVE_VIEW_OPS_H */

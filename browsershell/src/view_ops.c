@@ -466,7 +466,7 @@ const AgaveViewOps* agaveViewOps(void)
 /* What actually serves pages after loading and fallback. Resolves lazily, just
  * like agaveViewOps(). Returns 1 when a backend DLL is active, 0 for the
  * built-in engine (fills `out` in both cases when it is non-NULL). */
-int agaveViewActiveBackend(BackendEntry* out)
+int viewBackendActive(BackendEntry* out)
 {
     (void)agaveViewOps();
 
@@ -486,7 +486,7 @@ int agaveViewActiveBackend(BackendEntry* out)
 }
 
 /* Why the selected backend DLL was not used ("" when none was refused). */
-const char* agaveViewLoadError(void)
+const char* viewBackendError(void)
 {
     (void)agaveViewOps();
     return s_loadError;
@@ -494,7 +494,7 @@ const char* agaveViewLoadError(void)
 
 /* Logs the effective backend once (the engine menu and the settings page read
  * the same data; this line is what a bug report can be checked against). */
-void agaveViewLogActive(void)
+void viewBackendLogActive(void)
 {
     static int logged;
     BackendEntry active;
@@ -505,13 +505,13 @@ void agaveViewLogActive(void)
 
     logged = 1;
 
-    if (agaveViewActiveBackend(&active)) {
+    if (viewBackendActive(&active)) {
         agbLog(AGB_LOG_SHELL, "view backend: %s (%s) (pid=%lu)",
                active.id, active.file, (unsigned long)GetCurrentProcessId());
         return;
     }
 
-    why = agaveViewLoadError();
+    why = viewBackendError();
 
     if (why && why[0])
         agbLog(AGB_LOG_SHELL,
