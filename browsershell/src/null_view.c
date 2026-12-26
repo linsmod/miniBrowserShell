@@ -115,6 +115,7 @@ typedef struct NullView {
     int     fbW;
     int     fbH;
     int     fbDirty;
+    int     inPaint;     /* paint_to is drawing: its own trace line is not damage */
 
     /* Timestamped call counters shown on the surface: they make it obvious
      * whether input sits dirty waiting for paint_to, or paint_to runs clean. */
@@ -133,6 +134,7 @@ static void nv_note(NullView* v, const char* fmt, ...)
     char text[NV_LOG_CHARS];
     va_list args;
     int slot;
+    int wasDirty;
 
     if (!v || !fmt)
         return;
@@ -147,10 +149,18 @@ static void nv_note(NullView* v, const char* fmt, ...)
     _snprintf(v->calls[slot], NV_LOG_CHARS, "%s %s", stamp, text);
     v->calls[slot][NV_LOG_CHARS - 1] = 0;
     v->callCount++;
+
+    wasDirty = v->fbDirty;
     v->fbDirty = 1;
 
     /* Every call is also traced to the shared log with the same timestamp. */
     nvLog("call %s", text);
+
+    /* Notify the host once per dirty->repaint cycle; input that arrives while
+     * already dirty just merges into the pending frame. The trace line written
+     * by paint_to() itself must not ask for another paint. */
+    if (!wasDirty && !v->inPaint && v->cb.on_damage)
+        v->cb.on_damage((AgaveWebView*)v, 0, 0, v->width, v->height, v->user);
 }
 
 static void nvRecordInput(NullView* v)
@@ -743,10 +753,12 @@ static int nv_paint_to(AgaveWebView* view, void* hdc, int width, int height)
 
     if (v->fbDirty) {
         v->renders++;
+        v->inPaint = 1;
         nv_note(v, "paint_to render %dx%d fb=%dx%d", width, height,
                 v->fbW, v->fbH);
         v->fbDirty = 0;
         nvRender(v);
+        v->inPaint = 0;
     }
 
     if (!v->fbDc || !v->fbBitmap)

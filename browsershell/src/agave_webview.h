@@ -166,6 +166,14 @@ typedef struct AgaveWebViewCallback {
      * cheap and do not call back into the control synchronously. */
     void (*on_command_dropped)(AgaveWebView* view, const char* kind,
                                const char* reason, void* user);
+
+    /* The view's pixels changed: `x,y,width,height` is the damaged region in
+     * page-local device pixels (width/height <= 0 means the whole view).
+     * Runs on the host UI thread. The host invalidates its page layer and
+     * paints through paint_to on its next WM_PAINT; the backend must not call
+     * paint_to or UpdateWindow from here. */
+    void (*on_damage)(AgaveWebView* view, int x, int y, int width, int height,
+                      void* user);
 } AgaveWebViewCallback;
 
 /* Creates the control as a child of `parent`. Returns NULL on failure. */
@@ -508,14 +516,16 @@ typedef const AgaveViewOps* (*AgaveViewOpsFn)(void);
  * 2 added set_host (the view -> shell table).
  * 3 added input_mouse / input_key / input_ime (single-window input forwarding:
  *   the host owns the window, so the view is handed the events instead of
- *   reading them from a window procedure). */
-#define AGW_ABI_VERSION 3u
+ *   reading them from a window procedure).
+ * 4 added AgaveWebViewCallback.on_damage (backend -> host repaint notification;
+ *   the host owns invalidation and calls paint_to from WM_PAINT). */
+#define AGW_ABI_VERSION 4u
 
 /* Capabilities a backend can advertise. The host uses them to decide which UI
  * paths make sense (no fetch = no favicons, no eval = no page scripts). */
 #define AGW_CAP_EVAL     0x0001u
 #define AGW_CAP_FETCH    0x0002u
-#define AGW_CAP_DAMAGE   0x0004u   /* reports on_frame damage rects */
+#define AGW_CAP_DAMAGE   0x0004u   /* reports on_damage damage rects */
 #define AGW_CAP_CURSOR   0x0008u   /* reports cursor changes */
 #define AGW_CAP_IME      0x0010u   /* accepts IME composition for the page */
 #define AGW_CAP_SEARCH   0x0020u

@@ -69,7 +69,7 @@ public static class Win {
 }
 '@
 
-function Run-Case([string]$name, [string]$prefs, [switch]$envNull) {
+function Run-Case([string]$name, [string]$prefs, [switch]$envNull, [switch]$damageProbe) {
     $work = Join-Path $env:TEMP ('mb-null-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
     $profile = Join-Path $work 'profile'
     New-Item -ItemType Directory -Force $profile | Out-Null
@@ -86,6 +86,13 @@ function Run-Case([string]$name, [string]$prefs, [switch]$envNull) {
     $env:AGB_TEST_NULL_DUMP = $png
     $env:AGB_TEST_BACKEND_INFO = '1'
     if ($envNull) { $env:AGB_SHELL_NULL = '1' }
+    if ($damageProbe) {
+        # Dump first (clears fbDirty), then the page click at 1500 ms must make
+        # nullengine report on_damage without any focus change.
+        $env:AGB_TEST_NULL_DUMP_MS = '1000'
+        $env:AGB_TEST_PAGE_INPUT = '1'
+        $env:AGB_TEST_PAGE_CLICK = '1'
+    }
     $shell = Start-Process -FilePath $exe `
         -ArgumentList @('--userdata', $profile,
                         ('file:///' + ($page -replace '\\', '/'))) `
@@ -107,6 +114,7 @@ function Run-Case([string]$name, [string]$prefs, [switch]$envNull) {
         $surface = @($lines | Where-Object { $_ -match 'test: null surface .*ok=1' })
         $depsFail = @($lines | Where-Object { $_ -match 'cannot run: ' })
         $infos = @($lines | Where-Object { $_ -match 'backend info: ' })
+        $damage = @($lines | Where-Object { $_ -match 'page damage: ' })
         $fallback = @($lines | Where-Object { $_ -match 'falling back to the built-in engine' })
         $crash = Get-ChildItem (Join-Path $work 'agb_crash*.txt') -ErrorAction SilentlyContinue
         $pngBytes = if (Test-Path $png) { (Get-Item $png).Length } else { 0 }
@@ -133,21 +141,24 @@ function Run-Case([string]$name, [string]$prefs, [switch]$envNull) {
             DepsFail = $depsFail.Count
             Fallback = $fallback.Count
             PageWindows = ([Win]::CountPageWindows([Win]::FindShell([uint32]$shell.Id)))
+            Damage = $damage.Count
         }
     } finally {
         if (-not $shell.HasExited) { Stop-Process -Id $shell.Id -Force -ErrorAction SilentlyContinue }
         Remove-Item Env:AGB_SHELL_HIDDEN, Env:AGB_SHELL_NULL, Env:AGB_TEST_NULL_DUMP,
-            Env:AGB_TEST_BACKEND_INFO, Env:AGB_TEST_BACKEND_DEPS_FAIL -ErrorAction SilentlyContinue
+            Env:AGB_TEST_BACKEND_INFO, Env:AGB_TEST_BACKEND_DEPS_FAIL, Env:AGB_TEST_NULL_DUMP_MS,
+            Env:AGB_TEST_PAGE_INPUT, Env:AGB_TEST_PAGE_CLICK -ErrorAction SilentlyContinue
         Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
     }
 }
 
 $problems = @()
 
-$one = Run-Case 'env null' '' -envNull
+$one = Run-Case 'env null' '' -envNull -damageProbe
 if (-not $one) { exit 1 }
 if ($one.NullBackend -lt 1) { $problems += 'env null: the null backend was not selected' }
 if ($one.NullCalls -lt 1) { $problems += 'env null: the null engine was never called' }
+if ($one.Damage -lt 1) { $problems += 'env null: page input did not report on_damage to the host' }
 if ($one.PageWindows -ne 0) { $problems += "env null: $($one.PageWindows) page window(s) existed" }
 if ($one.Infos -lt 1) { $problems += 'env null: no backend reported its own name/version' }
 if ($one.Surface -lt 1 -or $one.PngBytes -lt 5000) {
@@ -182,7 +193,7 @@ if ($five.DepsFail -lt 1) { $problems += 'deps failure: the backend reason was n
 if ($five.Fallback -lt 1) { $problems += 'deps failure: the host did not fall back to the built-in engine' }
 if ($five.PageWindows -ne 0) { $problems += "deps failure: $($five.PageWindows) page window(s) existed" }
 
-"env null:            null-log=$($one.NullBackend) calls=$($one.NullCalls) page-windows=$($one.PageWindows) surface=$($one.PngBytes)B"
+"env null:            null-log=$($one.NullBackend) calls=$($one.NullCalls) page-windows=$($one.PageWindows) surface=$($one.PngBytes)B damage=$($one.Damage)"
 "saved engine=null:   null-log=$($two.NullBackend) page-windows=$($two.PageWindows)"
 "saved engine=offline:null-log=$($three.NullBackend) (old name still works)"
 "saved engine=engine: null-log=$($four.NullBackend) page-windows=$($four.PageWindows) tabs=$($four.Tabs)"

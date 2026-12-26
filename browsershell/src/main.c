@@ -3527,6 +3527,68 @@ static void onPageMessage(AgaveWebView* view, const char* message, void* user)
     InvalidateRect(g_hwnd, NULL, FALSE);
 }
 
+/* The view's pixels changed (backend -> host on_damage): invalidate just the
+ * damaged page rect and let WM_PAINT coalesce/redraw through paint_to. An
+ * inactive tab needs no repaint now; its frame is pulled when it is shown. */
+static void onDamage(AgaveWebView* view, int x, int y, int width, int height,
+                     void* user)
+{
+    Tab* tab = (Tab*)user;
+    ShellWindow* win;
+    UiRect content;
+    RECT r;
+    int left;
+    int top;
+    int right;
+    int bottom;
+
+    if (!tab || !tab->used || tab->view != view)
+        return;
+
+    win = (ShellWindow*)tab->window;
+
+    if (!win || !win->used || !win->hwnd ||
+        tab != &win->tabs[win->activeTab])
+        return;
+
+    content = win->chrome.content;
+
+    if (content.w < 1 || content.h < 1)
+        return;
+
+    if (width <= 0 || height <= 0) {
+        left = 0;
+        top = 0;
+        right = content.w;
+        bottom = content.h;
+    } else {
+        left = x < 0 ? 0 : x;
+        top = y < 0 ? 0 : y;
+        right = x + width;
+        bottom = y + height;
+
+        if (right > content.w)
+            right = content.w;
+        if (bottom > content.h)
+            bottom = content.h;
+        if (left >= right || top >= bottom)
+            return;
+    }
+
+    r.left = content.x + left;
+    r.top = content.y + top;
+    r.right = content.x + right;
+    r.bottom = content.y + bottom;
+
+    InvalidateRect(win->hwnd, &r, FALSE);
+
+    if (getenv("AGB_TEST_PAGE_INPUT")) {
+        agbLog(AGB_LOG_SHELL, "page damage: %d,%d %dx%d (pid=%lu)",
+               left, top, right - left, bottom - top,
+               (unsigned long)GetCurrentProcessId());
+    }
+}
+
 /* The control's HWND got the keyboard: the page owns it until something else
  * takes it (address bar, toolbar, caption, another tab). */
 static void onViewFocus(AgaveWebView* view, int focused, void* user)
@@ -5742,6 +5804,7 @@ static int createTabIn(int index, const char* url)
     callbacks.on_message = onPageMessage;
     callbacks.on_favicon = onFavicon;
     callbacks.on_focus = onViewFocus;
+    callbacks.on_damage = onDamage;
     callbacks.on_error = onError;
     callbacks.on_crashed = onCrashed;
     callbacks.on_dialog = onDialog;
