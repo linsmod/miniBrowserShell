@@ -3133,6 +3133,9 @@ static void onTitle(AgaveWebView* view, const char* title, void* user)
     if (tab == &g_tabs[g_activeTab])
         updateWindowTitle();
 
+    /* The tab strip and an open tab-search list both show tab->title: push the
+     * new title into the model now instead of waiting for some later event. */
+    syncChrome();
     InvalidateRect(g_hwnd, NULL, FALSE);
 }
 
@@ -3142,7 +3145,10 @@ static void onUrl(AgaveWebView* view, const char* url, void* user)
 
     (void)view;
 
-    if (!tab || !url)
+    /* Some backends (agave's load_html path) report an empty URL for a document
+     * that has no base URL yet; an empty URL must not erase the URL the tab was
+     * created/navigated with - tab search drops tabs whose url[0] is empty. */
+    if (!tab || !url || !url[0])
         return;
 
     enterTabWindow(tab);
@@ -6457,6 +6463,27 @@ static void menuTestOpen(void)
  * an offscreen DIB and write it. Headless runs never show the window, so this
  * is the only way to see what the shell would draw. */
 
+
+/* AGB_TEST_TABSEARCH_SHOT=<png>: dump the popup's own surface, so the rendered
+ * text can be inspected headlessly (the layered popup is never shown). */
+static void tabSearchShotTest(void)
+{
+    const char* shot = getenv("AGB_TEST_TABSEARCH_SHOT");
+    const unsigned char* bits = NULL;
+    int w = 0;
+    int h = 0;
+
+    if (!shot || !shot[0])
+        return;
+
+    if (shellTabSearchSurface(&bits, &w, &h))
+        agbLog(AGB_LOG_SHELL, "test: tab search surface %dx%d -> %s", w, h, shot);
+    else
+        agbLog(AGB_LOG_SHELL, "test: tab search has no surface");
+
+    if (bits && shotWritePng(shot, bits, w, h, w * 4) != 1)
+        agbLog(AGB_LOG_SHELL, "test: tab search surface dump failed");
+}
 
 /* AGB_TEST_TAB_SEARCH_CLICK: click the strip's tab-search entry through the same
  * mouse path a user takes. */
@@ -15511,8 +15538,12 @@ static void fillTabSearchItems(void)
         UiTabSearchItem* item = &g_tabSearchItems[g_tabSearchItemCount];
 
         memset(item, 0, sizeof(*item));
-        strncpy(item->title, g_tabs[index].title[0] ? g_tabs[index].title
-                                                    : g_tabs[index].url,
+        strncpy(item->title,
+                g_tabs[index].title[0]
+                    ? g_tabs[index].title
+                    : (strcmp(g_tabs[index].url, NEW_TAB_URL) == 0
+                           ? "New tab"
+                           : g_tabs[index].url),
                 sizeof(item->title) - 1);
         strncpy(item->url, g_tabs[index].url, sizeof(item->url) - 1);
         item->kind = UI_TABSEARCH_OPEN;
@@ -15529,7 +15560,12 @@ static void fillTabSearchItems(void)
         UiTabSearchItem* item = &g_tabSearchItems[g_tabSearchItemCount];
 
         memset(item, 0, sizeof(*item));
-        strncpy(item->title, g_closed[i].title[0] ? g_closed[i].title : g_closed[i].url,
+        strncpy(item->title,
+                g_closed[i].title[0]
+                    ? g_closed[i].title
+                    : (strcmp(g_closed[i].url, NEW_TAB_URL) == 0
+                           ? "New tab"
+                           : g_closed[i].url),
                 sizeof(item->title) - 1);
         strncpy(item->url, g_closed[i].url, sizeof(item->url) - 1);
         item->kind = UI_TABSEARCH_CLOSED;
@@ -15661,21 +15697,31 @@ static void onTabSearchClosed(void* user)
 
     g_cur = win;
 
+    /* uiTabSearchClose() runs for every content close path (picking an item,
+     * the row close chip, an outside click, Esc). The surface-stack entry has
+     * to leave here too: only closeTabSearchPopup() used to clear it, so
+     * closing the popup through the content callback left TABSEARCH on top of
+     * chrome->surfaces, and uiInputHitTest() then reported every pointer event
+     * as belonging to that popup - the whole shell (page included) stopped
+     * responding to the mouse. */
+    uiChromePopupClose(&win->chrome, UI_FOCUS_SURFACE_TABSEARCH);
+
     if (win->hwnd && IsWindow(win->hwnd)) {
         refreshTabHoverFromCursor();
         invalidateUiRect(win->hwnd, &win->chrome.tabstrip.rect);
     }
 
     agbLog(AGB_LOG_SHELL,
-           "tab search: strip hover reset (hover_search=%d pressed_search=%d pid=%lu)",
+           "tab search: strip hover reset (hover_search=%d pressed_search=%d surface=%d pid=%lu)",
            win->chrome.tabstrip.hover_search, win->chrome.tabstrip.pressed_search,
+           uiChromePopupIsOpen(&win->chrome, UI_FOCUS_SURFACE_TABSEARCH),
            (unsigned long)GetCurrentProcessId());
 }
 
 /* Tab search is a POPUP surface (docs/design-surface-manager.md, S3): the window
  * still owns drawing and keys, the surface manager records that a popup is on
- * top. Every close path goes through here so the stack and the window cannot
- * drift apart. */
+ * top. closeTabSearchPopup() covers the shell-initiated closes; content-driven
+ * closes clear the same entry in onTabSearchClosed(). */
 static void closeTabSearchPopup(void)
 {
     if (shellTabSearchIsOpen())
@@ -17493,27 +17539,8 @@ int APIENTRY WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR commandLine, 
             shellTabSearchKey(&key);
         }
 
-        /* AGB_TEST_TABSEARCH_SHOT=<png>: dump the popup's own surface, so the
-         * rendered text can be inspected headlessly (the layered popup is never
-         * shown in a hidden run). */
-        {
-            const char* shot = getenv("AGB_TEST_TABSEARCH_SHOT");
-
-            if (shot && shot[0]) {
-                const unsigned char* bits = NULL;
-                int w = 0;
-                int h = 0;
-
-                if (shellTabSearchSurface(&bits, &w, &h))
-                    agbLog(AGB_LOG_SHELL, "test: tab search surface %dx%d -> %s",
-                           w, h, shot);
-                else
-                    agbLog(AGB_LOG_SHELL, "test: tab search has no surface");
-
-                if (bits && shotWritePng(shot, bits, w, h, w * 4) != 1)
-                    agbLog(AGB_LOG_SHELL, "test: tab search surface dump failed");
-            }
-        }
+        /* AGB_TEST_TABSEARCH_SHOT=<png>: dump the popup's own surface. */
+        tabSearchShotTest();
     }
 
     /* Headless reproduction hook: close the active tab after a delay, used to

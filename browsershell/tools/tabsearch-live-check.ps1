@@ -46,6 +46,8 @@ try {
     # fit in that window, and the check failed only there. $Timeout bounds it.
     $deadline = [DateTime]::UtcNow.AddMilliseconds($Timeout)
     $lines = @()
+    $openedCount = -1
+    $wantCount = -1
 
     while ($true) {
         $lines = @()
@@ -54,7 +56,15 @@ try {
                 Where-Object { $_ -match "pid=$($shell.Id)" })
         }
 
-        if ($lines | Where-Object { $_ -match 'tab search: refresh items=' }) { break }
+        # A title arriving after the popup opened legitimately refreshes the
+        # same count (e.g. 3 -> 3); wait for the new tab's own refresh (N -> N+1).
+        foreach ($line in $lines) {
+            if ($openedCount -lt 0 -and $line -match 'tab search: open \(tabs=(\d+)') {
+                $openedCount = [int]$Matches[1]
+                $wantCount = $openedCount + 1
+            }
+        }
+        if ($wantCount -gt 0 -and ($lines | Where-Object { $_ -match "tab search: refresh items=$wantCount\b" })) { break }
         if ($shell.HasExited) { break }
         if ([DateTime]::UtcNow -ge $deadline) { break }
 
@@ -65,7 +75,11 @@ try {
     $refreshLine = $null
     foreach ($line in $lines) {
         if (-not $openLine -and $line -match 'tab search: open \(tabs=(\d+)') { $openLine = $line }
-        if (-not $refreshLine -and $line -match 'tab search: refresh items=(\d+)') { $refreshLine = $line }
+    }
+    if ($wantCount -gt 0) {
+        foreach ($line in $lines) {
+            if ($line -match "tab search: refresh items=$wantCount\b") { $refreshLine = $line; break }
+        }
     }
 
     if (-not $openLine) {
@@ -74,15 +88,12 @@ try {
         exit 1
     }
     if (-not $refreshLine) {
-        'FAIL: the list never refreshed after a tab was created'
+        'FAIL: the list never refreshed to include the new tab'
         $lines | Select-Object -Last 10 | ForEach-Object { "  $_" }
         exit 1
     }
 
-    $null = $openLine -match 'tabs=(\d+)'
-    $openedCount = [int]$Matches[1]
-    $null = $refreshLine -match 'items=(\d+)'
-    $refreshCount = [int]$Matches[1]
+    $refreshCount = $wantCount
 
     if ($refreshCount -ne $openedCount + 1) {
         "FAIL: the popup listed $openedCount tabs at open, then $refreshCount after one more"

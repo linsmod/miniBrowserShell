@@ -123,7 +123,10 @@ try {
         Start-Sleep -Milliseconds 250
         $lines = Read-New $run
         $activate = @($lines | Where-Object { $_ -match 'tab activate index=2 \(was 0\)' })
-        $reset = @($lines | Where-Object { $_ -match 'tab search: strip hover reset \(hover_search=0 pressed_search=0' })
+        # surface=0: the close came through uiTabSearchClose's `closed` callback,
+        # not closeTabSearchPopup(); leaving TABSEARCH on chrome->surfaces makes
+        # uiInputHitTest() route every later pointer event to the dead popup.
+        $reset = @($lines | Where-Object { $_ -match 'tab search: strip hover reset \(hover_search=0 pressed_search=0 surface=0' })
         $closed = @($lines | Where-Object { $_ -match 'tab search: close' })
 
         if ($run.shell.HasExited) {
@@ -134,7 +137,7 @@ try {
             $problems += 'the popup did not close after activation'
         }
         if ($reset.Count -eq 0) {
-            $problems += 'the strip hover/pressed state was not reset when the popup closed'
+            $problems += 'the strip hover/pressed state was not reset or the TABSEARCH surface stayed open after the popup closed'
         }
 
         "case activate: switched=$($activate.Count -gt 0) closed=$($closed.Count -gt 0) reset=$($reset.Count -gt 0)"
